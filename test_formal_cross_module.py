@@ -2638,7 +2638,62 @@ def test_a_library_constructs_a_struct_it_imports(tmpdir, _):
               f"{arch}: exit {rc}, printed {text!r}")
 
 
+# A `UInt64` result of a function or a method of ANOTHER module, read as the
+# unsigned word it is. The importing unit's emitter typed every callee it could
+# not see as the signed default, so `print` chose `%lld` and `>>` chose `ASR`:
+# `fin(1)` printed as its value minus 2**64, and `fin(1) >> 32` as a 32-bit
+# signed number. The values stay below 2**64, so CPython (which does not wrap)
+# is an exact oracle for them, and the sign bit is set so that a signed read
+# cannot agree with the unsigned one by accident.
+UINT64_LIB = """\
+def fin(x: UInt64) -> UInt64:
+    return x * 2 + 0x8000000000000000
+
+
+struct Box:
+    var v: UInt64
+
+    def __init__(out self, v: UInt64):
+        self.v = v
+
+    def top(self) -> UInt64:
+        return self.v * 2 + 0x8000000000000000
+"""
+
+UINT64_PROG = """\
+from uint64lib import fin, Box
+
+
+def main(k):
+    print(fin(1))
+    print(fin(1) >> 32)
+    var b = Box(1)
+    print(b.top())
+    print(b.top() >> 32)
+    return 0
+"""
+
+
+def test_an_imported_uint64_result_keeps_its_unsigned_reading(tmpdir, _):
+    """`fin(1)` and `Box(1).top()` are read as UInt64 across the module boundary.
+
+    Both the function and the method, and both the printed value and a shift of
+    it, because each one reads the callee's declared type through a different
+    path in the emitter. The same program in one file is the control, and it
+    was already right, which is why the fault is the boundary and not the
+    arithmetic.
+    """
+    fresh_cas()
+    root = os.path.join(tmpdir, "uint64ret")
+    write_tree(root, {"uint64lib.mojo": UINT64_LIB,
+                      "prog.mojo": UINT64_PROG})
+    agrees_with_cpython(tmpdir, "imported UInt64 result", root, "prog.aout",
+                        expect_exit=0)
+
+
 TESTS = [
+    ("an imported UInt64 result keeps its unsigned reading",
+     test_an_imported_uint64_result_keeps_its_unsigned_reading),
     ("each overload is reached across the boundary",
      test_each_overload_is_reached_across_the_boundary),
     ("an overload is reached by a dotted or re-exported name",

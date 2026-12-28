@@ -113,7 +113,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_imported_method_uint64_result_reads_as_signed.md` | **unclaimed** | a `UInt64` returned by an imported method is read as signed |
 
 ---
 
