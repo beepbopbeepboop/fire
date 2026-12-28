@@ -806,8 +806,13 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
         _cls_tag_struct = gimple_exprtypes._struct_name_of(self_type)
         if _cls_tag_struct not in (getattr(gen, 'struct_field_types', None) or {}):
             _cls_tag_struct = struct_name
+        # The shared class HANDLE, not the bare tag: `cls` is a class VALUE
+        # like any other, and the word renderer / predicates answer handles
+        # (`print(cls)`, `isinstance(x, cls)`, `type(cls)`), so a tag bound
+        # here would print as an integer where CPython spells the class
+        # (the int-equal-to-class-tag printing bug).
         self_void = (f'(void *)(intptr_t)'
-                     f'{gimple_exprtypes._struct_type_id(_cls_tag_struct)}LL')
+                     f'{ginf.class_handle_word(gen, _cls_tag_struct)}')
     else:
         self_void = self_val if gimple_ctypes.TypeLattice.is_voidp(self_type) else gen._cast('void *', self_val)
     t = gen._call_expr('MojoBoundMethod *', 'mojo_bound_method_new',
@@ -14672,11 +14677,11 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         # as `cls` -- the body's `cls(**state)` construction then called
         # the instance word as a function pointer (SIGBUS at load, the
         # frame's callee address being the heap instance). Prepend the
-        # receiver struct's type tag instead, the same word the
+        # receiver struct's shared class HANDLE instead, the same word the
         # class-name call arm prepends (`(ot, ov)` there already IS the
-        # class-ref value).
-        _recv_pair = ('int64_t', gen._new_val(
-            'int64_t', f'{gimple_exprtypes._struct_type_id(struct_name)}LL'))
+        # class-ref value, and a class value is a handle, never a bare
+        # tag -- the int-equal-to-class-tag printing bug).
+        _recv_pair = ('int64_t', ginf.class_handle_word(gen, struct_name))
     else:
         _recv_pair = (ot, ov)
     _prepend_recv = (not is_class_ref) or _is_cls_receiver
