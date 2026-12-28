@@ -3925,10 +3925,30 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
                     _seed_ft[_k] = _home_ft[_k]
                 gen.struct_field_types = _seed_ft
                 _swapped_ft = True
+        # The seed must reproduce the DEFINER's own inference, not the
+        # importer's. An external definer (a dylib member compiled by
+        # compile_module_to_c) runs with do_imports=False/link_imports=False,
+        # so its iteration-only parameter falls to the kind-neutral word
+        # (`int64_t`): the body-only guess cannot know the caller-side
+        # container kind. This (link-mode) importer gen has link_imports=True,
+        # which makes the same evidence guess `MojoList *` and hash a suffix
+        # the definer never emitted (CODEGEN_dylib_client_inference_seed_
+        # divergence). Force the definer's import-off context for the seed when
+        # the definer is external; an in-TU definer shares this gen's context.
+        _imports_save = None
+        if not _definer_in_this_tu(gen, module):
+            _imports_save = (getattr(gen, 'do_imports', False),
+                             getattr(gen, 'link_imports', False))
+            gen.do_imports = False
+            gen.link_imports = False
         try:
-            _inferred = gen._infer_param_types(fs) or {}
-        except Exception:
-            _inferred = {}
+            try:
+                _inferred = gen._infer_param_types(fs) or {}
+            except Exception:
+                _inferred = {}
+        finally:
+            if _imports_save is not None:
+                gen.do_imports, gen.link_imports = _imports_save
         if _swapped_ft:
             gen.struct_field_types = _sft
         if _inferred:

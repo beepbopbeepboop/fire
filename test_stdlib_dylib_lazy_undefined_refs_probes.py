@@ -2533,6 +2533,82 @@ def test_p22_dylib_client_names_the_definers_symbol():
                              ', '.join(sorted(def_syms))))
 
 
+def test_p22_inference_seed_iterated_params_agree():
+    """The client-side _infer_param_types seed must reproduce the definer's
+    import-off (separate-compile) answer for iteration-only params. Before the
+    fix the client seed ran under the link-mode gen's link_imports=True and
+    guessed MojoList * while the definer (compile_module_to_c, imports off)
+    kept the kind-neutral int64_t word, so the two sides hashed different
+    suffixes for the same symbol (CODEGEN_dylib_client_inference_seed_divergence)."""
+    import subprocess
+    if not b._cpython_lib_module_path('_py_warnings'):
+        return
+    families = {
+        '_processoptions': r'_py_warnings__processoptions_\w+',
+        '_is_filename_to_skip': r'_py_warnings__is_filename_to_skip_\w+',
+    }
+    definer_script = (
+        "import re, sys\n"
+        "sys.path.insert(0, %r)\n"
+        "import build_stdlib_dylib as b\n"
+        "p = b._cpython_lib_module_path('_py_warnings')\n"
+        "c = b.compile_module_to_c(open(p).read(), p, '_py_warnings', linkable=False)\n"
+        "for name, fam in %r.items():\n"
+        "    for s in sorted(set(re.findall(fam, c))):\n"
+        "        print(name + '\\t' + s)\n" % (HERE, families)
+    )
+    client_src = (
+        "import warnings\n\n\n"
+        "def main():\n"
+        "    warnings._processoptions(['-Wignore'])\n"
+        "    warnings._is_filename_to_skip('foo.py', ['bar'])\n")
+    client_script = (
+        "import os, re, sys, tempfile\n"
+        "sys.path.insert(0, %r)\n"
+        "import gimple_codegen\n"
+        "src = %r\n"
+        "with tempfile.TemporaryDirectory(prefix='p22seed_') as wd:\n"
+        "    p = os.path.join(wd, 'client.py')\n"
+        "    with open(p, 'w') as f:\n"
+        "        f.write(src)\n"
+        "    code, _d, _o, _c, _x = gimple_codegen.compile_linked(src, filename=p)\n"
+        "for name, fam in %r.items():\n"
+        "    for s in sorted(set(re.findall(fam, code))):\n"
+        "        print(name + '\\t' + s)\n"
+        % (HERE, client_src, families)
+    )
+    d = subprocess.run([sys.executable, '-c', definer_script], cwd=HERE,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, timeout=900)
+    assert d.returncode == 0, 'p22seed definer compile failed:\n' + d.stdout[-3000:]
+    c = subprocess.run([sys.executable, '-c', client_script], cwd=HERE,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, timeout=900)
+    assert c.returncode == 0, 'p22seed client compile failed:\n' + c.stdout[-3000:]
+    def parse(out):
+        m = {}
+        for line in out.splitlines():
+            if '\t' in line:
+                name, sym = line.split('\t', 1)
+                m.setdefault(name.strip(), set()).add(sym.strip())
+        return m
+    def_syms = parse(d.stdout)
+    ref_syms = parse(c.stdout)
+    for name in families:
+        defs = def_syms.get(name, set())
+        refs = ref_syms.get(name, set())
+        assert refs, ('probe is stale: link-mode client no longer names %s:\n%s'
+                      % (name, c.stdout[-2000:]))
+        assert defs, ('probe is stale: definer no longer emits %s:\n%s'
+                      % (name, d.stdout[-2000:]))
+        missing = sorted(refs - defs)
+        assert not missing, (
+            'the link-mode client references %s but the definer module compile '
+            'emits only %s — the dylib would not resolve the client (undefined '
+            'symbol at link)' % (', '.join(sorted(refs)),
+                                 ', '.join(sorted(defs))))
+
+
 # part 22b (the guard half of the same fix): the S4 snapshot gate must stay
 # OPEN for a definer this TU inline-compiles — a link-mode `_link_inline_
 # modules` sibling (no dylib behind it), whose definition is emitted in THIS
