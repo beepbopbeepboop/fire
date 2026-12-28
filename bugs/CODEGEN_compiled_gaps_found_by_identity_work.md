@@ -2,11 +2,19 @@
 
 Both compilers share these, so they never show as a dump difference.
 
-## Status 2026-12-28: item 5 fixed (partial)
+## Status 2026-12-28: items 1 and 5 fixed (partial)
 
-1. A comprehension with two `for` clauses: `value.name` on the second loop
-   variable compiles to 0 and raises `AttributeError` (the shape is in
-   `formal/named_results.py`).
+1. FIXED (2026-12-28). A comprehension with two `for` clauses where the first
+   is `enumerate(...)`: the second clause's loop variable and its attribute
+   access now resolve (no longer compiles to 0 / raises `AttributeError`). Root
+   cause: the enumerate and cursor special-case paths in
+   `_lower_comprehension` (`mojo/backend_gimple/emit_exprs.py`) hardcoded
+   `gen._compr_pending_inner = None` and returned, dropping
+   `node.generators[1:]`. The zip and normal paths already parked the
+   remainder for `_gen_compr_append`. Fix: park the remaining generators before
+   the enumerate/cursor loop and clear after, same as the zip/normal paths.
+   Named quick test: `tools/ratchet_cases/comprehension_two_for_enumerate.py`
+   (passes, matches CPython).
 2. Printing a comprehension over `[1.5, 'one', 'two']` passed into a function
    segfaults.
 3. `hasattr(d, 'get')` on an untyped dict is False.
@@ -24,6 +32,6 @@ Both compilers share these, so they never show as a dump difference.
    CPython).
 6. `except SystemExit` and `finally` do not run on `sys.exit`.
 
-Next step: one `tools/ratchet_cases/` program per item 1-4,6, then fix them one at a time.
+Next step: one `tools/ratchet_cases/` program per item 2-4,6, then fix them one at a time.
 
 Done when: every case matches CPython.
