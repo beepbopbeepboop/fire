@@ -39,6 +39,11 @@ def main():
     v = g.tab["b"]
     print(v.name)
     print(g.tab["c"].name)
+    # the default itself, used directly, is still text
+    miss = g.tab.get("zz", "none")
+    print(miss, miss == "none", isinstance(miss, str))
+    k = "q" + str(len(g.tab))
+    print(f"<{g.tab.get('zz', k)}>", len(g.tab.get("zz", k)))
 
 
 main()
