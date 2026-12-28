@@ -262,7 +262,7 @@ ReceiverWriteback.__doc__ = (
 
 
 def one_field_mutating_methods(functions, method_owners: dict,
-                              one_field=None) -> dict:
+                              one_field=None, structs_by_name=None) -> dict:
     """`{lifted method name: ReceiverWriteback}` for every one-field mutator.
 
     Keyed by the function's OWN name, which is the LIFTED `<Struct>_<member>`
@@ -295,18 +295,39 @@ def one_field_mutating_methods(functions, method_owners: dict,
     out = {}
     for fn in (functions or ()):
         st = (method_owners or {}).get(fn.name)
+        # A FREE function whose first parameter is a `mut`/`out` parameter of a
+        # one-field struct is the same hand-off as a method's receiver: argument 0
+        # is the address of that parameter's own storage and the callee writes the
+        # new word back through it. `method_owners` does not cover free functions
+        # (or the existential-method clones `monomorph.instantiate_existential_method`
+        # produces, which are free functions with the same shape), so resolve the
+        # owner from the parameter's declared type instead.
+        if st is None and structs_by_name:
+            params = list(getattr(fn, "params", None) or [])
+            if params:
+                first = params[0]
+                if isinstance(first, (tuple, list)) and len(first) >= 2:
+                    pname, ptype = first[0], first[1]
+                else:
+                    pname, ptype = None, None
+                if isinstance(pname, str) and isinstance(ptype, str):
+                    cand = (structs_by_name or {}).get(ptype.strip())
+                    if cand is not None:
+                        convs = getattr(fn, "param_convs", None) or {}
+                        if (convs.get(pname) or "") in MUTATING_RECEIVER_CONVENTIONS:
+                            st = cand
         if st is None or not one_field_answer(st, one_field):
             continue
         recv = receiver_writeback_name(fn)
         if recv is None:
             continue
-        # The MEMBER name, read off the class body rather than sliced out of
-        # the lifted name: `method_function_name` is what produced that name, so
-        # asking it the other way round is the one spelling of "which method is
-        # this" that cannot drift from the key — and it is `method_member_name`
-        # rather than a second copy of that loop, because the one-field rebind
-        # refusal needs the same two names for the same method.
-        member = method_member_name(st, fn)
+        # For a method, `method_member_name` reads the source spelling off the
+        # class body; for a free function there is no class body, so the member
+        # is the function's own name.
+        if fn.name in (method_owners or {}):
+            member = method_member_name(st, fn)
+        else:
+            member = getattr(fn, "name", "")
         out[fn.name] = ReceiverWriteback(recv, st.name, member, fn)
     return out
 

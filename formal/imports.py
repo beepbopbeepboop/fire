@@ -2643,7 +2643,18 @@ def external_declarations(linked: list) -> dict:
         by_name = {}
         instantiated = [st for p in lib.get("instantiation_sources") or []
                         if os.path.isfile(p) for st in module_statements(p)]
-        for st in canonical_statements(source) + instantiated:
+        stmts_all = canonical_statements(source) + instantiated
+        # Resolve struct defs first so a free function's first parameter can be
+        # checked against a one-field struct type (the same hand-off a method
+        # gets through `method_owners`). A free function is not in any struct's
+        # method list, so without this its `_owner_struct` stays None and
+        # `declared_receiver_writeback` cannot see that it mutates a one-field
+        # struct through its first parameter.
+        structs_by_name = {}
+        for st in stmts_all:
+            if isinstance(st, F.StructDef):
+                structs_by_name[st.name] = st
+        for st in stmts_all:
             if isinstance(st, F.StructDef):
                 for meth in _struct_methods_of(st):
                     meth._owner_struct = st
@@ -2652,6 +2663,23 @@ def external_declarations(linked: list) -> dict:
                 continue
             name = getattr(st, "name", None)
             if isinstance(st, F.FunctionDef) and name:
+                # A free function whose first parameter is a `mut`/`out`
+                # parameter of a one-field struct gets the struct as its owner,
+                # so `declared_receiver_writeback` treats argument 0 as an address.
+                params = list(getattr(st, "params", None) or [])
+                if params:
+                    first = params[0]
+                    if isinstance(first, (tuple, list)) and len(first) >= 2:
+                        pname, ptype = first[0], first[1]
+                    else:
+                        pname, ptype = None, None
+                    if isinstance(pname, str) and isinstance(ptype, str):
+                        cand = structs_by_name.get(ptype.strip())
+                        if cand is not None and _model.struct_is_one_field(cand):
+                            convs = getattr(st, "param_convs", None) or {}
+                            if (convs.get(pname) or "") in \
+                                    ("mut", "out"):
+                                st._owner_struct = cand
                 by_name.setdefault(name, st)
         for entry in (lib.get("exports") or []):
             st = by_name.get(entry.get("name"))

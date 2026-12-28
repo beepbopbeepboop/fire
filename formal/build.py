@@ -21310,7 +21310,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # halves must agree on the same table or a call site stores an answer from a
     # method that did not hand one back.
     writebacks = M.one_field_mutating_methods(functions, method_owners,
-                                               one_field)
+                                               one_field,
+                                               structs_by_name=structs_by_name)
     # The LOCAL names this unit binds for its module imports, for
     # `_rewrite_method_calls`' receiver-shape refusal. The recognition the
     # refusal has to exclude asks "is this chain rooted at a MODULE", and that
@@ -21430,17 +21431,27 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             # shape is unanswerable anywhere later in the pipeline. `_image_function_
             # names` is the construction-vs-function dispatch `_returned_frame_
             # construction` asks about, and it is already computed above this loop.
+            # Resolve the owning struct for THIS function: a method's, or a
+            # free function's first parameter when it is a `mut`/`out` parameter of
+            # a one-field struct (the same hand-off). Used by the collect passes and
+            # by `_owner_struct` below, so a free function is treated like a method
+            # rather than being skipped (`method_owners.get` is None for it).
+            _owner_for_fn = method_owners.get(fn.name)
+            if _owner_for_fn is None and fn.name in writebacks:
+                _wb = writebacks.get(fn.name)
+                if _wb is not None:
+                    _owner_for_fn = structs_by_name.get(_wb.owner)
             if as_dylib and method_owners.get(fn.name) is not None:
                 _store_through_sole_frame_field(fn, method_owners[fn.name],
                                                 structs_by_name, one_field)
-            _collect_one_field_receiver_rebinds(fn, method_owners.get(fn.name),
+            _collect_one_field_receiver_rebinds(fn, _owner_for_fn,
                                                 structs_by_name, one_field,
                                                 _image_function_names)
             # …and its sibling: a one-field method that stores its own field through
             # a receiver no write-back will hand back, so the store is computed and
             # dropped. Asked at the same point for the same reason — after
             # `_rewrite_self_fields` the store and a rebinding are the same text.
-            _collect_one_field_dropped_stores(fn, method_owners.get(fn.name),
+            _collect_one_field_dropped_stores(fn, _owner_for_fn,
                                               structs_by_name, one_field)
             # …and the OWNING STRUCT, published on every method so
             # `model.declared_receiver_writeback` can ask the one-field question of a
@@ -21448,8 +21459,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             # the emitters read a by-reference receiver off a callee they did not
             # compile, from `formal/imports.py`'s `external_declarations`, with the
             # same rule — one attribute, two readers, no second derivation.
-            if method_owners.get(fn.name) is not None:
-                fn._owner_struct = method_owners[fn.name]
+            if _owner_for_fn is not None:
+                fn._owner_struct = _owner_for_fn
             if fn.name in writebacks:
                 _take_the_receiver_by_reference(fn, writebacks[fn.name])
             # The two tables the receiver-position rewrites read, built HERE and
