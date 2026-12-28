@@ -21635,7 +21635,10 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if gimple_ctypes.TypeLattice.is_list(ret_type):
             gen._actual_types[t] = ret_type
         elif gimple_ctypes.TypeLattice.is_int_word(ret_type) \
-                and not gen._multi_kind_return_funcs.get(fname_raw):
+                and not gen._multi_kind_return_funcs.get(fname_raw) \
+                and fname_raw not in getattr(gen, '_ret_boxed_word_funcs', ()):
+            # A boxed-word callee's result is of unknown kind until run time:
+            # claiming a list here made `if r:` read an int's length.
             gen._actual_types[t] = 'MojoList *'
     # The `MojoList *` default just above is only correct for a callee that
     # returns containers of ONE kind, and the statement "this callee's

@@ -2293,7 +2293,7 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
             # foldable-and-answered left reaches the value tests, whose
             # bool/int answers are then genuine.
             if eval_const_bool_state(node.left, bindings, None,
-                                     conforms_to_pred) == CONST_UNKNOWN:
+                                     conforms_to_pred=conforms_to_pred) == CONST_UNKNOWN:
                 return 0
             _lv = eval_const(node.left, bindings, None, conforms_to_pred)
             if isinstance(_lv, bool):

@@ -1451,6 +1451,12 @@ def container_kind(ctype: str) -> str | None:
         return None
     return {'MojoDict *': 'dict', 'MojoList *': 'list', 'MojoSet *': 'set', 'MojoBytes *': 'bytes'}[ctype]
 
+def _is_scalar_return_ann(ann) -> bool:
+    """A `-> int` / `-> bool` / `-> float` function returns no container, so no
+    returned value may give its call sites an element type."""
+    return _as_str(ann) in ('int', 'bool', 'float', 'Int', 'Bool', 'Float64')
+
+
 def _is_empty_container_literal(node) -> bool:
     """True when `node` is a SYNTACTICALLY EMPTY container literal — `[]`,
     `()`, `{}`, `set()` — which carries no evidence of what it would hold.

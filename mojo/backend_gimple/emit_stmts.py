@@ -88,7 +88,7 @@ from mojo.middle.stmts_shared import (
     _handler_exc_name, _is_except_as_member_target, _is_genexp, _isinstance_narrow_struct, _iter_ast, _narrow_key_for_expr,
     _note_dict_read_src, _note_dict_rebind, _pair_key, _seed_genexp_list_narrowing, _with_item_alias_name
 )
-from mojo.middle.types import _is_empty_container_literal
+from mojo.middle.types import _is_empty_container_literal, _is_scalar_return_ann
 from mojo.middle.infra_infer import _rebound_to_other_container
 from mojo.middle.calls_shared import _is_pointer_ctype
 from mojo.middle.calls_shared import FRAME_SETTABLE_IDS
@@ -5446,7 +5446,8 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
         if (gen._word_is_runtime_kinded(v)
                 or gen._struct_slot_kinds.get(v) is ginf._RUNTIME_KINDED_ROW):
             gen._return_runtime_kinded.add(gen.current_func_name)
-        if v in gen._elem_types and not _is_empty_container_literal(node.value):
+        if (v in gen._elem_types and not _is_empty_container_literal(node.value)
+                and not _is_scalar_return_ann(gen.current_func_ret_ann)):
             # `_elem_types` holds interned `Type`s; `_return_elem_types` is a
             # `dict[str, str]` of SPELLINGS. Storing the `Type` object itself
             # put a non-str into a str-valued table, which the self-hosted

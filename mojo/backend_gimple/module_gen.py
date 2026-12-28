@@ -41,6 +41,7 @@ import mlir
 import regex_compile
 import mojo.middle.types as gimple_ctypes
 from mojo.tsolve.sty import _str_eq
+from mojo.middle.types import _is_scalar_return_ann
 from mojo.middle.types import _elem_name
 from mojo.middle.types import _var_put, _var_update, _var_setdefault
 from mojo.middle.types import _elem_put
@@ -21205,7 +21206,8 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                 _ret_elem = self._infer_return_elem_type(
                     s.body, func_def=s, _base_var_types=_p2c_base_var_types,
                     rows_out=_row_out)
-            if _ret_elem is not None and self._return_elem_types.get(s.name) != _ret_elem:
+            if (_ret_elem is not None and not _is_scalar_return_ann(s.return_type)
+                    and self._return_elem_types.get(s.name) != _ret_elem):
                 self._return_elem_types[s.name] = _ret_elem
                 _c_changed = True
             _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
@@ -21234,7 +21236,8 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                         _ret_elem = self._infer_return_elem_type(
                             m.body, _base_var_types=_p2c_base_var_types,
                             rows_out=_row_out)
-                    if _ret_elem is not None and self._return_elem_types.get(_key) != _ret_elem:
+                    if (_ret_elem is not None and not _is_scalar_return_ann(m.return_type)
+                            and self._return_elem_types.get(_key) != _ret_elem):
                         self._return_elem_types[_key] = _ret_elem
                         _c_changed = True
                     _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
