@@ -336,8 +336,12 @@ class _Work:
         self.fn_arg_count: dict = {}
 
     def enqueue(self, key, depth, queue):
-        if key not in self.alias:
-            self.alias[key] = None
+        # Spelled as a tuple literal here and at the other store: only then does a compiled
+        # dict keep the key OBJECT, which the `for (kind, base, args), m in alias.items()`
+        # readers unpack. An untyped `key` is stored as its repr text.
+        k3 = (key[0], key[1], key[2])
+        if k3 not in self.alias:
+            self.alias[k3] = None
             self.depth[key] = depth
             queue.append(key)
 
@@ -5081,7 +5085,7 @@ def run(gen, stmts: list) -> list:
         rec = _materialize(work, key)
         if rec is None:
             continue
-        work.alias[key] = rec['mangled']
+        work.alias[(key[0], key[1], key[2])] = rec['mangled']
         existing = work.records.get(rec['mangled'])
         if existing is not None:
             # Two different SPELLINGS of one instantiation — `Coord[
