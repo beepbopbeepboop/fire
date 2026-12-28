@@ -2455,6 +2455,29 @@ def _is_frame_expr(gen, node) -> bool:
     return False
 
 
+def _lower_sys_exit(gen, node) -> tuple:
+    """`sys.exit([status])`: leave the process, as the `exit()` builtin does.
+
+    No argument and None mean 0, a number is the status, anything else is
+    printed to stderr with status 1. `SystemExit` cannot be caught."""
+    status = '0'
+    if node.args and not gen._is_none_literal(node.args[0]):
+        at, av = gen.lower_expr(node.args[0])
+        if gimple_ctypes.TypeLattice.is_int_word_or_bool(at):
+            # `sys.exit(main())`: a None box reads as 0.
+            word = gen._call_expr('int64_t', 'mojo_box_int',
+                                  [('int64_t', gen._to_int64(at, av))])
+            status = gen._cast('int', word)
+        else:
+            msg = gen._stringify_value(at, av)
+            gen._emit_call('void', '', 'mojo_print_stderr', [('char *', msg)])
+            end = gen._new_val('char *', gen._emit_string_literal('\n'))
+            gen._emit_call('void', '', 'mojo_print_stderr', [('char *', end)])
+            status = '1'
+    gen._rt_void('exit', [status])
+    return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
+
+
 # The bit accessors of a float scalar (`SIMD[Float32, 1]` / `Float64`). Their
 # stdlib signatures return an INTEGER, so the result is the integer word of the
 # IEEE-754 pattern, not the receiver's own value (see the generic scalar-method
@@ -2610,6 +2633,9 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         return 'int64_t', gen._call_expr(
             'int64_t', 'mojo_contextvar_new',
             [('char *', gen._coerce_to_type(_cv_t, 'char *', _cv_v))])
+    if (_marker_mod == 'sys' and method == 'exit'
+            and len(node.args) <= 1 and not node.kwargs):
+        return _lower_sys_exit(gen, node)
     _libm_mod = _marker_mod
     # Also handle std.math calls
     if not _libm_mod and isinstance(getattr(node,'func',None), gimple_ctypes.MemberExpr):
@@ -12241,9 +12267,20 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
     if method == 'replace' and len(arg_vals) >= 2:
         arg0_type = arg_pairs[0][0] if len(arg_pairs) > 0 else 'char *'
         arg1_type = arg_pairs[1][0] if len(arg_pairs) > 1 else 'char *'
+        # `_char_replace_impl` takes words, so nothing downstream opens a boxed
+        # `old`/`new` (a loop target unpacked from a tuple of pairs): the box
+        # itself was searched for, and the replace silently did nothing.
+        _old_t, _old_v = arg0_type, arg_vals[0]
+        if gimple_ctypes.TypeLattice.is_word(arg0_type):
+            _old_t, _old_v = 'char *', gen._call_expr(
+                'char *', 'mojo_word_cstr_value', [('int64_t', arg_vals[0])])
+        _new_t, _new_v = arg1_type, arg_vals[1]
+        if gimple_ctypes.TypeLattice.is_word(arg1_type):
+            _new_t, _new_v = 'char *', gen._call_expr(
+                'char *', 'mojo_word_cstr_value', [('int64_t', arg_vals[1])])
         t = gen._new_temp('int64_t')
         gen._emit_call('int64_t', t, '_char_replace_impl',
-                         [('char *', cstr_ov), (arg0_type, arg_vals[0]), (arg1_type, arg_vals[1])])
+                         [('char *', cstr_ov), (_old_t, _old_v), (_new_t, _new_v)])
         _free_fresh_str_arg(gen, args[0], arg0_type, arg_vals[0])
         _free_fresh_str_arg(gen, args[1], arg1_type, arg_vals[1])
         _rep = gen._cast('char *', t)
