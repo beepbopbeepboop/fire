@@ -4184,8 +4184,8 @@ def _parsed_import(gen, module: str):
                     _hr_roots = list(_bsdm_hr2._cpython_lib_roots())
                 except Exception:
                     try:
-                        import sysconfig as _sc_hr2
-                        _hr_roots = [_sc_hr2.get_path('stdlib')]
+                        from host_python import host_stdlib_dir
+                        _hr_roots = [host_stdlib_dir()]
                     except Exception:
                         _hr_roots = []
                 _hr_parts = module.split('.')

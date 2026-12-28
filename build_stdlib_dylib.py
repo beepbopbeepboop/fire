@@ -624,7 +624,7 @@ def _cpython_lib_roots() -> list:
     """Candidate host CPython `Lib/` directories, in priority order: a
     CPython source checkout's `Lib/` found from this tree / the stdlib tree
     / the CWD (`imports.cpython_lib_root`), then the running interpreter's
-    stdlib directory (`sysconfig`) -- the gate builds under CPython, so the
+    stdlib directory (`host_python.host_stdlib_dir`) -- the gate builds under CPython, so the
     second anchor is the one that fires there."""
     roots = []
     try:
@@ -636,8 +636,8 @@ def _cpython_lib_roots() -> list:
     except Exception:
         pass
     try:
-        import sysconfig as _sysconfig_lmod
-        _std = _sysconfig_lmod.get_path('stdlib')
+        from host_python import host_stdlib_dir
+        _std = host_stdlib_dir()
         if _std and _std not in roots:
             roots.append(_std)
     except Exception:
@@ -684,11 +684,11 @@ def _is_cpython_lib_file(path: str) -> bool:
         _root_r = os.path.realpath(_root)
         if _file.startswith(_root_r + os.sep):
             return True
-    # Also check installed Python stdlib (sysconfig.get_path('stdlib'))
+    # Also check the installed Python stdlib (`host_python.host_stdlib_dir`)
     # These are real CPython library modules like argparse, warnings, etc.
     try:
-        import sysconfig
-        _stdlib = sysconfig.get_path('stdlib')
+        from host_python import host_stdlib_dir
+        _stdlib = host_stdlib_dir()
         if _stdlib:
             _stdlib_r = os.path.realpath(_stdlib)
             if _file.startswith(_stdlib_r + os.sep):

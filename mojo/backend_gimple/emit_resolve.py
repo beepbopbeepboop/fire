@@ -2134,15 +2134,16 @@ def _dylib_member_host_roots(gen, module_name: str) -> list:
             pass
         _roots = []
         try:
-            import sysconfig as _sysconfig_hr
-            _std = _sysconfig_hr.get_path('stdlib')
+            from host_python import host_stdlib_dir
+            _std = host_stdlib_dir()
             if _std:
                 _roots.append(_as_str(_std))
         except Exception:
             pass
         try:
             import imports as _imp_hr
-            _sd = os.path.dirname(os.path.abspath(__file__))
+            from module_loader import compiler_source_dir
+            _sd = compiler_source_dir(__file__)
             for _anchor in (_sd, os.getcwd()):
                 _r = _imp_hr.cpython_lib_root(_anchor)
                 if _r and _as_str(_r) not in _roots:
@@ -2184,8 +2185,8 @@ def _is_cpython_dylib_member_path(mod: str, path: str) -> bool:
     if os.path.basename(_dir) == 'Lib':
         return True
     try:
-        import sysconfig as _sysconfig_mbr
-        if _dir == _sysconfig_mbr.get_path('stdlib'):
+        from host_python import host_stdlib_dir
+        if _dir == host_stdlib_dir():
             return True
     except Exception:
         pass
