@@ -4348,6 +4348,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             # box's address as the callee -- SIGBUS in `mojo_fnptr_call_N`
             # (`apply_all(ops, 0, 0)` over a list of lambdas,
             # funcs/07_lambda_in_list). The plain read leaves that word.
+            _tagged_read = False
             if (gen._container_callable_ret.get(_as_str(it_val))
                     or gen._container_callable_ret.get(_as_str(list_ptr))):
                 elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed',
@@ -4355,19 +4356,24 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             else:
                 elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged',
                                       [f"{list_ptr}", idx_t])
+                _tagged_read = True
             # The loop TARGET is a new name, not a read of an existing one,
             # so it is the cname that the print/str resolution is keyed on
             # (gen._boxed_vals).
             gen._word_mark_boxed(cvar)
             gen._actual_types.pop(_as_str(cvar), None)
             gen._actual_types.pop(_as_str(var), None)
-            if share_var_with_sibling_arm:
+            if share_var_with_sibling_arm or _tagged_read:
                 # The dispatch arm of a loop over a word of unknown type: a
                 # slot may be a float box or a bare int, and arithmetic on the
                 # target must pick the int or the double answer by the box's
                 # kind at run time (`_tagged_arith_select`). Without the tag a
                 # boxed target is read as a double, so `x + 1` over `[10, 20]`
-                # printed 11.0.
+                # printed 11.0. A tagged read from a kind-mixed list is the
+                # same shape: the element may be a kind-'v' int-0 box, a
+                # kind-'n' None box, a bare int, a str, etc., so the name
+                # must be treated as a tagged word (for `is None`, arithmetic,
+                # and repr) rather than as a plain word.
                 gen._word_mark_tagged(cvar)
             build.assign(gen, f'{cvar}', f'(int64_t) {elem64}')
         elif gimple_ctypes.TypeLattice.is_double(suf):
