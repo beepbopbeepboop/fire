@@ -92,22 +92,17 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/mid/FORMAL_what_the_object_words_do_not_do.md` | **unclaimed** | what a refused Python program's second build does not do |
 
-### `formal/operators` — 1 document, 0 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/FORMAL_a_word_does_not_say_what_it_is-part8.md` | **unclaimed** | `a == b` of parameters that are lists in one call and numbers in another (part 8) |
-
 ### `formal/text_values` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part21.md` | **unclaimed** | an f-string value with a format spec is refused (part 21) |
 
-### `formal/true_division` — 1 document, 0 claimed
+### `formal/true_division` — 2 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
+| `bugs/FORMAL_a_word_does_not_say_what_it_is-part24.md` | **unclaimed** | `a == b` reached through a function of the same unit still compares lists by address (part 24) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part3.md` | **unclaimed** | a library function with an inner function reads a string parameter as a number (part 3) |
 
 ### `unclassified` — 1 document, 0 claimed

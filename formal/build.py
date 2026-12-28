@@ -20766,6 +20766,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     OG.gives_way(stmts, whole)
     UA.gives_way(stmts, whole, _unit_structs(stmts, extra_structs))
     TD.bring_texts_in(whole)
+    TD.copies_for_kinds(whole)
     for _ in range(8):               # each may give the other something to do
         spelled = SO.write(stmts, whole)
         if spelled:
