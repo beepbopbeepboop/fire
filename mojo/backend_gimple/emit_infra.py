@@ -4326,19 +4326,17 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             slit_name = gen._str_literal_to_slit(aval)
             temp = gen._new_val('char *', f'{slit_name}')
             aval = temp
-        # A plain word bound for a `char *` slot is opened by the
-        # `mojo_word_cstr_value` arm below, which keeps None as NULL.
-        # Unwrapping it first (either block that follows) turned the None box
-        # into the word 0, which that arm spells "0".
-        _box_opened_by_cstr: bool = (
-            gimple_ctypes.TypeLattice.is_cstr(ptype)
-            and gimple_ctypes.TypeLattice.is_word(actual_atype)
-            and not _is_pointer_view_helper(fname))
+        # Every path below sees the UNWRAPPED word, except the
+        # `mojo_word_cstr_value` spelling, which takes this one: it opens str
+        # boxes itself and answers NULL for None, where the unwrapped None is
+        # the word 0 and would be spelled "0". Skipping the unwrap for every
+        # `char *` slot instead let the arms that never reach that spelling
+        # pass a box's own address as the string.
+        _unopened: str = aval
         if (gimple_ctypes.TypeLattice.is_word(atype)
                 and (gen._word_may_be_box(aval) or gen._word_is_dyn(aval))
                 and (gimple_ctypes.TypeLattice.ends_in_star(ptype)
-                     or _is_pointer_view_helper(fname))
-                and not _box_opened_by_cstr):
+                     or _is_pointer_view_helper(fname))):
             # `_as_dict(t[1])` / `_as_list(...)` / `_as_set(...)` / `_as_str(...)`
             # exist to put a pointer-typed STATIC view on a value the compiled
             # backend erased to int64_t -- and a slot read out of a
@@ -4379,7 +4377,6 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             atype = 'double'
         if (gimple_ctypes.TypeLattice.is_word(atype) and gen._word_may_be_box(aval)
                 and not _is_pointer_view_helper(fname)
-                and not _box_opened_by_cstr
                 and not rt_call.is_runtime_function(_as_str(fname))
                 and aval not in _tagged_args
                 and not _keep_tagged_arg(gen, _as_str(fname), i, aval)
@@ -4604,13 +4601,14 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
                     coerced_args.append(
                         gen._stringify_value(actual_atype, aval, _anode))
                 else:
-                    _iv = (aval if gimple_ctypes.TypeLattice.is_word(atype)
-                           else gen._cast('int64_t', f"{aval}"))
-                    # A BOX goes to `mojo_word_cstr_value` as it is: it opens
-                    # str boxes itself and answers NULL for the None box. An
-                    # earlier `mojo_box_word` turned None into the word 0, which
-                    # it then spelled "0" (`f(x=None)` forwarding `x` to a
-                    # `str` parameter).
+                    # `_unopened`, not the unwrapped `aval` (see above): the
+                    # None box must reach the spelling as a box (`f(x=None)`
+                    # forwarding `x` to a `str` parameter).
+                    if gimple_ctypes.TypeLattice.is_word(actual_atype):
+                        _iv = _unopened
+                    else:
+                        _iv = (aval if gimple_ctypes.TypeLattice.is_word(atype)
+                               else gen._cast('int64_t', f"{aval}"))
                     coerced_args.append(gen._call_expr(
                         'char *', 'mojo_word_cstr_value', [('int64_t', _iv)]))
 
