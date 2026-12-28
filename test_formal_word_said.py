@@ -286,6 +286,14 @@ PROGRAMS = {
     "str_float_value_concat": ({
         "p.py": "x = -2.25\ns = str(x)\nprint(s + \"!\")\n",
     }, "p.py"),
+    # part24: `a == b` reached through a function of the same unit — `g`
+    # passes its mixed parameters to `f`, which compares them. `g` is copied
+    # for the list call, then `f` is reached through the copy.
+    "list_equality_through_function": ({
+        "p.py": "def g(x, y):\n    return f(x, y)\n\n\n"
+                "def f(a, b):\n    return a == b\n\n\n"
+                "print(g([1], [1]), g(1, 1))\n",
+    }, "p.py"),
 }
 
 

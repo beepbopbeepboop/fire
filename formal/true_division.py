@@ -2599,7 +2599,7 @@ def _copy_round(whole, counter) -> bool:
             continue
         calls, free = _calls_and_uses(unit, name)
         mixed = _mixed_params(unit, fn, shape, calls)
-        if not mixed or free or not _only_compared(fn, mixed) \
+        if not mixed or free or not _only_compared(fn, unit, mixed) \
                 or not _no_inner_scopes(fn):
             continue
         changed |= _copy_for_shapes(unit, fn, name, mixed, calls, counter)
@@ -2662,17 +2662,30 @@ def _given_shape(unit, call, index, name, fn):
     return None
 
 
-def _only_compared(fn, mixed) -> bool:
+def _only_compared(fn, unit, mixed) -> bool:
     """Whether every read of a mixed parameter in the body is an operand of a
     `==` or `!=`: the operation both kinds compile, the container's by its
-    elements and the number's by its word."""
+    elements and the number's by its word, or a direct argument of a call of a
+    function of the same unit (`unit.functions`)."""
+    # Collect ids of arguments passed to calls of same-unit functions
+    called_args = set()
+    for n in _everything(fn.body):
+        if isinstance(n, F.CallExpr) and isinstance(n.func, F.IdentExpr):
+            if n.func.name in unit.functions:
+                for arg in _everything(n.args):
+                    called_args.add(id(arg))
+                if n.kwargs:
+                    for v in _everything(n.kwargs.values()):
+                        called_args.add(id(v))
     operands = set()
     for n in _everything(fn.body):
         if isinstance(n, F.BinaryOp) and n.op in ("==", "!="):
             operands.add(id(n.left))
             operands.add(id(n.right))
-    return all(id(n) in operands for n in _everything(fn.body)
-               if isinstance(n, F.IdentExpr) and n.name in mixed)
+    return all(
+        id(n) in operands or id(n) in called_args
+        for n in _everything(fn.body)
+        if isinstance(n, F.IdentExpr) and n.name in mixed)
 
 
 def _copy_for_shapes(unit, fn, name, mixed, calls, counter) -> bool:
