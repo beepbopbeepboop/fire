@@ -28,9 +28,9 @@ assumption all five items were the whole doc; master had since grown items
    what a CAPTURING lambda's bound method received). The dead
    `_lower_re_sub_callback` / `_cb_statics` / `_mojo_cb_` machinery is gone; the
    lifted-closure forcing types the match param as the word it now is. The
-   replacement-STRING form is untouched (see
-   `bugs/CODEGEN_re_sub_string_form_count_backrefs.md` for its two pre-existing
-   faults).
+   replacement-STRING form now routes through the same run-time handle path
+   (`mojo_re_compile` + `mojo_re_call` -> `_re_sub`), so backreferences
+   (`\\1`, `\\g<name>`) expand and `count` is honoured.
 2. **FIXED for registered modules, with a remainder.** A module name read as a
    value is now `mojo_module_object(<module name>)` — the word `sys.modules`
    holds — instead of the marker 0; `type(v)` answers `module` (a builtin-type
