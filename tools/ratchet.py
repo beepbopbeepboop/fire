@@ -40,6 +40,7 @@ import filecmp
 import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -256,6 +257,10 @@ def files(args):
     out_dir = os.path.join(ROOT, 'build', 'ratchet_files')
     selfhost_probe.MAX_SECONDS = args.timeout
     srcs = args.files or default_files()
+    if not args.files:
+        # A full run starts empty: `diffs` reads every pair it finds, and a
+        # file not yet reached would still show the previous binary's output.
+        shutil.rmtree(out_dir, ignore_errors=True)
     failing, ran = set(), set()
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         jobs = [pool.submit(run_file, exe, s, out_dir) for s in srcs]
