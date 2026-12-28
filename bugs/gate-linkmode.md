@@ -48,11 +48,10 @@ that reaches `_lmc_copy` or `_emit_fieldwise_copy_into` with a `**kwargs`-only `
 
 **Remaining, in order.**
 
-1. The argparse construction chain, tracked by `bugs/focus/LAND-codegen-stdlib-dylib-typing-literal.md`
-   (factory pin `test_argparse_argumentparser_cross_unit_runs` must print `hello`). The first uncompiled
-   locus on that chain is now `shutil` inside `HelpFormatter.__init__`. Earlier measured blockers
-   (`dict.pop` on an unannotated `kwargs` parameter answering the `char*.pop` stub `0`, `unknown action 0`)
-   were not re-measured on this master.
+1. The argparse construction chain (factory pin `test_argparse_argumentparser_cross_unit_runs` must print `hello`).
+   The first uncompiled locus on that chain is now `shutil` inside `HelpFormatter.__init__`. Earlier measured
+   blockers (`dict.pop` on an unannotated `kwargs` parameter answering the `char*.pop` stub `0`,
+   `unknown action 0`) were not re-measured on this master.
 2. Pin the copy-constructor guards (see above).
 
 **Expectation note for whoever closes this:** the fixture's loud-raise expectation predates the alloc-by-tag
