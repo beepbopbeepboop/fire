@@ -190,8 +190,12 @@ def default_files():
     return sorted(out, key=lambda p: (os.path.getsize(p), p))
 
 
+# The line both compilers print when they refuse a program.
+_REFUSAL = re.compile(r'compile_to_gimple failed: (.+)')
+
+
 def dump(argv, src, work):
-    """One `--dump` in `work`; (return code, the `.ci` text or None)."""
+    """One `--dump` in `work`; (return code, the `.ci` text or None, the error)."""
     ci = os.path.join(work, os.path.splitext(os.path.basename(src))[0] + '.ci')
     if os.path.exists(ci):
         os.unlink(ci)
@@ -202,13 +206,17 @@ def dump(argv, src, work):
         rc = subprocess.run([sys.executable, os.path.join(HERE, 'memcap.py'), '--limit-gb',
                              str(DUMP_LIMIT_GB), '--', *argv, '--dump', src],
                             cwd=work, env=env, capture_output=True,
-                            timeout=selfhost_probe.MAX_SECONDS).returncode
+                            timeout=selfhost_probe.MAX_SECONDS)
     except subprocess.TimeoutExpired:
-        return 'timeout', None
-    if rc != 0 or not os.path.exists(ci):
-        return rc, None
+        return 'timeout', None, ''
+    if rc.returncode != 0:
+        # A compiler may leave a partial `.ci` behind when it refuses.
+        said = _REFUSAL.findall((rc.stdout + rc.stderr).decode('utf8', 'replace'))
+        return rc.returncode, None, said[-1] if said else ''
+    if not os.path.exists(ci):
+        return rc.returncode, None, ''
     with open(ci, encoding='utf8', errors='replace') as f:
-        return rc, f.read()
+        return rc.returncode, f.read(), ''
 
 
 def run_file(exe, src, out_dir):
@@ -220,10 +228,15 @@ def run_file(exe, src, out_dir):
     ref_dir, got_dir = os.path.join(out_dir, 'ref', name), os.path.join(out_dir, 'self', name)
     os.makedirs(ref_dir, exist_ok=True)
     os.makedirs(got_dir, exist_ok=True)
-    _, ref = dump([sys.executable, os.path.join(ROOT, 'fire.py')], src, ref_dir)
-    rc, got = dump([exe], src, got_dir)
+    _, ref, refused = dump([sys.executable, os.path.join(ROOT, 'fire.py')], src, ref_dir)
+    rc, got, said = dump([exe], src, got_dir)
     if ref is None:
-        return rel, 'SKIP', 'the Python compiler wrote no .ci'
+        # A program one `.ci` cannot hold: identity is the same refusal.
+        if not refused:
+            return rel, 'SKIP', 'the Python compiler wrote no .ci'
+        if got is None and said == refused:
+            return rel, 'identical', 'both refuse'
+        return rel, 'DIFFERENT', 'only the Python compiler refuses like this'
     if got is None:
         return rel, 'FAILED', 'rc=%s' % rc
     if got != ref:
