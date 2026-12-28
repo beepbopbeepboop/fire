@@ -1057,6 +1057,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_repr_slot_kind': ['char *', 'char', 'int64_t'],
     'mojo_repr_str': ['char *', 'char *'],
     'mojo_repr_str_or_none': ['char *', 'char *'],
+    'mojo_cstr_str_or_none': ['char *', 'char *'],
     'mojo_repr_struct_word': ['char *', 'int64_t'],
     'mojo_repr_w': ['int64_t', 'int64_t'],
     'mojo_repr_word': ['char *', 'int64_t'],
