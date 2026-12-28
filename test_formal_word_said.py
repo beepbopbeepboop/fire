@@ -122,9 +122,50 @@ PROGRAMS = {
                   "    def use(self, s):\n        return s + \"!\"\n",
         "p.py": "from lib import Box\nb = Box()\nprint(b.use(\"x\"))\n",
     }, "p.py"),
+    # part6's mechanism, pinned beyond the one shape above: two classes whose
+    # methods share a name — a copy is keyed as its class names it, so one
+    # class's method never stands in for the other's.
+    "library_text_method_two_classes": ({
+        "lib.py": "class Box:\n    def use(self, s):\n        return s + \"!\"\n"
+                  "\n\nclass Cup:\n    def use(self, s):\n        return s + \"?\"\n",
+        "p.py": "from lib import Box, Cup\nb, c = Box(), Cup()\n"
+                "print(b.use(\"x\"), c.use(\"y\"))\n",
+    }, "p.py"),
+    # part6's mechanism, pinned beyond the one shape above: the string arrives
+    # as a keyword, which names the parameter the receiver does not.
+    "library_text_method_keyword": ({
+        "lib.py": "class Box:\n    def use(self, s):\n        return s + \"!\"\n",
+        "p.py": "from lib import Box\nb = Box()\nprint(b.use(s=\"x\"))\n",
+    }, "p.py"),
+    # part6's mechanism, pinned beyond the one shape above: a method that reads
+    # a module variable, part2's mechanism reached through a method.
+    "library_text_method_module_var": ({
+        "lib.py": "WORD = \"z\"\n\n\nclass Box:\n    def use(self, s):\n"
+                  "        return s + WORD\n",
+        "p.py": "from lib import Box\nb = Box()\nprint(b.use(\"x\"))\n",
+    }, "p.py"),
+    # part6's mechanism, pinned beyond the one shape above: a static method,
+    # whose first parameter is an ordinary one — the call hands it no receiver.
+    "library_text_static_method": ({
+        "lib.py": "class Box:\n    @staticmethod\n    def use(s):\n"
+                  "        return s + \"!\"\n",
+        "p.py": "from lib import Box\nb = Box()\nprint(b.use(\"x\"))\n",
+    }, "p.py"),
     # part7: `from m import *` brings no declarations in.
     "library_star_import": ({
         "lib.py": "def back(s):\n    return s\n",
+        "p.py": "from lib import *\n"
+                "print(back(\"x\"), back(3), back(True), back(None))\n",
+    }, "p.py"),
+    # part7's mechanism, pinned beyond the one shape above: `from lib import *`
+    # binds a function the starred module ITSELF re-exports from another module
+    # (`lib` imports `back` from `other`). `imported_function_defs` must walk the
+    # starred module's own imports via `_module_function_defs` and report `back`
+    # keyed by its own name; before the star-import block, `back("x")` printed
+    # an address instead of `x`.
+    "star_import_re_exported": ({
+        "other.py": "def back(s):\n    return s\n",
+        "lib.py": "from other import back\n",
         "p.py": "from lib import *\n"
                 "print(back(\"x\"), back(3), back(True), back(None))\n",
     }, "p.py"),
@@ -244,6 +285,14 @@ PROGRAMS = {
     # lowering the f-string field reaches, spelled without the f-string.
     "str_float_value_concat": ({
         "p.py": "x = -2.25\ns = str(x)\nprint(s + \"!\")\n",
+    }, "p.py"),
+    # part24: `a == b` reached through a function of the same unit — `g`
+    # passes its mixed parameters to `f`, which compares them. `g` is copied
+    # for the list call, then `f` is reached through the copy.
+    "list_equality_through_function": ({
+        "p.py": "def g(x, y):\n    return f(x, y)\n\n\n"
+                "def f(a, b):\n    return a == b\n\n\n"
+                "print(g([1], [1]), g(1, 1))\n",
     }, "p.py"),
 }
 

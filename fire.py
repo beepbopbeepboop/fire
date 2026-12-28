@@ -41,6 +41,18 @@ _GCC_BIN = find_gcc()
 _GXX_BIN = find_gxx()
 
 
+def _print_dump_traceback():
+    """The traceback behind a failed `--dump`, where there is one to print.
+
+    The self-built compiler has no `traceback` module; calling it from the
+    handler raised a second error that buried the message just printed."""
+    try:
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+    except NotImplementedError:
+        pass
+
+
 def _tool_name() -> str:
     """The name to print when this program names ITSELF — usage, version, errors.
 
@@ -2330,7 +2342,7 @@ def main():
                         auto_gpu=auto_gpu, gpu_target=gpu_target)
                 except Exception as e:
                     print("compile_to_gimple failed: " + str(e), file=sys.stderr)
-                    import traceback; traceback.print_exc(file=sys.stderr)
+                    _print_dump_traceback()
                     c_code = ''
                     any_failed = True
                 with open(basename + ".ci", "w") as f:
@@ -2346,7 +2358,7 @@ def main():
                     f.write("# functions: " + func_str + "\n")
                 except Exception as e:
                     print("arm64 .ci generation failed: " + str(e), file=sys.stderr)
-                    import traceback; traceback.print_exc(file=sys.stderr)
+                    _print_dump_traceback()
                     any_failed = True
 
             # Generate Python interface stub
@@ -2355,8 +2367,7 @@ def main():
 
         except Exception as e:
             print("Error generating dump files: " + str(e), file=sys.stderr)
-            import traceback
-            traceback.print_exc(file=sys.stderr)
+            _print_dump_traceback()
             any_failed = True
         if any_failed:
             sys.exit(1)

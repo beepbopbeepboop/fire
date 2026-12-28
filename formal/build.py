@@ -20766,6 +20766,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     OG.gives_way(stmts, whole)
     UA.gives_way(stmts, whole, _unit_structs(stmts, extra_structs))
     TD.bring_texts_in(whole)
+    TD.copies_for_kinds(whole)
     for _ in range(8):               # each may give the other something to do
         spelled = SO.write(stmts, whole)
         if spelled:
@@ -24751,7 +24752,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1288 entry points, 645 of them word-shaped,
+    §3.1 for the word-shaped surface (1293 entry points, 648 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

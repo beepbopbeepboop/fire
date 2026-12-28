@@ -496,7 +496,7 @@ def _gen_stmt_FromImportStmt(gen, node):
         if _mlmod_fi.can_resolve_module_path(node.module):
             try:
                 _fi_exports = _mlmod_fi.load_module(node.module)
-                _fi_path = _mlmod_fi._module_loader.resolve_module_path(node.module)
+                _fi_path = _mlmod_fi.resolve_module_path(node.module)
                 if _fi_path and os.path.exists(_fi_path):
                     _fi_qual = _mlmod_fi.module_name_for_path(_fi_path)
             except Exception:
@@ -825,7 +825,7 @@ def _gen_stmt_FromImportStmt(gen, node):
 def _gen_stmt_ComptimeIfStmt(gen, node):
     # Handle MatchCaseIf
     cond = node.condition
-    if type(cond).__name__ == 'MatchCaseIf' or getattr(cond, '__class__', None).__name__ == 'MatchCaseIf':
+    if type(cond).__name__ == 'MatchCaseIf':
         try:
             value_node = cond.value
             vtype, cond_v = gen.lower_expr(value_node)
@@ -6273,6 +6273,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
             _dc_eq_method = ast_rewriter._dc_eq_method(
                 local, _dc_fields, getattr(sdef, 'line', 0) or 0)
             sdef.methods = list(sdef.methods or []) + [_dc_eq_method]
+            gimple_exprtypes._walk_ast_invalidate(sdef)
             gen._struct_method_names.setdefault(local, set()).add('__eq__')
         for _dd in dataclass_defaults(sdef):
             if _dd[1] == 'class':

@@ -41,6 +41,7 @@ import mlir
 import regex_compile
 import mojo.middle.types as gimple_ctypes
 from mojo.tsolve.sty import _str_eq
+from mojo.middle.types import _is_scalar_return_ann
 from mojo.middle.types import _elem_name
 from mojo.middle.types import _var_put, _var_update, _var_setdefault
 from mojo.middle.types import _elem_put
@@ -3979,7 +3980,8 @@ def _emit_reflection_dispatch(self, parts):
                 if (_as_str(sn) + '_' + _mm_attr in _cm_names
                         or _mm_sym in _cm_names):
                     _mm_recv = (f'(void *)(intptr_t)'
-                                f'{_struct_type_id(_as_str(sn))}LL')
+                                f'mojo_class_handle ((int64_t)'
+                                f'{_struct_type_id(_as_str(sn))}LL)')
                 get_lines.append(
                     f'  if (strcmp(attr, "{_mm_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
@@ -4004,7 +4006,8 @@ def _emit_reflection_dispatch(self, parts):
                 if (_as_str(sn) + '_' + _ia_attr in _cm_names_i
                         or _ia_sym in _cm_names_i):
                     _ia_recv = (f'(void *)(intptr_t)'
-                                f'{_struct_type_id(_as_str(sn))}LL')
+                                f'mojo_class_handle ((int64_t)'
+                                f'{_struct_type_id(_as_str(sn))}LL)')
                 get_lines.append(
                     f'  if (strcmp(attr, "{_ia_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
@@ -6211,19 +6214,22 @@ def _gmi_record_class_value_aliases(self, stmts) -> None:
     aliases = self._struct_import_aliases
     _imported = getattr(self, 'imported_symbols', None) or {}
 
-    def _class_of(val):
+    # `''` for "not a class", not None: the self-hosted compiler answered
+    # `c is not None` true for this closure's None, and recorded every plain
+    # assigned name in the program as a class alias with no class.
+    def _class_of(val) -> str:
         if isinstance(val, IdentExpr):
             n = _as_str(val.name)
             if n in self.var_types:
-                return None
-            c = aliases.get(n, n)
-            return c if c in bases else None
+                return ''
+            c = _as_str(aliases.get(n, n))
+            return c if c in bases else ''
         if isinstance(val, MemberExpr) and isinstance(val.obj, IdentExpr):
             mod_name = _as_str(val.obj.name)
             m = _as_str(val.member)
             if m in bases and mod_name in _imported and mod_name not in bases:
                 return m
-        return None
+        return ''
 
     def _walk(body) -> None:
         for st in (body or []):
@@ -6231,7 +6237,10 @@ def _gmi_record_class_value_aliases(self, stmts) -> None:
                 continue
             if isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr):
                 c = _class_of(getattr(st, 'value', None))
-                if c is not None:
+                # Truth, not `is not None`: the self-built compiler's `None` here is a
+                # box, which would be recorded as the class of every local assigned
+                # at the top level of a function.
+                if c:
                     aliases.setdefault(_as_str(st.target.name), c)
             for attr in ('body', 'orelse', 'then_body', 'else_body'):
                 v = getattr(st, attr, None)
@@ -9615,7 +9624,10 @@ def _gmp_fnptr_default_word(_node, _boxed: bool, _kind: bool, _none_default: boo
                 return 'mojo_box_none ()'
             return '(int64_t)0'
         if _nm in _BUILTIN_EXC_PARENT:
-            return f'(int64_t){_struct_type_id(_nm)}LL'
+            # The class HANDLE word, not the bare tag: a default that is a
+            # class value answers the same word the class name lowers to
+            # (the int-equal-to-class-tag printing bug).
+            return f'mojo_class_handle ((int64_t){_struct_type_id(_nm)}LL)'
         return None
     return None
 
@@ -9769,7 +9781,9 @@ def _gmp_method_sig_default_word(self, _node, _boxed: bool, _kind: bool,
     if isinstance(_node, IdentExpr):
         _nm = _as_str(getattr(_node, 'name', ''))
         if _nm in _struct_names:
-            return f'(int64_t){_struct_type_id(_nm)}LL'
+            # The class HANDLE word, not the bare tag (a class default is a
+            # class value like any other).
+            return f'mojo_class_handle ((int64_t){_struct_type_id(_nm)}LL)'
     return _gmp_fnptr_default_word(_node, _boxed, _kind, _none_default)
 
 
@@ -10052,7 +10066,7 @@ def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     return 'dataclass' in _decs
 
 
-def _dc_field_names(self, sn: str) -> list:
+def _dc_class_field_names(self, sn: str) -> list:
     """The ordered dataclass field names of decorated struct `sn` -- the
     KEYS of the mapping CPython's `@dataclass` decorator installs as
     `Cls.__dataclass_fields__`.
@@ -10090,7 +10104,7 @@ def _dc_field_names(self, sn: str) -> list:
             continue
         _own_start += len(_as_list(getattr(_bsd, 'fields', None)))
         if _struct_has_dataclass_decorator(self, _bn):
-            for _bf in _dc_field_names(self, _bn):
+            for _bf in _dc_class_field_names(self, _bn):
                 if _as_str(_bf) not in out:
                     out.append(_as_str(_bf))
     _fields = _as_list(getattr(_sd, 'fields', None))
@@ -10142,7 +10156,7 @@ def _dc_dict_setters(self, sn: str, varname: str) -> str:
     misses `.name` on it -- a recorded residual; every measured consumer
     (Lib/_colorize.py's ThemeSection) iterates KEYS / takes len only."""
     _txt = ''
-    for _fn in _dc_field_names(self, sn):
+    for _fn in _dc_class_field_names(self, sn):
         _e = _c_escape(_as_str(_fn))
         _txt += f'mojo_dict_set_str({varname}, "{_e}", "{_e}"); '
     return _txt
@@ -10280,11 +10294,11 @@ def _dc_ctor_slots(self, sn: str) -> list:
     `sn`, in CPython's `__init__` order.
 
     Without `InitVar`s this is exactly the stored-field order of
-    `_dc_field_names`. With them, each InitVar pseudo-field sits at its
+    `_dc_class_field_names`. With them, each InitVar pseudo-field sits at its
     declaration position among the stored fields (the order `emit_calls`'
     `_ctor_params` binds positional arguments by), so `D(3, 4)` binds `4` to
     the parameter CPython binds it to, not to the next stored field."""
-    _stored = [_as_str(_f) for _f in _dc_field_names(self, sn)]
+    _stored = [_as_str(_f) for _f in _dc_class_field_names(self, sn)]
     _sdef = funcs_shared.dataclass_def(self, sn)
     _ivs = ast_rewriter.dataclass_initvars(_sdef) if _sdef is not None else []
     if not _ivs:
@@ -11447,9 +11461,13 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                 except Exception:
                     _home = None
                 if _home:
-                    # No member gate (see the docstring): a bare tag
-                    # literal references nothing, so any TU may answer it.
-                    _get = f'(int64_t){_struct_type_id(_as_str(_home[1]))}LL'
+                    # No member gate (see the docstring): the handle call
+                    # references nothing at compile time, so any TU may
+                    # answer it. The word is the class HANDLE, not the bare
+                    # tag: a class read through the module object is a class
+                    # value like any other.
+                    _get = f'mojo_class_handle ((int64_t)' \
+                           f'{_struct_type_id(_as_str(_home[1]))}LL)'
             if not _get and _tu_member:
                 _vhome = _gmp_home_module_defines_var(gen, _mod, _orig, 0, [])
                 if _vhome:
@@ -18371,7 +18389,10 @@ def _gmp_emit_closure_env_helpers(self, parts: list[str]) -> None:
                 pn = _lp2_params[i][0]
                 pt = _lp2_params[i][1]
                 if ci.is_re_sub_callback and i == 0:
-                    ptypes_list.append('char *')
+                    # The match-handle WORD, matching the definition's
+                    # forcing in emit_loops (the callback's `m.group(...)`
+                    # dispatches on it dynamically).
+                    ptypes_list.append('int64_t')
                 elif pn in ci.inferred_params:
                     ptypes_list.append(ci.inferred_params[pn])
                 else:
@@ -18398,9 +18419,6 @@ def _gmp_emit_closure_env_helpers(self, parts: list[str]) -> None:
                     _rec_sigs[_as_str(ci.lifted_name)] = (ret, list(ptypes_list))
             ptypes = ', '.join(ptypes_list) if ptypes_list else 'void'
             parts.append(f"{ret} {ci.lifted_name} ({ptypes});")
-            if ci.is_re_sub_callback:
-                static_name = f"_mojo_cb_{ci.lifted_name}"
-                parts.append(f"static void * {static_name} = (void *){ci.lifted_name};")
 
 
 # The substrings that mark `ret_type` text as already a C type (or a system
@@ -21205,7 +21223,8 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                 _ret_elem = self._infer_return_elem_type(
                     s.body, func_def=s, _base_var_types=_p2c_base_var_types,
                     rows_out=_row_out)
-            if _ret_elem is not None and self._return_elem_types.get(s.name) != _ret_elem:
+            if (_ret_elem is not None and not _is_scalar_return_ann(s.return_type)
+                    and self._return_elem_types.get(s.name) != _ret_elem):
                 self._return_elem_types[s.name] = _ret_elem
                 _c_changed = True
             _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
@@ -21234,7 +21253,8 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                         _ret_elem = self._infer_return_elem_type(
                             m.body, _base_var_types=_p2c_base_var_types,
                             rows_out=_row_out)
-                    if _ret_elem is not None and self._return_elem_types.get(_key) != _ret_elem:
+                    if (_ret_elem is not None and not _is_scalar_return_ann(m.return_type)
+                            and self._return_elem_types.get(_key) != _ret_elem):
                         self._return_elem_types[_key] = _ret_elem
                         _c_changed = True
                     _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
@@ -24232,6 +24252,13 @@ def _gmp_emit_type_name_table_decl(self, parts: list[str]) -> None:
         self._emitted_singletons.add('type_name_table')
         parts.append("static char * _mojo_type_name (int64_t tag)")
         parts.append("{")
+        # A class HANDLE (a static class's shared `mojo_class_handle`, a
+        # run-time class's `mojo_type_new`) answers its registered name:
+        # `type(x).__name__` reaches here with the handle `mojo_type_of`
+        # answers for an instance, and the tag chain below only knows the
+        # instances' header tags.
+        parts.append("  if (mojo_is_classobj (tag)) { int64_t _cnm = 0;")
+        parts.append("    if (mojo_classobj_lookup ((void *)(intptr_t)tag, \"__name__\", &_cnm)) return (char *)(intptr_t)_cnm; }")
         # dict not set: `sorted(<set>)` self-hosted is address order, so the
         # `_mojo_type_name` if-arm sequence reshuffled every --dump-full run.
         _type_name_set = {}
@@ -31530,7 +31557,11 @@ def gen_module_impl(self, stmts: list):
             # the compiled compiler, and `pname in <that dict>` was true for every parameter of a
             # constructor that declared ANY default (so `Node(value, next=None)` lost `value`'s evidence).
             _init_defaults: dict = _as_funcdef_node(_init).param_defaults
-            for pname in _ctor_init_params[_csn]:
+            for _pname0 in _ctor_init_params[_csn]:
+                # `_as_str`: the unviewed element is a boxed word in the self-built
+                # compiler, so `_skey2` spelled its bytes, missed every observation
+                # and left `Node.value` `int64_t` (classes/12).
+                pname: str = _as_str(_pname0)
                 _skey2 = _csn + '::' + pname
                 # VETO: this observer only ever produces `char *` / `double`
                 # / a `<Struct> *`, so it cannot see the container-literal

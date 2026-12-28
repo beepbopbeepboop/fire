@@ -1714,7 +1714,13 @@ def _enum_literal_src(expr):
 def _plain_enum_members(sd):
     """[(NAME, value-source)] for a plain `Enum` StructDef this pass models,
     else None."""
-    if not isinstance(sd, StructDef) or list(sd.bases or []) != ['Enum']:
+    if not isinstance(sd, StructDef):
+        return None
+    # Element by element, not `list(sd.bases) != ['Enum']`: compiled, the copy
+    # of an untyped list holds plain words, which never equal a string, so the
+    # self-built compiler rejected every enum.
+    bases = sd.bases or []
+    if len(bases) != 1 or _as_str(bases[0]) != 'Enum':
         return None
     out = []
     for f in sd.fields or []:

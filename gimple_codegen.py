@@ -753,7 +753,9 @@ def _selfhost_syms() -> list:
     _out = []
     for _bare in _SELFHOST_SIGS:
         _ret, _params, _mod = _SELFHOST_SIGS[_bare]
-        _sym = f"{_mod}_{_bare}" if _mod else _bare
+        # `_as_str`: unannotated, the tuple slot was recorded as an int word and `sort()`
+        # ordered the table by the names' ADDRESSES in the self-built compiler.
+        _sym: str = _as_str(f"{_mod}_{_bare}" if _mod else _bare)
         _out.append((_sym, _ret, _params))
     _out.sort()
     return _out
@@ -2359,6 +2361,8 @@ class GimpleGen:
         # writer for BOTH the module-scope (`_register_sym`) and the
         # function-scoped (`_gen_stmt_FromImportStmt`) spelling.
         self._struct_import_aliases: dict[str, str] = {}
+        # `getattr(o, n, None)` result temps: `is None` asks for the box and the bare 0.
+        self._none_either_words: set = set()
         # A class declared inside a function body is hoisted to module scope; one
         # whose bare name collided is renamed and recorded here, keyed by
         # `_pair_key(enclosing function, bare name)` (`_gmi_hoist_nested_structs`).
@@ -2445,7 +2449,6 @@ class GimpleGen:
         # provenance for the read fallback's pointer-range window — see
         # the `_comptime_str_names` check in emit_exprs's comptime read).
         self._comptime_str_names: set = set()
-        self._cb_statics: dict = {}
         self._cpp_reraise_stack: list = []
         # `dict[str, dict[str, str]]`, not bare `dict`: struct name ->
         # {attr name -> mangled C global}. A bare `dict` annotation gives
@@ -3090,6 +3093,10 @@ class GimpleGen:
         # `s.unpack(struct.pack('<if', 1, 1.0))` degraded exactly like the
         # module-function spelling used to.
         self._struct_formats: dict[str, str] = {}
+        # C values returned by the `FormatStruct(writer, name)` helper in
+        # `emit_calls._lower_call`; declared here so the self-hosted compiler
+        # owns the set from construction instead of skipping the lazy init.
+        self._format_struct_words: set = set()
         # Attribute/field name -> the const-folded format of the
         # `struct.Struct('<fmt>')` it was declared with, or None for a name
         # two classes declare with DIFFERENT formats. Consulted only when a
@@ -4297,6 +4304,14 @@ class GimpleGen:
         self._tsolve_param_path: str = ''
         # S4: the class whose method `_signature_ctypes` is typing ('' for a free function).
         self._tsolve_param_struct: str = ''
+        # S4: set while an importer-side signature snapshot resolves an EXTERNAL definer (one
+        # this TU does not inline-compile — `_definer_in_this_tu`): the compile that emitted
+        # that definer's symbol had no solver, so the snapshot must not adopt this gen's
+        # solver's call-site-evidence refinement either. Fixed the dylib-client/definer symbol
+        # divergence (a link-mode client hashing a different overload suffix than the definer's
+        # exported symbol — `warnings.filterwarnings`' `char *` vs `int64_t` `action`).
+        # See `_solver_param_adoption`.
+        self._tsolve_snapshot_gate: bool = False
         # Whether `_tsolve` holds a solution: an untyped None is erased word 0 in the
         # self-hosted binary, so `_tsolve is None` cannot be trusted there.
         self._tsolve_on: bool = False
@@ -4594,6 +4609,7 @@ class GimpleGen:
         'mojo_class_getattr_default': ('int64_t', ['int64_t', 'char *', 'int64_t']),
         'mojo_class_delattr':  ('void', ['int64_t', 'char *']),
         'mojo_type_new':       ('int64_t', ['char *']),
+        'mojo_class_handle':   ('int64_t', ['int64_t']),
         'mojo_word_is_type_value': ('int', ['int64_t']),
         'mojo_try_type_create3': ('int', ['int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t *']),
         'mojo_class_mark_type_subclass': ('void', ['int64_t']),
@@ -4690,6 +4706,7 @@ class GimpleGen:
         'mojo_str_ljust':        ('char *',     ['char *', 'int64_t', 'char *']),
         'mojo_str_center':       ('char *',     ['char *', 'int64_t', 'char *']),
         'mojo_str_splitlines':   ('MojoList *', ['char *']),
+        'mojo_str_splitlines_keep': ('MojoList *', ['char *', 'int']),
         'mojo_str_count':        ('int64_t',    ['char *', 'char *']),
         'mojo_str_count_from':   ('int64_t',    ['char *', 'char *', 'int64_t', 'int64_t']),
         'mojo_str_rsplit':       ('MojoList *', ['char *', 'char *', 'int64_t']),
@@ -4734,6 +4751,7 @@ class GimpleGen:
         'mojo_truthy_word':          ('int',       ['int64_t']),
         'mojo_list_set_kinds':       ('void',      ['MojoList *', 'const char *']),
         'mojo_list_set_kinds_uniform': ('void',     ['MojoList *', 'char']),
+        'mojo_list_set_kinds_keep':  ('void',      ['MojoList *', 'const char *']),
         '_mojo_repr_dict':           ('char *',    ['MojoDict *']),
         # Python binding layer (mojo_python.h)
         'mojo_python_init':      ('void',       []),
@@ -4958,6 +4976,7 @@ class GimpleGen:
         'mojo_set_clear':        ('void',      ['MojoSet *']),
         'mojo_set_contains_int': ('int',       ['MojoSet *', 'int64_t']),
         'mojo_hasattr':          ('int',        ['int', 'char *']),
+        'mojo_word_container_hasattr': ('int', ['int64_t', 'char *']),
         'mojo_obj_getattr':      ('int64_t',   ['void *', 'char *']),
         'mojo_unsupported_iter': ('void',      ['char *']),
         'mojo_regex_search':     ('int', ['const ReNode *', 'const ReRange *', 'const ReClassInfo *',
@@ -6539,8 +6558,6 @@ class GimpleGen:
         return glo._try_const_fold_str(self, expr)
     def _re_sub_repl_is_callback(self, cb_arg) -> bool:
         return glo._re_sub_repl_is_callback(self, cb_arg)
-    def _lower_re_sub_callback(self, cb_arg) -> tuple[str, str]:
-        return glo._lower_re_sub_callback(self, cb_arg)
     def _gen_for_regex_iter(self, node: ForStmt, pattern: str) -> None:
         return glo._gen_for_regex_iter(self, node, pattern)
     def _gen_for_iter(self, node: ForStmt):
@@ -6987,8 +7004,8 @@ class GimpleGen:
         return ginf.is_fresh_container_operand(self, node, val)
     def _free_fresh_container(self, val: str, ctype: str) -> None:
         return ginf.free_fresh_container(self, val, ctype)
-    def _claim_loop_iterable_temp(self, node, val: str, ctype: str) -> None:
-        return ginf.claim_loop_iterable_temp(self, node, val, ctype)
+    def _claim_loop_iterable_temp(self, node, val: str, ctype: str, target) -> None:
+        return ginf.claim_loop_iterable_temp(self, node, val, ctype, target)
     def _gen_loop_body(self, body: list) -> None:
         return ginf.gen_loop_body(self, body)
     def _emit_str_cat(self, lv: str, rv: str, free_left: bool=False, free_right: bool=False) -> str:

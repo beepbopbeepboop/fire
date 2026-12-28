@@ -518,8 +518,11 @@ def _re_sub_repl_is_callback(gen, cb_arg) -> bool:
 
     Every LambdaExpr is a callable, capturing or not: a non-capturing one
     lifts to a bare top-level C function, a capturing one to a
-    MojoBoundMethod whose (fn, env) _lower_re_sub_callback unpacks. Neither
-    is a replacement string, so neither may fall to the else branch."""
+    MojoBoundMethod. Neither is a replacement string, so neither may fall
+    to the else branch. The callback rides to the runtime as its VALUE
+    word (the same packing `r.sub(cb, subj)` uses); `mojo_fnptr_call_1`
+    invokes a bare fnptr, a bound method and a vararg wrap alike with the
+    single match-handle argument."""
     if isinstance(cb_arg, gimple_ctypes.LambdaExpr):
         return True
     if not isinstance(cb_arg, gimple_ctypes.IdentExpr):
@@ -529,75 +532,6 @@ def _re_sub_repl_is_callback(gen, cb_arg) -> bool:
     if cb_arg.name in gen.var_types or cb_arg.name in gen._global_var_types:
         return False
     return True
-
-
-def _lower_re_sub_callback(gen, cb_arg) -> tuple[str, str]:
-    """Resolve a re.sub(pattern, CALLBACK, src) callback argument to a
-    (fn_ptr_temp, env_temp) pair of void* values, shared by both the
-    POSIX-backed mojo_re_sub_fn path and the regex-engine-backed
-    mojo_regex_sub_fn path (identical callback ABI: char *(*)(void *, char *)).
-
-    For LambdaExpr:
-    - If the lambda captures enclosing locals (detected by lower_expr adding it to
-      gen._closure_vals), its value is a MojoBoundMethod whose fn takes the env as
-      its leading argument (the mojo_bound_method_call_N convention). That is the
-      regex callback ABI exactly, so the callback gets (bm->fn, bm->self).
-    - If the lambda is non-capturing, lower_expr returns a bare function pointer,
-      which the callback path uses with env=0.
-    """
-    if isinstance(cb_arg, gimple_ctypes.IdentExpr) and cb_arg.name in gen._closure_envs:
-        # _closure_envs maps inner_name → env_var (NOT lifted_name)
-        # Get the actual lifted function name from _all_closures
-        _outer_cls = getattr(gen, '_all_closures', {}).get(gen.current_func_name, {})
-        _ci_cb = _outer_cls.get(cb_arg.name)
-        lifted_name = _ci_cb.lifted_name if _ci_cb else cb_arg.name
-        env_var = gen._closure_envs.get(cb_arg.name, '') or '0'
-        # GIMPLE: &func_name is not allowed; the callback param is void*,
-        # so we store the env and use a static C non-GIMPLE pointer to
-        # the function (valid from file scope) instead.
-        fn_ptr_t = gen._new_temp('void *')
-        static_name = f"_mojo_cb_{lifted_name}"
-        gen._cb_statics[static_name] = lifted_name
-        gen._copy(f"{fn_ptr_t}", static_name)
-        env_t = gen._new_temp('void *')
-        if env_var != '0':
-            gen._cast_into(env_t, 'void *', f"{env_var}")
-        else:
-            build.assign(gen, f'{env_t}', f'(void *)0')
-        return fn_ptr_t, env_t
-    # Fallback: treat callback as a simple function pointer.
-    #
-    # Route the conversion through `_coerce_to_type`, never a hand-written
-    # `(void *){cb_val}`: a bare top-level `def` lowers to the file-scope
-    # `static void * _funcptr_<fn>` (see calls_shared._callable_value_symbol),
-    # and a C-style cast whose operand is that GLOBAL DECL is not a legal
-    # raw-GIMPLE operand — gcc reports "invalid operand in unary operation"
-    # for `_t6 = (void *)_funcptr_repl_9f63a2;` inside a `__GIMPLE` body (the
-    # `.ci` parse `fire.py build` uses), while the bare assignment
-    # `_t6 = _funcptr_repl_9f63a2;` is accepted. `_coerce_to_type` already
-    # owns this rule (same `void *` is a plain copy, any other type is
-    # materialised into a register temp before the cast), so the fix is to
-    # use it rather than to spell a second answer here.
-    if isinstance(cb_arg, gimple_ctypes.LambdaExpr):
-        # Lower the lambda; after lowering, we can check whether it produced
-        # a bound method (capturing) or a bare function pointer (non-capturing)
-        # by looking in gen._closure_vals: the capturing path adds its result
-        # to _closure_vals, the non-capturing path does not.
-        cb_type, cb_val = gen.lower_expr(cb_arg)
-        if cb_val in gen._closure_vals:
-            fn_ptr_t = gen._call_expr('void *', 'mojo_bound_method_fn',
-                                      [('void *', cb_val)])
-            env_t = gen._call_expr('void *', 'mojo_bound_method_self',
-                                   [('void *', cb_val)])
-            return fn_ptr_t, env_t
-        fn_ptr_t = gen._cast('void *', cb_val)
-        env_t = gen._new_val('void *', '(void *)0')
-        return fn_ptr_t, env_t
-    # Fallback: treat callback as a simple function pointer.
-    cb_type, cb_val = gen.lower_expr(cb_arg)
-    fn_ptr_t = gen._new_val('void *', gen._coerce_to_type(cb_type, 'void *', cb_val))
-    env_t = gen._new_val('void *', '(void *)0')
-    return fn_ptr_t, env_t
 
 
 
@@ -1083,7 +1017,15 @@ def _boxed_list_ptr(gen, lst_type: str, lst_val: str) -> str | None:
     return lp
 
 
-_STR_METHOD_NAMES = frozenset(dir(str))
+# Written out: `dir(str)` is empty in the self-built compiler, which then took every
+# `line.strip()` loop for a loop over records and dropped its open-file arm.
+_STR_METHOD_NAMES = frozenset((
+    'capitalize', 'casefold', 'center', 'count', 'encode', 'endswith', 'expandtabs', 'find',
+    'format', 'format_map', 'index', 'isalnum', 'isalpha', 'isascii', 'isdecimal', 'isdigit',
+    'isidentifier', 'islower', 'isnumeric', 'isprintable', 'isspace', 'istitle', 'isupper',
+    'join', 'ljust', 'lower', 'lstrip', 'maketrans', 'partition', 'removeprefix', 'removesuffix',
+    'replace', 'rfind', 'rindex', 'rjust', 'rpartition', 'rsplit', 'rstrip', 'split',
+    'splitlines', 'startswith', 'strip', 'swapcase', 'title', 'translate', 'upper', 'zfill'))
 
 
 def _loop_var_used_as_object(body, var) -> bool:
@@ -1403,7 +1345,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
     # `.split()`/`.keys()` result): nothing else can reference the iterable, so
     # it is freed when the loop statement ends. Claimed HERE, before any code
     # below emits a call on it.
-    gen._claim_loop_iterable_temp(_int_recv if _int_mode == 'keys' else node.iterable, it_val, it_type)
+    gen._claim_loop_iterable_temp(_int_recv if _int_mode == 'keys' else node.iterable, it_val, it_type, var)
 
     # Check if this is an int64_t-stored pointer (from method call returning pointer)
     it_type = gen._get_actual_type(it_type, it_val)
@@ -2908,7 +2850,7 @@ def _gen_for_zip(gen, node):
     # is rolled back together with its scope registration by the
     # transactional zip attempt in `_gen_stmt_ForStmt`.
     for _ci in range(len(args)):
-        ginf.claim_loop_iterable_temp(gen, args[_ci], seq_ptrs[_ci], 'MojoList *')
+        ginf.claim_loop_iterable_temp(gen, args[_ci], seq_ptrs[_ci], 'MojoList *', node.target)
 
     # Declare each target by its OWN slot's element type BEFORE the loop
     # (mirrors _gen_for_zip_longest / _gen_for_enumerate ordering).
@@ -3333,7 +3275,7 @@ def _gen_for_enumerate(gen, node):
     # own its iterable. Placed after the generator arm, which frees its own
     # operand (`destroy_after`), and the bytes-iterator arm above, which
     # consumes a struct pointer no list free applies to.
-    ginf.claim_loop_iterable_temp(gen, lst_arg, lst_val, lst_type)
+    ginf.claim_loop_iterable_temp(gen, lst_arg, lst_val, lst_type, node.target)
 
     if gimple_ctypes.TypeLattice.is_cstr(lst_type):
         _gen_for_enumerate_str(gen, node, lst_val, start_val)
@@ -4406,6 +4348,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             # box's address as the callee -- SIGBUS in `mojo_fnptr_call_N`
             # (`apply_all(ops, 0, 0)` over a list of lambdas,
             # funcs/07_lambda_in_list). The plain read leaves that word.
+            _tagged_read = False
             if (gen._container_callable_ret.get(_as_str(it_val))
                     or gen._container_callable_ret.get(_as_str(list_ptr))):
                 elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed',
@@ -4413,10 +4356,13 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             else:
                 elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged',
                                       [f"{list_ptr}", idx_t])
+                _tagged_read = True
             # The loop TARGET is a new name, not a read of an existing one,
             # so it is the cname that the print/str resolution is keyed on
             # (gen._boxed_vals).
             gen._word_mark_boxed(cvar)
+            gen._actual_types.pop(_as_str(cvar), None)
+            gen._actual_types.pop(_as_str(var), None)
             if share_var_with_sibling_arm:
                 # The dispatch arm of a loop over a word of unknown type: a
                 # slot may be a float box or a bare int, and arithmetic on the
@@ -4425,6 +4371,13 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 # boxed target is read as a double, so `x + 1` over `[10, 20]`
                 # printed 11.0.
                 gen._word_mark_tagged(cvar)
+            elif _tagged_read:
+                # A kind-mixed list's element may be a kind-'v' int-0 box, so
+                # `is None` must ask the box's kind. NOT the tagged mark: a
+                # tagged word's methods are lowered as list methods, and this
+                # element may be a dict (`for t in (d1, d2): t.pop(k, None)`
+                # raised "object is not a list").
+                gen._word_mark_maybe_none(cvar)
             build.assign(gen, f'{cvar}', f'(int64_t) {elem64}')
         elif gimple_ctypes.TypeLattice.is_double(suf):
             gen._rt_into(cvar, 'mojo_list_get_double', [f"{list_ptr}", idx_t])
@@ -4904,7 +4857,10 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # empty dict leaves the pre-loop value readable (`_gen_for_list` rule).
     if is_tuple:
         for _vn, _cn, _ct in zip(var_names, _slot_cnames, _slot_ctypes):
-            _vn0 = starred_slot_name(_vn) if _vn == var_names[star_idx] else _vn
+            # One `char *` spelling on every path: `starred_slot_name` returns
+            # an unstarred name unchanged, and an `if`/`else` mixing it with the
+            # untyped zip element made the self-hosted set test miss.
+            _vn0 = _as_str(starred_slot_name(_as_str(_vn)))
             if _vn0 not in _gfd_pre_vars:
                 if _ct == 'MojoList *':
                     gen._copy(_cn, gen._rt_call('MojoList *', 'mojo_list_new', []))
@@ -5633,10 +5589,18 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
         if cap_name not in gen.var_types:
             _var_put(gen, cap_name, cap_type)
 
-    # re.sub callbacks: force match param to char * and return type to char *
+    # re.sub callbacks: the match parameter is a WORD — the runtime's `_re_sub`
+    # calls the callback with a real MojoReMatch handle (`mojo_fnptr_call_1`),
+    # and the body's `m.group(...)` dispatches on it dynamically. It used to be
+    # forced to `char *` for the old static-table/POSIX ABI that passed the
+    # matched TEXT as the second argument; with a one-parameter lifted function
+    # that call landed the env word in the parameter and `m.group(1)` raised
+    # `AttributeError` (the re.sub-callback gap of the self-host dump-match
+    # work). The RETURN stays `char *`: the replacement the callback hands
+    # back is text, which is what `_re_sub` appends.
     if ci.is_re_sub_callback and node.params:
         match_param = node.params[0][0]
-        _var_put(gen, match_param, 'char *')
+        _var_put(gen, match_param, 'int64_t')
 
     if node.return_type:
         ret_type = gen._resolve_type(node.return_type)
@@ -5691,8 +5655,9 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
             param_strs.append(f"{ctype} {bare}")
             continue
         if ci.is_re_sub_callback and i == 0:
-            # First (match) param is always char * for re.sub callbacks
-            ctype = 'char *'
+            # First (match) param is the match-handle WORD for re.sub
+            # callbacks (see the `_var_put` forcing above).
+            ctype = 'int64_t'
         elif pname in _lambda_capture_types:
             # Same ci.captures-sourced type used to seed var_types
             # above (and to build the forward declaration in

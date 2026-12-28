@@ -11,7 +11,7 @@ import os
 import re
 import sys
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, py_tokenize, Parser, _as_str, _as_dict, _sms_key, _pair_key, _as_funcdef_node, _ptr_slot_in_range, _as_int, _as_intlit_node, _as_boollit_node, _as_structdef_node, _signed_int64, _signed_int64_c_literal, method_receiver_kind
-from fire_compiler import ExceptHandler
+from fire_compiler import ExceptHandler, _ann_absent
 from module_loader import load_module, get_symbol_type
 import ast_rewriter
 import mlir
@@ -2046,9 +2046,14 @@ def _gmi_scan_func_body_for_self_attr(self, fname, body):
         elif isinstance(_fstmt, (WhileStmt, ForStmt, TryStmt)):
             _gmi_scan_func_body_for_self_attr(self, fname, _fstmt.body)
 
-def _gmi_collect_return_values(acc_rt: list, stmts2) -> None:
+def _gmi_collect_return_values(acc_rt: list, stmts2, acc_bare: list = None) -> None:
     """Hoisted out of `gen_module_impl` — see `_gmi_prefold_toplevel_
     comptime`'s docstring. Recursive; the accumulator list is threaded.
+
+    `acc_bare` (optional) receives one entry per BARE `return` — the arms
+    this collector otherwise skips, which return None. A caller that must
+    tell "every arm returns a value" from "some arm returns nothing" passes
+    it (the plain-int-callable proof in emit_calls does).
 
     A typed `isinstance` ladder over the statement kinds that carry nested statement lists, NOT
     `getattr(_st, 'body', None)`: the compiled compiler has no dynamic-attribute table for the AST
@@ -2061,6 +2066,8 @@ def _gmi_collect_return_values(acc_rt: list, stmts2) -> None:
             _rs: ReturnStmt = _st
             if _rs.value is not None:
                 acc_rt.append(_rs.value)
+            elif acc_bare is not None:
+                acc_bare.append(True)
         elif isinstance(_st, IfStmt) or isinstance(_st, ComptimeIfStmt):
             _is: IfStmt = _st
             _gmi_collect_return_values(acc_rt, _is.then_body)
@@ -2087,6 +2094,49 @@ def _gmi_collect_return_values(acc_rt: list, stmts2) -> None:
         elif isinstance(_st, WithStmt) or isinstance(_st, ComptimeForStmt):
             _ws: WithStmt = _st
             _gmi_collect_return_values(acc_rt, _ws.body)
+
+def imported_callee_none_return(gen, name: str) -> int:
+    """How the `return None` of `name`, a function of ANOTHER module, can arrive in a word:
+    0 it has none, 1 it is the shared None box (the function has a return annotation), 2 it
+    is the box or the bare 0 (no annotation: which one is the definer's inference, which this
+    unit does not run, so a caller has to ask both).
+
+    In a word-typed return slot (`-> tuple`) that `None` is the shared None box, not 0.
+    For a function of the module being compiled the return emitter records the fact
+    (`_ret_maybe_none_flagged_word_funcs` and friends); an imported definition is emitted
+    elsewhere, so the call site has to ask its parsed body. Without it `f() is None`
+    compared the box's address with 0 and answered False."""
+    if name in gen.var_types or name in getattr(gen, '_local_top_level_func_names', ()):
+        return 0
+    # `imported_symbols` covers both spellings of the call: a `from m import f` entry is
+    # keyed by `f`, an `alias.f` one by the C symbol (with the definition under `fn_node`).
+    _syms: dict = _as_dict(getattr(gen, 'imported_symbols', None) or {})
+    if name not in _syms:
+        return 0
+    _entry: dict = _as_dict(_syms[name])
+    if 'module' not in _entry:
+        return 0
+    _def_name: str = name
+    if 'fn_node' in _entry and _entry['fn_node']:
+        _node: FunctionDef = _entry['fn_node']
+        _def_name = _as_str(_node.name)
+    try:
+        _stmts = gen._parsed_import(_as_str(_entry['module']))[2] or []
+    except Exception:
+        return 0
+    for _st in _stmts:
+        if isinstance(_st, FunctionDef) and _as_str(_st.name) == _def_name:
+            _fn: FunctionDef = _st
+            _how: int = 2 if _ann_absent(_fn.return_type) else 1
+            _arms: list = []
+            _gmi_collect_return_values(_arms, _fn.body)
+            for _arm in _arms:
+                if isinstance(_arm, NoneLiteral):
+                    return _how
+                if isinstance(_arm, IdentExpr) and _as_str(_arm.name) == 'None':
+                    return _how
+            return 0
+    return 0
 
 def _gmi_scan_try_imports(self, _phase17_mod, stmt_list: list):
     """Hoisted out of `gen_module_impl` — see `_gmi_prefold_toplevel_

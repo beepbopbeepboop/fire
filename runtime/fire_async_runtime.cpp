@@ -554,7 +554,7 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
          * def the value lowering could not name): calling through it
          * would jump to address 0, so name it instead. */
         p_mojo_raise_type_error(
-            (char *)"object is not awaitable: callable value is null");
+            const_cast<char *>("object is not awaitable: callable value is null"));
         return 0;
     }
     int64_t h;
@@ -563,7 +563,7 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
             (MojoBoundMethodMirror *)(intptr_t)fnword;
         if (!p_mojo_list_new || !p_mojo_list_append_int) {
             p_mojo_raise_type_error(
-                (char *)"object is not awaitable: callable value did not produce a coroutine handle");
+                const_cast<char *>("object is not awaitable: callable value did not produce a coroutine handle"));
             return 0;
         }
         MojoList *merged = p_mojo_list_new();
@@ -579,7 +579,7 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
          * argument through a non-generator callable); a bare 0 here is
          * a callee that produced no handle at all. Name it. */
         p_mojo_raise_type_error(
-            (char *)"object is not awaitable: callable value did not produce a coroutine handle");
+            const_cast<char *>("object is not awaitable: callable value did not produce a coroutine handle"));
         return 0;
     }
     void *hv = (void *)(intptr_t)h;
@@ -595,7 +595,7 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
             mojo_dyn_async_unregister(hv);
             ops.destroy(hv);
             p_mojo_raise_type_error(
-                (char *)"awaiting a callable value whose result is not a plain int is not supported on this backend");
+                const_cast<char *>("awaiting a callable value whose result is not a plain int is not supported on this backend"));
             return 0;
         }
         mojo_async_schedule_ready(hv);
@@ -604,7 +604,7 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
             mojo_dyn_async_unregister(hv);
             ops.destroy(hv);
             p_mojo_raise_type_error(
-                (char *)"awaited coroutine did not complete");
+                const_cast<char *>("awaited coroutine did not complete"));
             return 0;
         }
         int64_t tid = 0;
@@ -621,7 +621,7 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
                 p_mojo_raise();
             } else {
                 p_mojo_raise_type_error(
-                    (char *)"awaited coroutine raised an exception this link cannot deliver");
+                    const_cast<char *>("awaited coroutine raised an exception this link cannot deliver"));
             }
             return 0;
         }
@@ -640,7 +640,7 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
     if (p_mojo_ss_value && p_mojo_ss_value(cvar, h, &ss_out))
         return ss_out;
     p_mojo_raise_type_error(
-        (char *)"object is not awaitable: callable value did not produce a coroutine handle");
+        const_cast<char *>("object is not awaitable: callable value did not produce a coroutine handle"));
     return 0;
 }
 
@@ -679,7 +679,7 @@ int64_t __mojo_async_task_schedule_dyn(int64_t h) {
     }
     if (p_mojo_raise_type_error) {
         p_mojo_raise_type_error(
-            (char *)"object is not awaitable: create_task argument did not produce a coroutine handle");
+            const_cast<char *>("object is not awaitable: create_task argument did not produce a coroutine handle"));
     }
     return h;
 }

@@ -4839,6 +4839,9 @@ UNREGISTERED = {
     # told not to touch tools/suite.py; it is a 0.0 s table pin and wants a
     # bucket (beside gates-bootstrap-not-off / gates-coro-jobs-not-off).
     'test_gates_gimple_jobs_not_off.py': _STANDALONE_TEST_REASON,
+    # Pydiff-ratchet regression pin (gate-pydiff-ratchet, fixed on master by
+    # b8cdd3ff3; the ratchet was re-enabled and the gate doc deleted).
+    'test_pydiff_str_concat_null_guard.py': _STANDALONE_TEST_REASON,
     # Per-bug wiring pin for the linked-list-copycounter-element re-enable
     # (part3): the job's disabled= marker is gone and it is a live check job.
     # Not registered in tools/suite.py per the session task; the end-to-end

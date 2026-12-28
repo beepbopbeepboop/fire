@@ -88,7 +88,7 @@ from mojo.middle.stmts_shared import (
     _handler_exc_name, _is_except_as_member_target, _is_genexp, _isinstance_narrow_struct, _iter_ast, _narrow_key_for_expr,
     _note_dict_read_src, _note_dict_rebind, _pair_key, _seed_genexp_list_narrowing, _with_item_alias_name
 )
-from mojo.middle.types import _is_empty_container_literal
+from mojo.middle.types import _is_empty_container_literal, _is_scalar_return_ann
 from mojo.middle.infra_infer import _rebound_to_other_container
 from mojo.middle.calls_shared import _is_pointer_ctype
 from mojo.middle.calls_shared import FRAME_SETTABLE_IDS
@@ -5446,7 +5446,8 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
         if (gen._word_is_runtime_kinded(v)
                 or gen._struct_slot_kinds.get(v) is ginf._RUNTIME_KINDED_ROW):
             gen._return_runtime_kinded.add(gen.current_func_name)
-        if v in gen._elem_types and not _is_empty_container_literal(node.value):
+        if (v in gen._elem_types and not _is_empty_container_literal(node.value)
+                and not _is_scalar_return_ann(gen.current_func_ret_ann)):
             # `_elem_types` holds interned `Type`s; `_return_elem_types` is a
             # `dict[str, str]` of SPELLINGS. Storing the `Type` object itself
             # put a non-str into a str-valued table, which the self-hosted
@@ -9184,6 +9185,26 @@ def _gen_stmt_RaiseStmt(gen, node):
         # `raise StopIteration(x)`: `ex.value` is x (set AFTER the type, which clears it).
         if _orig_t and not gimple_ctypes.TypeLattice.is_double(_orig_t):
             gen._void_call('mojo_exc_value_set', [('int64_t', gen._to_int64(_orig_t, _orig_v))])
+    if exc_name == 'SystemExit' and not _struct_exc:
+        # SystemExit carries its exit code for the uncaught handler (mojo_raise).
+        # An int/bool code, or no-arg/None, exits with that code (None/no-arg => 0);
+        # a string/other code means "print message, exit 1". Store the int code in
+        # exc_value (after the type set, which clears it) so mojo_raise can tell
+        # them apart. sys.exit() is lowered to raise SystemExit, so this is what
+        # makes uncaught sys.exit(3) exit 3 rather than print a traceback.
+        if msg_arg is None or gen._is_none_literal(msg_arg):
+            gen._void_call('mojo_exc_value_set', [('int64_t', gen._new_val('int64_t', '(int64_t)0'))])
+        elif _orig_t and (gimple_ctypes.TypeLattice.is_int_word(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_c_int(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_bool(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_i8(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_i16(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_i32(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_u8(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_u16(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_u32(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_uword(_orig_t)):
+            gen._void_call('mojo_exc_value_set', [('int64_t', gen._to_int64(_orig_t, _orig_v))])
     if _has_text:
         # The message must OUTLIVE the raise. An f-string / concatenation is
         # a fresh heap temp (and a message held in a local is owned by its
@@ -10198,7 +10219,9 @@ def _with_emit_exits(gen, _ex_ts, _ex_vs, _ex_sns, _ex_gbases, _ex_gvs, _on_exc=
         sn = _as_str(_ex_sns[_xi])
         _gbase = _ex_gbases[_xi]
         _gval = _ex_gvs[_xi]
-        if _gbase is not None:
+        # Truth, not `is not None`: the self-built compiler reads this slot's None as a
+        # box, and called `_resume`/`_destroy` on an ordinary context manager.
+        if _gbase:
             _gbase = _as_str(_gbase)
             _gval = _as_str(_gval)
             # Generator context manager: the final resume() runs the

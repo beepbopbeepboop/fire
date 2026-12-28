@@ -926,6 +926,22 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
       (`params/35`'s `(None, ...)` slot came back as the bare word 0)."""
     if not _tsolve_params_enabled():
         return measured
+    # An importer-side signature snapshot of an EXTERNAL definer (the gate
+    # `_home_signature_ctypes` sets): the compile that emitted the symbol
+    # this snapshot must name is a `compile_module_to_c` module build, which
+    # has NO solver (`GimpleGen.__init__` leaves `_tsolve` None; only
+    # `_run_pipeline` builds one), so its emitted parameter list carries no
+    # adoption. This gen's solver answers from THIS compile's evidence — the
+    # importer's own call sites — which the definer never saw, so adopting
+    # here refines a parameter the definition keeps at the boxed word and the
+    # two halves hash different suffixes: measured, a link-mode client's
+    # `warnings.filterwarnings('ignore', ...)` named `_32e796` (`char *
+    # action`) against the dylib's `_37cfd8` (`int64_t action`) definition —
+    # the dylib-client/definer symbol divergence. When the
+    # definer IS inline-compiled in this TU the gate stays open and both
+    # halves read this same solver — see `_home_signature_ctypes`.
+    if getattr(gen, '_tsolve_snapshot_gate', False):
+        return measured
     sol = getattr(gen, '_tsolve', None)
     if not sol or not _str_eq(measured, 'int64_t'):
         return measured
@@ -1490,7 +1506,7 @@ def _resolve_import_module_qualifier(gen, mod: str) -> str:
         path = None
         if _mlmod.can_resolve_module_path(mod):
             try:
-                path = _mlmod._module_loader.resolve_module_path(mod)
+                path = _mlmod.resolve_module_path(mod)
             except Exception:
                 path = None
         if not path or not os.path.exists(path):
@@ -1816,16 +1832,27 @@ def register_imported_symbol(gen, name: str, info: dict,
             # S4: this registration is an importer-side snapshot of the DEFINER's signature, so it
             # names the definer's file for the solver and applies the definer's own boxed set (the
             # same two things `_home_signature_ctypes` does), or it adopted `MojoList *` where the
-            # definition keeps the tagged word.
+            # definition keeps the tagged word. The boxed-set seed closes the solver's EXCLUSION
+            # side; the POSITIVE side gets the same gate `_home_signature_ctypes` applies — an
+            # EXTERNAL definer's compile had no solver, so this gen's adoption would refine
+            # parameters the definition never saw (the dylib-client/definer symbol divergence).
             _reg_tok = None
             _reg_name = _as_str(getattr(_fn_node, 'name', '') or '')
+            _reg_gate_prev = getattr(gen, '_tsolve_snapshot_gate', False)
+            _reg_gate = False
             if _home_mod and _fn_node is not None:
                 gen._tsolve_param_path = _as_str(gen._parsed_import(_home_mod)[0] or '')
                 _reg_tok = _seed_home_boxed_params(gen, _fn_node, _reg_name)
-            _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
-            if _home_mod and _fn_node is not None:
-                _restore_home_boxed_params(gen, _reg_name, _reg_tok)
-                gen._tsolve_param_path = ''
+                _reg_gate = not _definer_in_this_tu(gen, _home_mod)
+                if _reg_gate:
+                    gen._tsolve_snapshot_gate = True
+            try:
+                _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
+            finally:
+                if _home_mod and _fn_node is not None:
+                    gen._tsolve_snapshot_gate = _reg_gate_prev
+                    _restore_home_boxed_params(gen, _reg_name, _reg_tok)
+                    gen._tsolve_param_path = ''
             if _home_mod:
                 # A class of the DEFINER's module this unit never imported must not fall to the
                 # `int64_t` word, or the overload suffix names a symbol the definer does not
@@ -3806,6 +3833,31 @@ def _foreign_py_classes(gen, module: str) -> set:
     return out
 
 
+def _definer_in_this_tu(gen, module: str) -> bool:
+    """Whether THIS compile's translation unit inline-compiles `module`'s
+    definitions itself.
+
+    The two shapes that do: `do_imports` (every import is inlined into the
+    one TU) and link mode's `_link_inline_modules` (the imports with no
+    dylib behind them — a local sibling's functions/structs/globals are
+    compiled into the client TU instead of an extern). Everything else —
+    a dylib-backed member like Lib's `warnings`/`_py_warnings`, a module
+    reached only through reflection — is EXTERNAL: its definitions were
+    emitted by some other compile (a dylib member by
+    `build_stdlib_dylib.compile_module_to_c`), and this TU only ever names
+    the symbol that compile produced.
+
+    The membership half reads `_link_inline_modules` by the same raw module
+    ref the existing membership checks use (`emit_funcs`' bare-import arm,
+    `module_shared`'s registration guard): the re-export inline route keys
+    the set by `_find_symbol_home_module`'s answer, the very resolver a
+    home-signature snapshot's `module` argument is."""
+    if getattr(gen, 'do_imports', False):
+        return True
+    _lim = getattr(gen, '_link_inline_modules', None) or ()
+    return _as_str(module) in _lim
+
+
 def _home_signature_ctypes(gen, module: str, fs) -> list:
     """`_signature_ctypes` of an IMPORTED function's own FunctionDef `fs`
     (defined in `module`), as the DEFINING unit would type it.
@@ -3873,10 +3925,30 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
                     _seed_ft[_k] = _home_ft[_k]
                 gen.struct_field_types = _seed_ft
                 _swapped_ft = True
+        # The seed must reproduce the DEFINER's own inference, not the
+        # importer's. An external definer (a dylib member compiled by
+        # compile_module_to_c) runs with do_imports=False/link_imports=False,
+        # so its iteration-only parameter falls to the kind-neutral word
+        # (`int64_t`): the body-only guess cannot know the caller-side
+        # container kind. This (link-mode) importer gen has link_imports=True,
+        # which makes the same evidence guess `MojoList *` and hash a suffix
+        # the definer never emitted (CODEGEN_dylib_client_inference_seed_
+        # divergence). Force the definer's import-off context for the seed when
+        # the definer is external; an in-TU definer shares this gen's context.
+        _imports_save = None
+        if not _definer_in_this_tu(gen, module):
+            _imports_save = (getattr(gen, 'do_imports', False),
+                             getattr(gen, 'link_imports', False))
+            gen.do_imports = False
+            gen.link_imports = False
         try:
-            _inferred = gen._infer_param_types(fs) or {}
-        except Exception:
-            _inferred = {}
+            try:
+                _inferred = gen._infer_param_types(fs) or {}
+            except Exception:
+                _inferred = {}
+        finally:
+            if _imports_save is not None:
+                gen.do_imports, gen.link_imports = _imports_save
         if _swapped_ft:
             gen.struct_field_types = _sft
         if _inferred:
@@ -3894,7 +3966,27 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
     # set for the duration of the snapshot, restoring what this gen held, exactly as the
     # inferred types above are seeded.
     _pb_tok = _seed_home_boxed_params(gen, fs, _fname) if not _own_node else None
-    pts = gen._signature_ctypes(fs.params, fs)
+    # The boxed-set seed above closes the solver's EXCLUSION side; the POSITIVE
+    # side needs the same discipline, and it cannot be seeded — the solver's
+    # evidence is the whole closure's call sites, not a function of the
+    # definer's source. For an EXTERNAL definer (`_definer_in_this_tu`
+    # False) the compile that emitted the symbol had no solver at all (a
+    # dylib member's `compile_module_to_c`), so this gen's adoption would
+    # refine parameters the definition never saw and hash a suffix nothing
+    # defines: measured, the link-mode `warnings.filterwarnings` client's
+    # `_32e796` against the dylib's `_37cfd8` — the dylib-client/definer
+    # symbol divergence. The gate
+    # stays OPEN when the definer is inline-compiled here — `do_imports`, or
+    # a link-mode `_link_inline_modules` member — because there the
+    # definition pass runs in THIS closure on THIS gen's solver and adopts
+    # the same answer, which is what keeps the two halves on one symbol.
+    _gate_prev = getattr(gen, '_tsolve_snapshot_gate', False)
+    if not _own_node and not _definer_in_this_tu(gen, module):
+        gen._tsolve_snapshot_gate = True
+    try:
+        pts = gen._signature_ctypes(fs.params, fs)
+    finally:
+        gen._tsolve_snapshot_gate = _gate_prev
     _restore_home_boxed_params(gen, _fname, _pb_tok)
     if _seeded:
         if _have_prev:

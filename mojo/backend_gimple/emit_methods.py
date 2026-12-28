@@ -806,8 +806,13 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
         _cls_tag_struct = gimple_exprtypes._struct_name_of(self_type)
         if _cls_tag_struct not in (getattr(gen, 'struct_field_types', None) or {}):
             _cls_tag_struct = struct_name
+        # The shared class HANDLE, not the bare tag: `cls` is a class VALUE
+        # like any other, and the word renderer / predicates answer handles
+        # (`print(cls)`, `isinstance(x, cls)`, `type(cls)`), so a tag bound
+        # here would print as an integer where CPython spells the class
+        # (the int-equal-to-class-tag printing bug).
         self_void = (f'(void *)(intptr_t)'
-                     f'{gimple_exprtypes._struct_type_id(_cls_tag_struct)}LL')
+                     f'{ginf.class_handle_word(gen, _cls_tag_struct)}')
     else:
         self_void = self_val if gimple_ctypes.TypeLattice.is_voidp(self_type) else gen._cast('void *', self_val)
     t = gen._call_expr('MojoBoundMethod *', 'mojo_bound_method_new',
@@ -2109,10 +2114,17 @@ def module_member_libc(module: str, member: str):
 
 
 def _mojo_declares(path: str, name: str) -> bool:
-    """True when the Mojo source at `path` has a top-level declaration of
-    `name` (`def`/`fn`/`struct`/`trait`/`enum`/`alias`/`comptime`/`var`/`let`).
-    Best-effort: a read failure is "not declared" (the caller then reports the
-    missing declaration, which is the safer direction for a diagnostic)."""
+    """True when the Mojo source at `path` declares or re-exports `name`.
+
+    A name is declared by a top-level `def`/`fn`/`struct`/`trait`/`enum`/
+    `alias`/`comptime`/`var`/`let`, or re-exported by a `from ... import`
+    (the `__init__.mojo` package surface is a re-export list, not a set of
+    `def`s, so a declaration-only check falsely rejects every name a
+    package exposes — e.g. `std.math.exp`, which is re-exported from
+    `math.mojo` by `math/__init__.mojo`).
+
+    Best-effort: a read failure is "not declared" (the caller then reports
+    the missing declaration, which is the safer direction for a diagnostic)."""
     import re as _re
     try:
         with open(path, 'r') as _f:
@@ -2121,7 +2133,17 @@ def _mojo_declares(path: str, name: str) -> bool:
         return False
     _pat = _re.compile(r'^\s*(?:def|fn|struct|trait|enum|alias|comptime|var|let)\s+'
                        + _re.escape(name) + r'\b', _re.M)
-    return _pat.search(_txt) is not None
+    if _pat.search(_txt) is not None:
+        return True
+    # Re-export: `from .mod import name` / `from .mod import (..., name, ...)`.
+    # The multiline form puts the name on its own line inside the parens.
+    _imp = _re.compile(r'^\s*from\s+\S+\s+import\b.*\b' + _re.escape(name) + r'\b', _re.M)
+    if _imp.search(_txt) is not None:
+        return True
+    _imp_item = _re.compile(r'^\s+' + _re.escape(name) + r'\s*,?\s*(?:#.*)?$', _re.M)
+    if _imp_item.search(_txt) is not None:
+        return True
+    return False
 
 
 def _uncompiled_module_marker(gen, node) -> str:
@@ -2156,6 +2178,7 @@ def _uncompiled_module_marker(gen, node) -> str:
     if not isinstance(obj, gimple_ctypes.IdentExpr):
         return ''
     name = _as_str(obj.name)
+    method = _as_str(getattr(fn, 'member', '') or '')
     if name not in getattr(gen, '_module_alias_names', ()):
         return ''
     # A module this compiler answers at COMPILE TIME (`re`: see
@@ -2201,8 +2224,9 @@ def _uncompiled_module_marker(gen, node) -> str:
     if cache is None:
         cache = {}
         gen._uncompiled_marker_cache = cache
-    if name in cache:
-        return cache[name]
+    _ckey = name + '\x00' + method
+    if _ckey in cache:
+        return cache[_ckey]
     _info = (gen.imported_symbols or {}).get(name)
     _mod = _as_str(_info.get('module') or '') if isinstance(_info, dict) else ''
     # The check above asks about the NAME the call is spelled with, which for
@@ -2216,7 +2240,7 @@ def _uncompiled_module_marker(gen, node) -> str:
     if _mod and _mod in (getattr(gen, '_compiled_modules', None) or ()):
         _src_path = gen._submodule_source_path(_mod)
         if not (_src_path and _src_path.endswith('.mojo')):
-            cache[name] = ''
+            cache[_ckey] = ''
             return ''
     _resolvable = True
     if _mod:
@@ -2225,8 +2249,16 @@ def _uncompiled_module_marker(gen, node) -> str:
             _resolvable = _mlmod_marker.can_resolve_module_path(_mod)
         except Exception:
             _resolvable = True      # cannot ask -> assume the module is fine
-    cache[name] = '' if _resolvable else (_mod or name)
-    return cache[name]
+    if _resolvable and method:
+        _src_path = None
+        try:
+            _src_path = gen._submodule_source_path(_mod or name)
+        except Exception:
+            _src_path = None
+        if _src_path and os.path.isfile(_src_path) and not _mojo_declares(_src_path, method):
+            _resolvable = False
+    cache[_ckey] = '' if _resolvable else (_mod or name)
+    return cache[_ckey]
 
 
 def _is_callable_field_name(gen, member: str) -> bool:
@@ -2450,6 +2482,47 @@ def _is_frame_expr(gen, node) -> bool:
     return False
 
 
+def _lower_sys_exit(gen, node) -> tuple:
+    """`sys.exit([status])`: raise SystemExit so try/except/finally run.
+
+    No argument and None mean exit code 0, a number is the code, anything else
+    is a message (uncaught: printed to stderr, exit 1) -- matching CPython. The
+    exception is raised (not a process exit) so `except SystemExit` catches it
+    and `finally` blocks run; an uncaught SystemExit is turned into the right
+    process exit by mojo_raise's uncaught-exception path."""
+    from mojo.backend_gimple.emit_calls import _build_exc_text
+    exc_tid = f"{gen._exc_type_id('SystemExit')}"
+    if not node.args or gen._is_none_literal(node.args[0]):
+        # No-arg / None: code is None, str(e) is '', uncaught exits 0.
+        gen._rt_void('mojo_exc_set_empty', [exc_tid])
+        gen._void_call('mojo_exc_value_set', [('int64_t', gen._new_val('int64_t', '(int64_t)0'))])
+        gen._rt_void('mojo_raise', [])
+        return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
+
+    at, av = gen.lower_expr(node.args[0])
+    if gimple_ctypes.TypeLattice.is_int_word_or_bool(at):
+        # `sys.exit(main())`: a None box reads as 0.
+        word = gen._call_expr('int64_t', 'mojo_box_int',
+                              [('int64_t', gen._to_int64(at, av))])
+        code = gen._cast('int', word)
+        msg_v = gen._stringify_value(at, av, node.args[0])
+        exc_text = _build_exc_text(gen, 'SystemExit', msg_v)
+        gen._rt_void('mojo_exc_type_set', [exc_tid])
+        gen._rt_void('mojo_exc_obj_set', [exc_text])
+        gen._rt_void('mojo_exc_msg_set', [exc_text])
+        gen._void_call('mojo_exc_value_set', [('int64_t', gen._cast('int64_t', code))])
+    else:
+        # String/other code: uncaught prints the message to stderr and exits 1.
+        msg_v = gen._stringify_value(at, av, node.args[0])
+        exc_text = _build_exc_text(gen, 'SystemExit', msg_v)
+        gen._rt_void('mojo_exc_type_set', [exc_tid])
+        gen._rt_void('mojo_exc_obj_set', [exc_text])
+        gen._rt_void('mojo_exc_msg_set', [exc_text])
+        # no exc_value: the uncaught handler treats this as a string code.
+    gen._rt_void('mojo_raise', [])
+    return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
+
+
 # The bit accessors of a float scalar (`SIMD[Float32, 1]` / `Float64`). Their
 # stdlib signatures return an INTEGER, so the result is the integer word of the
 # IEEE-754 pattern, not the receiver's own value (see the generic scalar-method
@@ -2605,6 +2678,9 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         return 'int64_t', gen._call_expr(
             'int64_t', 'mojo_contextvar_new',
             [('char *', gen._coerce_to_type(_cv_t, 'char *', _cv_v))])
+    if (_marker_mod == 'sys' and method == 'exit'
+            and len(node.args) <= 1 and not node.kwargs):
+        return _lower_sys_exit(gen, node)
     _libm_mod = _marker_mod
     # Also handle std.math calls
     if not _libm_mod and isinstance(getattr(node,'func',None), gimple_ctypes.MemberExpr):
@@ -5107,88 +5183,54 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             and not getattr(node, 'kwargs', None) and node.args:
         return _lower_re_module_call(gen, node, method_name)
     if _canon_mod == 're' and method_name == 'sub':
-        # re.sub(pattern, callback, src) → mojo_re_sub_fn(pattern, callback, env, src)
+        # re.sub(pattern, repl, src[, count][, flags]): repl is a replacement
+        # STRING or a CALLBACK — CPython calls a callback with the MATCH
+        # object. Route EVERY form through the run-time pattern-HANDLE path
+        # (`mojo_re_compile` + `mojo_re_call(pat, "sub", ...)` -> `_re_sub`),
+        # the one entry `pat.sub(cb, subj)` already takes: `_re_sub` both
+        # expands the template (backreferences, `\g<name>`) and honours
+        # `count`, which the old static-table / POSIX string arms did not.
+        # The handle engine compiles the full Python `re` syntax
+        # (fire_re_engine.inc), a superset of what the compile-time folding
+        # and POSIX regcomp offered, so routing through it loses no pattern
+        # the old arms accepted.
         if len(node.args) >= 3:
-            cb_arg  = node.args[1]
+            repl_arg = node.args[1]
             src_type, src_val = gen.lower_expr(node.args[2])
-            src_val = _text_arg(gen, src_type, src_val)
-            # A compile-time-foldable pattern (a literal, or a
-            # concatenation/repetition of literals and already-folded
-            # locals — see _try_const_fold_str) routes through this
-            # codegen's own regex engine (mojo_regex_sub_fn) instead
-            # of mojo_re_sub_fn's POSIX regcomp/regexec: POSIX ERE
-            # has no \s/\S/\d/\w shorthand classes and no non-greedy
-            # quantifiers, so any such pattern makes regcomp() fail,
-            # and mojo_re_sub_fn silently returns its input UNCHANGED
-            # on a compile failure — found via fire_compiler.py's own
-            # replace_multiline_strings, whose `"""[\s\S]*?"""`-style
-            # patterns (built as `lit + _dq + lit + _dq`, not a bare
-            # literal, hence not caught by the simpler _regex_patterns
-            # `X = re.compile("...")` scan used for .finditer()) were
-            # silently never replacing anything, leaving a
-            # multi-line docstring to be split into physical lines
-            # and mis-tokenized one line at a time.
-            folded_pattern = gen._try_const_fold_str(node.args[0])
-            info = None
-            if folded_pattern is not None:
-                try:
-                    info = gimple_ctypes.regex_prog_for(gen, _gmm_as_str(folded_pattern))
-                except Exception as e:
-                    # Not every real regex feature is implemented by this
-                    # codegen's own engine (e.g. lookahead `(?=...)`, used
-                    # by gimple_codegen.py's own inout/borrowed/... keyword
-                    # pattern) — fall back to mojo_re_sub_fn (POSIX) below
-                    # rather than letting compile_pattern's exception
-                    # propagate. That propagation previously blew up an
-                    # ancestor module's entire compile partway through
-                    # (caught far up by _compile_imported_module's own
-                    # generic except-and-rollback), which discarded that
-                    # attempt's whole output — including any *other*,
-                    # perfectly good regex declarations it had already
-                    # emitted — while _regex_progs_defined (not part of
-                    # that rollback) kept remembering them as "already
-                    # emitted," so no later successful recompile ever
-                    # emitted them either: real declarations silently
-                    # missing from the final file for patterns that had
-                    # nothing to do with the one that actually failed.
-                    info = None
-                    gimple_ctypes._debug_note(f're.sub compile-time regex compile failed for {folded_pattern!r}', e)
-            is_callback = gen._re_sub_repl_is_callback(cb_arg)
-            if info is not None:
-                prog_local = gen._new_val('const ReNode *', gimple_ctypes.regex_compile.table_ref(info['prog_var']))
-                ranges_local = gen._new_val('const ReRange *', gimple_ctypes.regex_compile.table_ref(info['ranges_var']))
-                classinfo_local = gen._new_val('const ReClassInfo *', gimple_ctypes.regex_compile.table_ref(info['classinfo_var']))
-                t = gen._new_temp('char *')
-                if is_callback:
-                    fn_ptr_t, env_t = gen._lower_re_sub_callback(cb_arg)
-                    gen._rt_into(t, 'mojo_regex_sub_fn',
-                                 [f"{prog_local}", f"{ranges_local}",
-                                  f"{classinfo_local}", f'{info["root"]}',
-                                  f'{info["ngroups"]}', f"{fn_ptr_t}",
-                                  f"{env_t}", f"{src_val}"])
-                else:
-                    repl_type, repl_val = gen.lower_expr(cb_arg)
-                    repl_val = _text_arg(gen, repl_type, repl_val)
-                    gen._rt_into(t, 'mojo_regex_sub_str',
-                                 [f"{prog_local}", f"{ranges_local}",
-                                  f"{classinfo_local}", f'{info["root"]}',
-                                  f'{info["ngroups"]}', f"{repl_val}",
-                                  f"{src_val}"])
-                return 'char *', t
-            pat_type, pat_val = gen.lower_expr(node.args[0])
-            # pattern/src may arrive as int64_t string handles; mojo_re_sub_fn
-            # takes char * (passing an int is a -Wint-conversion error on GCC 14+).
-            # Extract casts to temps (GIMPLE requires SSA values in call args).
-            pat_val = _text_arg(gen, pat_type, pat_val)
-            t = gen._new_temp('char *')
-            if is_callback:
-                fn_ptr_t, env_t = gen._lower_re_sub_callback(cb_arg)
-                gen._rt_into(t, 'mojo_re_sub_fn', [f"{pat_val}", f"{fn_ptr_t}", f"{env_t}", f"{src_val}"])
+            pat_t, pat_v = gen.lower_expr(node.args[0])
+            if gimple_ctypes.TypeLattice.is_bytes(pat_t):
+                h = gen._call_expr('int64_t', 'mojo_re_compile_bytes',
+                                   [('MojoBytes *', pat_v), ('int64_t', '0')])
             else:
-                repl_type, repl_val = gen.lower_expr(cb_arg)
-                repl_val = _text_arg(gen, repl_type, repl_val)
-                gen._rt_into(t, 'mojo_re_sub_str', [f"{pat_val}", f"{repl_val}", f"{src_val}"])
-            return 'char *', t
+                pat_s = _text_arg(gen, pat_t, pat_v)
+                h = gen._call_expr('int64_t', 'mojo_re_compile',
+                                   [('char *', pat_s), ('int64_t', '0')])
+            # Collect any trailing count: positional args[3:] (CPython's
+            # `count`, then `flags`) and a `count=` keyword. The runtime
+            # reads the first trailing word as `count` and ignores the rest,
+            # so passing `flags` through is harmless.
+            extra_args = list(node.args[3:])
+            for _kn, _kv in (getattr(node, 'kwargs', None) or []):
+                if _kn == 'count':
+                    extra_args.append(_kv)
+            lst = gen._call_expr('MojoList *', 'mojo_list_new', [])
+            repl_t, repl_v = gen.lower_expr(repl_arg)
+            for at, av in ((repl_t, repl_v), (src_type, src_val)) + tuple(
+                    gen.lower_expr(a) for a in extra_args):
+                w = _re_word_of(gen, at, av)
+                gen._void_call('mojo_list_append_int',
+                               [('MojoList *', lst), ('int64_t', w)])
+            kw = gen._new_val('MojoDict *', gen._container_null('MojoDict'))
+            r = gen._call_expr('int64_t', 'mojo_re_call',
+                               [('int64_t', h),
+                                ('char *', gen._intern_string('sub')),
+                                ('MojoList *', lst), ('MojoDict *', kw)])
+            if gimple_ctypes.TypeLattice.is_bytes(src_type):
+                return 'MojoBytes *', gen._coerce_to_type('int64_t', 'MojoBytes *', r)
+            if gimple_ctypes.TypeLattice.is_word(src_type):
+                gen._word_mark_dyn(r)
+                return 'int64_t', r
+            return 'char *', gen._coerce_to_type('int64_t', 'char *', r)
 
     # shlex.join(iterable) — a *module-level* function (one arg: the
     # iterable), not a string method. Without this, `func.obj` being
@@ -5852,7 +5894,8 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 _mgc_def_count == 1
                 and not gimple_ctypes.source_declares(_mgc_def_src, ['fn', 'def'], _mgc_def_name, '[')
                 and not gimple_ctypes.source_declares(_mgc_def_src, ['struct'], _mgc_def_name, '[(:'))
-            if _mgc_is_plain_fn or method_name in (getattr(gen, '_generator_api', None) or {}) or method_name in (getattr(gen, '_imported_generator_bindings', None) or {}):
+            _mgc_module_compiled = _mgc_sub_ref in (getattr(gen, '_compiled_modules', None) or ())
+            if _mgc_module_compiled and (_mgc_is_plain_fn or method_name in (getattr(gen, '_generator_api', None) or {}) or method_name in (getattr(gen, '_imported_generator_bindings', None) or {})):
                 # Re-dispatch as a BARE-name call through `_lower_call`
                 # (exactly `_selfhost_sibling_member_kind`'s own
                 # pattern above) rather than hand-rolling `_call_expr`
@@ -10404,6 +10447,20 @@ def _list_needle_as_elem_domain(gen, ov: str, arg_node, at, av):
     return at, av
 
 
+def _is_mixed_slot_tuple(gen, av: str) -> bool:
+    """Whether `av` is a tuple whose slots differ in C type. Its joined element
+    type (`(name, [..], 3)` joins to `MojoList *`) describes no single slot, so
+    it must not become the appended-to list's nested element type: a later
+    `for a, b, c in lst` would declare every target with it."""
+    if av not in gen._tuple_slot_types:
+        return False
+    slots: list = gen._tuple_slot_types[av]
+    for i in range(1, len(slots)):
+        if _gmm_as_str(slots[i]) != _gmm_as_str(slots[0]):
+            return True
+    return False
+
+
 def _refine_list_elem(gen, ov: str, elem, recv_global=None) -> None:
     """Record `elem` as the element type of list receiver `ov` after an append.
 
@@ -10762,7 +10819,8 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # reads with the right accessor (mojo_list_get_double_checked instead
             # of mojo_word_subscript).  Without this, grid.append([1.0, 2.0]) leaves
             # grid[0][0] reading through the int accessor and returning raw int bits.
-            if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
+            if (gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types
+                    and not _is_mixed_slot_tuple(gen, av)):
                 gen._nested_elem_types[ov] = _elem_name(gen._elem_types[av])
             # Per-slot tuple types of the appended element (see
             # `note_elem_tuple_slots`): agree-or-drop across appends.
@@ -10790,7 +10848,8 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             if (not _arg_narrowed) and (gimple_ctypes.TypeLattice.ends_in_star(at) or (gimple_ctypes.TypeLattice.is_word(at) and av in gen._actual_types and gimple_ctypes.TypeLattice.ends_in_star(gen._actual_types[av]))):
                 actual_elem = gen._actual_types.get(_gmm_as_str(av), at)
                 _refine_list_elem(gen, ov, actual_elem, recv_global)
-                if gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types:
+                if (gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types
+                        and not _is_mixed_slot_tuple(gen, av)):
                     gen._nested_elem_types[ov] = _elem_name(gen._elem_types[av])
                 ginf.note_elem_tuple_slots(gen, ov, av)
                 # Propagate to _field_elem_types when ov originated from a
@@ -12179,7 +12238,17 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'splitlines':
-        t = gen._call_expr('MojoList *', 'mojo_str_splitlines', [('char *', cstr_ov)])
+        keepends = ''
+        for _kn, _kv in (kwargs or []):
+            if _as_str(_kn) == 'keepends':
+                keepends = gen._to_int64(*gen.lower_expr(_kv))
+        if arg_vals:
+            keepends = gen._to_int64(arg_pairs[0][0], arg_vals[0])
+        if keepends:
+            t = gen._call_expr('MojoList *', 'mojo_str_splitlines_keep',
+                                 [('char *', cstr_ov), ('int', keepends)])
+        else:
+            t = gen._call_expr('MojoList *', 'mojo_str_splitlines', [('char *', cstr_ov)])
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method in ('partition', 'rpartition') and arg_vals:
@@ -12210,9 +12279,20 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
     if method == 'replace' and len(arg_vals) >= 2:
         arg0_type = arg_pairs[0][0] if len(arg_pairs) > 0 else 'char *'
         arg1_type = arg_pairs[1][0] if len(arg_pairs) > 1 else 'char *'
+        # `_char_replace_impl` takes words, so nothing downstream opens a boxed
+        # `old`/`new` (a loop target unpacked from a tuple of pairs): the box
+        # itself was searched for, and the replace silently did nothing.
+        _old_t, _old_v = arg0_type, arg_vals[0]
+        if gimple_ctypes.TypeLattice.is_word(arg0_type):
+            _old_t, _old_v = 'char *', gen._call_expr(
+                'char *', 'mojo_word_cstr_value', [('int64_t', arg_vals[0])])
+        _new_t, _new_v = arg1_type, arg_vals[1]
+        if gimple_ctypes.TypeLattice.is_word(arg1_type):
+            _new_t, _new_v = 'char *', gen._call_expr(
+                'char *', 'mojo_word_cstr_value', [('int64_t', arg_vals[1])])
         t = gen._new_temp('int64_t')
         gen._emit_call('int64_t', t, '_char_replace_impl',
-                         [('char *', cstr_ov), (arg0_type, arg_vals[0]), (arg1_type, arg_vals[1])])
+                         [('char *', cstr_ov), (_old_t, _old_v), (_new_t, _new_v)])
         _free_fresh_str_arg(gen, args[0], arg0_type, arg_vals[0])
         _free_fresh_str_arg(gen, args[1], arg1_type, arg_vals[1])
         _rep = gen._cast('char *', t)
@@ -14672,11 +14752,11 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         # as `cls` -- the body's `cls(**state)` construction then called
         # the instance word as a function pointer (SIGBUS at load, the
         # frame's callee address being the heap instance). Prepend the
-        # receiver struct's type tag instead, the same word the
+        # receiver struct's shared class HANDLE instead, the same word the
         # class-name call arm prepends (`(ot, ov)` there already IS the
-        # class-ref value).
-        _recv_pair = ('int64_t', gen._new_val(
-            'int64_t', f'{gimple_exprtypes._struct_type_id(struct_name)}LL'))
+        # class-ref value, and a class value is a handle, never a bare
+        # tag -- the int-equal-to-class-tag printing bug).
+        _recv_pair = ('int64_t', ginf.class_handle_word(gen, struct_name))
     else:
         _recv_pair = (ot, ov)
     _prepend_recv = (not is_class_ref) or _is_cls_receiver

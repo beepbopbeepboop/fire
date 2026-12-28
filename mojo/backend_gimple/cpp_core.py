@@ -6272,13 +6272,14 @@ def _cpx_call_member(gen, e) -> Ex:
         args = [gen._cpp_expr(a) for a in e.args]
         _first_arg = 0
         if _is_classmethod:
-            # `Cls.cm(args)`: the `cls` receiver word is the class's
-            # type tag (or the 0 placeholder for a struct with no
-            # registered base, mirroring emit_exprs' class-as-value
-            # arm); the caller's arguments bind AFTER it, exactly as
-            # the cls-branch above prepends its `cls` local.
+            # `Cls.cm(args)`: the `cls` receiver word is the class's shared
+            # class handle (or the 0 placeholder for a struct with no
+            # registered base, mirroring emit_exprs' class-as-value arm);
+            # the caller's arguments bind AFTER it, exactly as the
+            # cls-branch above prepends its `cls` local.
             if _cls_struct in gen._struct_bases:
-                _recv = f"(int64_t){gimple_exprtypes._struct_type_id(_cls_struct)}LL"
+                _recv = (f"(int64_t)mojo_class_handle((int64_t)"
+                         f"{gimple_exprtypes._struct_type_id(_cls_struct)}LL)")
             else:
                 _recv = "(int64_t)0"
         elif _cls_mangled not in gen._static_methods:
@@ -6640,6 +6641,10 @@ def _cpx_call_member(gen, e) -> Ex:
         _sep_e = ('0' if e.args and isinstance(e.args[0], gimple_ctypes.NoneLiteral)
                   else gen._cpp_expr(e.args[0])) if e.args else '0'
         if e.func.member == 'splitlines':
+            if e.args:
+                return _cpp_as('MojoList *', _cpp_call_ex('mojo_str_splitlines_keep', [
+                    _cpp_cast_ex('char *', _paren_ex(_as_ex(_obj_expr))),
+                    _cpp_cast_ex('int', _paren_ex(_as_ex(_sep_e)))]))
             return _cpp_as('MojoList *', _cpp_call_ex('mojo_str_splitlines', [
                 _cpp_cast_ex('char *', _paren_ex(_as_ex(_obj_expr)))]))
         if e.func.member == 'split':
