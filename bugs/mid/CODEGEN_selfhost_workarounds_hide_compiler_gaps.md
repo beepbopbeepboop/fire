@@ -28,18 +28,17 @@ assumption all five items were the whole doc; master had since grown items
    what a CAPTURING lambda's bound method received). The dead
    `_lower_re_sub_callback` / `_cb_statics` / `_mojo_cb_` machinery is gone; the
    lifted-closure forcing types the match param as the word it now is. The
-   replacement-STRING form is untouched (see
-   `bugs/CODEGEN_re_sub_string_form_count_backrefs.md` for its two pre-existing
-   faults).
+   replacement-STRING form now routes through the same run-time handle path
+   (`mojo_re_compile` + `mojo_re_call` -> `_re_sub`), so backreferences
+   (`\\1`, `\\g<name>`) expand and `count` is honoured.
 2. **FIXED for registered modules, with a remainder.** A module name read as a
    value is now `mojo_module_object(<module name>)` — the word `sys.modules`
    holds — instead of the marker 0; `type(v)` answers `module` (a builtin-type
    handle, so `str(type(v))` is `<class 'module'>`) and the repr is
    `<module 'NAME'>`. REMAINERS, both measured:
-   * **stdlib user-facing names are still 0.** `import os` resolves to the
-     dylib's `std/os/__init__.mojo`, which registers under its INTERNAL name
-     (`std_os___init__`), so `mojo_module_object("os")` misses. See
-     `bugs/CODEGEN_stdlib_module_name_as_value_is_zero.md`.
+   * **stdlib user-facing names now resolve.** `import os` registered under
+     its internal name (`std_os___init__`); the marker arm maps the
+     user-facing name to that spelling, so `mojo_module_object("os")` hits.
    * A module's repr lacks CPython's ` from '<source path>'` qualifier (the
      compiled runtime tracks no source paths). Cosmetic.
 3. **FIXED.** The dyn-word and pointer-typed dict-key arms hand the raw word to
@@ -49,8 +48,11 @@ assumption all five items were the whole doc; master had since grown items
    that still spell through it, and `_dict_note_key_object` only copies a
    registered-list word. The elab_intu workaround's premise ("an untyped `key`
    is stored as its repr text") is no longer true; its ratchet case still
-   passes. See `bugs/CODEGEN_bytes_dict_key_word_domain.md` for the bytes-key
-   domain fault found while fixing this.
+   passes. A bytes-key domain fault was found while fixing this (a bytes word
+   key stored through an untyped variable landed in the str domain as its
+   repr text, so a bytes-literal read probing keykind 1 missed it); fixed by
+   routing bytes words to the keykind-1 bytes domain in `_kw_kind` and the
+   `_kw` twins.
 4. **FIXED.** The real program was recovered from the dump-match session's
    subagent transcript and the machine's `prog-2026-12-*.ips` crash reports:
    a cross-module call (`kmb.pair(0, 1, pc="int64_t")` over a re-exported name
@@ -65,7 +67,10 @@ assumption all five items were the whole doc; master had since grown items
    release is unconditional (the old borrowed-arm free-skip would now leak).
    `test_mixed_word_str_arm_owned.py` reproduces both crash shapes (exit 134
    before the fix) and pins the release contract. Sibling spellings filed:
-   `bugs/CODEGEN_str_of_forwarded_none_spells_empty.md`,
+   the str()-of-forwarded-None identity fold (fixed 2026-12-28,
+   `test_str_of_forwarded_none.py`; its `+` sibling, `s + '!'` on a forwarded
+   None silently concatenating `""` instead of raising TypeError, fixed
+   2026-12-28, `test_str_concat_forwarded_none_raises.py`),
    `bugs/TEST_print_frees_fresh_temp_stale_producer.md`.
 5. **FIXED for named callees, with two named remainders.** A call result whose
    callee is proven plain-int (`_callee_returns_plain_int`) is marked

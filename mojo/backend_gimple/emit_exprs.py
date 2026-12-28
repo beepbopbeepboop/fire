@@ -2187,8 +2187,30 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     if name in getattr(gen, '_module_alias_names', ()) and name not in gen.var_types:
         _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}
         _real = _as_str(_info.get('module')) if isinstance(_info, dict) and _info else ''
+        _lookup = _real or name
+        # Stdlib modules register under their path-derived internal spelling
+        # (e.g. `os` -> `std_os___init__`), so a bare `mojo_module_object("os")`
+        # misses and answers 0. Map the user-facing import name to that registered
+        # spelling when the resolved source lives under the Mojo stdlib tree.
+        # Non-stdlib modules register under their dotted import name, so leave
+        # those (and any unresolvable name) untouched.
+        try:
+            import module_loader as _ml
+            _sp = _as_str(getattr(_ml, 'STDLIB_PATH', '')).rstrip('/')
+            if _sp:
+                _std_root = os.path.join(_sp, 'std') if os.path.isdir(os.path.join(_sp, 'std')) else _sp
+                _rel = _lookup.replace('.', os.sep)
+                for _cand in (os.path.join(_std_root, _rel + '.mojo'),
+                              os.path.join(_std_root, _rel, '__init__.mojo'),
+                              os.path.join(_std_root, _rel + '.py'),
+                              os.path.join(_std_root, _rel, '__init__.py')):
+                    if os.path.exists(_cand):
+                        _lookup = _ml.module_name_for_path(_cand)
+                        break
+        except Exception:
+            pass
         t = gen._call_expr('int64_t', 'mojo_module_object',
-                           [('char *', gen._intern_string(_real or name))])
+                           [('char *', gen._intern_string(_lookup))])
         return 'int64_t', t
     # Bare-imported module-scope `var` global (BUG-2026-009) — read it
     # via a real cross-translation-unit call into the DEFINING module's
@@ -10951,6 +10973,30 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         lt2, lv2 = _as_charptr(lt, lv, is_string_literal=right_is_lit)
         rt2, rv2 = _as_charptr(rt, rv, is_string_literal=left_is_lit)
         if gimple_ctypes.TypeLattice.is_cstr(lt2) and gimple_ctypes.TypeLattice.is_cstr(rt2):
+            # A NULL char * here is a forwarded None (mojo_word_cstr_value
+            # returns NULL for the None box). Python raises TypeError on
+            # `None + str` / `str + None`, it does not treat None as "".
+            # Literals and fresh str temps are provably non-null; a plain
+            # IdentExpr param/local may carry a forwarded None.
+            for _n, _v, _side in ((left_node, lv2, 'left'), (right_node, rv2, 'right')):
+                if isinstance(_n, gimple_ctypes.StringLiteral):
+                    continue
+                if _v in gen._fresh_str_tmps or (isinstance(_v, str) and _v.startswith('_slit_')):
+                    continue
+                if not isinstance(_n, gimple_ctypes.IdentExpr):
+                    continue
+                _bb_null = gen._new_bb()
+                _bb_ok = gen._new_bb()
+                _isnull = gen._cmp(f"({_v})", '==', '((char *)0)')
+                gen._cond_goto(_isnull, _bb_null, _bb_ok)
+                gen._emit_label(_bb_null)
+                if _side == 'left':
+                    _msg = "unsupported operand type(s) for +: 'NoneType' and 'str'"
+                else:
+                    _msg = "can only concatenate str (not \"NoneType\") to str"
+                gen._emit_call('void', '', 'mojo_raise_type_error',
+                               [('char *', gen._intern_string(gimple_ctypes._c_escape(_msg)))])
+                gen._emit_label(_bb_ok)
             t = gen._emit_str_cat(lv2, rv2,
                                   gen._is_fresh_operand(left_node, lv2),
                                   gen._is_fresh_operand(right_node, rv2))
