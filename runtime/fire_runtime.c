@@ -18857,6 +18857,64 @@ int mojo_hasattr(int obj, char *attr) {
     return obj != 0 ? 1 : 0;
 }
 
+int mojo_word_container_hasattr(int64_t w, char *attr) {
+    /* Item 3 of CODEGEN_compiled_gaps_found_by_identity_work: hasattr(name, attr)
+       on a word of unknown kind (e.g. an element of a mixed list) used to
+       answer False because the static container-method shortcut only fired
+       when the object's C type was already a container pointer. Ask the
+       runtime whether `w` is a container kind and whether `attr` is one of
+       the builtin container methods. Returns 1 (yes), 0 (container, no),
+       or -1 (not a container -- caller falls through to the struct dispatch). */
+    if (attr == NULL) return -1;
+    int is_container = 0;
+    if (mojo_is_boxed(w)) {
+        char k = ((MojoBox *)(intptr_t)w)->kind;
+        if (k == 'l' || k == 'p' || k == 's') is_container = 1;
+    }
+    if (!is_container) {
+        if (mojo_is_registered_list(w)) is_container = 1;
+        if (mojo_is_registered_dict(w)) is_container = 1;
+        if (mojo_is_registered_set(w)) is_container = 1;
+        if (mojo_is_registered_bytes(w)) is_container = 1;
+        if (mojo_boxed_is_str(w)) is_container = 1;
+    }
+    if (!is_container) return -1;
+    /* Determine the specific container kind so method names are not shared
+       across kinds (e.g. `get` is a dict method, not a str method). */
+    int kind = 0; /* 1 list, 2 dict, 3 set, 4 str, 5 bytes */
+    if (mojo_is_boxed(w)) {
+        char k = ((MojoBox *)(intptr_t)w)->kind;
+        if (k == 'l') kind = 1;
+        else if (k == 'p') kind = 4;
+        else if (k == 's') kind = 5;
+    }
+    if (kind == 0) {
+        if (mojo_is_registered_dict(w)) kind = 2;
+        else if (mojo_is_registered_set(w)) kind = 3;
+        else if (mojo_is_registered_bytes(w)) kind = 5;
+        else if (mojo_boxed_is_str(w)) kind = 4;
+        else kind = 1; /* registered list / tuple / list-subclass */
+    }
+    if (kind == 1) { /* list */
+        const char *ms[] = {"append","extend","sort","reverse","clear",
+            "insert","copy","pop","index","count","remove"};
+        for (size_t i=0;i<sizeof(ms)/sizeof(ms[0]);i++) if(!strcmp(ms[i],attr)) return 1;
+    } else if (kind == 2) { /* dict */
+        const char *ms[] = {"keys","values","items","get","update","pop",
+            "clear","copy"};
+        for (size_t i=0;i<sizeof(ms)/sizeof(ms[0]);i++) if(!strcmp(ms[i],attr)) return 1;
+    } else if (kind == 3) { /* set */
+        const char *ms[] = {"add","discard","remove","clear","copy","pop"};
+        for (size_t i=0;i<sizeof(ms)/sizeof(ms[0]);i++) if(!strcmp(ms[i],attr)) return 1;
+    } else if (kind == 4 || kind == 5) { /* str / bytes */
+        const char *ms[] = {"startswith","endswith","strip","lstrip","rstrip",
+            "split","join","replace","find","lower","upper","format","encode",
+            "count","index","rfind","rindex","copy"};
+        for (size_t i=0;i<sizeof(ms)/sizeof(ms[0]);i++) if(!strcmp(ms[i],attr)) return 1;
+    }
+    return 0;
+}
+
 /* A genuine C-string pointer always lands in the userspace-heap/static
    window [0x1000, 2^47) on macOS and Linux. A value outside it is not a
    string address — most often a `str` AST field the self-hosted codegen

@@ -2,7 +2,7 @@
 
 Both compilers share these, so they never show as a dump difference.
 
-## Status 2026-12-28: items 1 and 5 fixed (partial)
+## Status 2026-12-28: items 1, 3, 4, 5, 7 fixed (partial)
 
 1. FIXED (2026-12-28). A comprehension with two `for` clauses where the first
    is `enumerate(...)`: the second clause's loop variable and its attribute
@@ -17,7 +17,7 @@ Both compilers share these, so they never show as a dump difference.
    (passes, matches CPython).
 2. Printing a comprehension over `[1.5, 'one', 'two']` passed into a function
    segfaults.
-3. `hasattr(d, 'get')` on an untyped dict is False.
+3. FIXED (2026-12-28). `hasattr(d, 'get')` on an untyped dict is False. Root cause: the static container-method shortcut in hasattr lowering only fired when the object's C type was already a container pointer, so a word of unknown kind (e.g. an element of a mixed list) fell through to the generic dispatch and answered False. Fix: ask the runtime whether the word is a container kind with that method (mojo_word_container_hasattr). Named quick test: test_codegen_compiled_gaps_identity.py (hasattr_on_untyped_dict_word).
 4. `isinstance(word, int)` on a word of unknown kind is answered True with no
    runtime check.
 5. FIXED (2026-12-28). `is None` / `== None` on an integer 0 in a word of
@@ -31,11 +31,10 @@ Both compilers share these, so they never show as a dump difference.
    `tools/ratchet_cases/mixed_list_int_zero_is_not_none.py` (passes, matches
    CPython).
 6. `except SystemExit` and `finally` do not run on `sys.exit`.
-7. `slots = cseen[g]` where `cseen`'s recorded value type is a plain word:
+7. FIXED (2026-12-28). `slots = cseen[g]` where `cseen`'s recorded value type is a plain word:
    `slots[p]` is then compiled as list indexing and segfaults when `slots` is a
-   dict. Shape: an unannotated `classify(cseen)` called with a dict of dicts
-   built by `setdefault`. (The unknown-key half of this is fixed.)
+   dict. Root cause: `_ls_scalar_word` only took its runtime-dispatch (mojo_word_subscript) path for dyn words or tagged words, so a word that was not marked dyn (because its dict's value type was recorded as a plain word) fell through to the list path and reinterpreted the dict as a MojoList. Fix: take the runtime-dispatch path for any word that is not a proven plain int. Named quick test: test_codegen_compiled_gaps_identity.py (dict_slot_read_unknown_kind_key).
 
-Next step: one `tools/ratchet_cases/` program per item 2-4,6, then fix them one at a time.
+Next step: items 2 (printing a comprehension over [1.5, 'one', 'two'] passed into a function segfaults) and 6 (except SystemExit / finally on sys.exit) remain; item 6 needs sys.exit to raise a catchable SystemExit carrying an integer code.
 
 Done when: every case matches CPython.

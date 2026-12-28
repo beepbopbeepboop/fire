@@ -9247,6 +9247,15 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         ot, ov = gen.lower_expr(node.args[0])
         at, av = gen.lower_expr(node.args[1])
         vp = gen._new_val('void *', ov if gimple_ctypes.TypeLattice.is_voidp(ot) else f'(void *){ov}')
+        # Item 3: a word of unknown kind may be a container even though its
+        # C type is not a container pointer. Ask the runtime whether it is a
+        # container with this method; -1 means "not a container" and the
+        # generic dispatch below decides.
+        _wh = None
+        if isinstance(node.args[1], gimple_ctypes.StringLiteral):
+            _attr_name = _as_str(node.args[1].value)
+            _wh = gen._rt_call('int', 'mojo_word_container_hasattr',
+                               [ov, av])
         build.assign(gen, f'_mojo_getattr_missed', f'0')
         build.assign(gen, f'_mojo_getattr_nothrow', f'1')
         # The name goes through the call's own argument coercion, as in
@@ -9256,7 +9265,10 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                        [('void *', vp), (at, av)])
         build.assign(gen, f'_mojo_getattr_nothrow', f'0')
         _missed = gen._new_val('int', '_mojo_getattr_missed')
-        return '_Bool', gen._cmp(_missed, '==', '0')
+        _generic = gen._cmp(_missed, '==', '0')
+        if _wh is not None:
+            return '_Bool', gen._new_val('_Bool', f'({_wh} >= 0) ? ({_wh} != 0) : {_generic}')
+        return '_Bool', _generic
 
     # `enumerate(x)` in VALUE position — the runtime's identity-passthrough
     # helper cannot answer this (see _lower_builtin_enumerate_value). The
@@ -10247,7 +10259,9 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
     _unknown_word = (gimple_ctypes.TypeLattice.is_c_int(type_name) and gimple_ctypes.TypeLattice.is_word(obj_type)
                      and (gen._word_is_dyn(_ov_name)
                           or _ov_name in gen._dyn_word_locals
-                          or _ov_name in gen._cur_untyped_params))
+                          or _ov_name in gen._cur_untyped_params
+                          or gen._word_may_be_box(_ov_name)
+                          or gen._word_is_tagged(_ov_name)))
     # `isinstance(True, bool)`: a BoolLiteral lowers to a plain C `int` (the
     # same word an integer literal takes), so the C-type table cannot tell
     # the two apart and the runtime stub answered False -- where CPython says
@@ -23080,7 +23094,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     # raises TypeError for a scalar receiver instead of reading its heap
     # cell as a container. Checked FIRST because unlike the tagged arm below
     # there is no box to read a kind from: the name is the only evidence.
-    if not _known_container and obj_node is not None and _is_dyn_word_operand(gen, obj_node, ov):
+    if not _known_container and (gen._word_is_dyn(ov) or not gen._word_is_int_word(ov)):
         _wi = gen._to_int64(idx_type, iv)
         _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
                              [('int64_t', ov), ('int64_t', _wi)])
