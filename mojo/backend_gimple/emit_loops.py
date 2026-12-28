@@ -4417,6 +4417,8 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             # so it is the cname that the print/str resolution is keyed on
             # (gen._boxed_vals).
             gen._word_mark_boxed(cvar)
+            gen._actual_types.pop(_as_str(cvar), None)
+            gen._actual_types.pop(_as_str(var), None)
             if share_var_with_sibling_arm:
                 # The dispatch arm of a loop over a word of unknown type: a
                 # slot may be a float box or a bare int, and arithmetic on the
