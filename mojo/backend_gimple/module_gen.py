@@ -31530,7 +31530,11 @@ def gen_module_impl(self, stmts: list):
             # the compiled compiler, and `pname in <that dict>` was true for every parameter of a
             # constructor that declared ANY default (so `Node(value, next=None)` lost `value`'s evidence).
             _init_defaults: dict = _as_funcdef_node(_init).param_defaults
-            for pname in _ctor_init_params[_csn]:
+            for _pname0 in _ctor_init_params[_csn]:
+                # `_as_str`: the unviewed element is a boxed word in the self-built
+                # compiler, so `_skey2` spelled its bytes, missed every observation
+                # and left `Node.value` `int64_t` (classes/12).
+                pname: str = _as_str(_pname0)
                 _skey2 = _csn + '::' + pname
                 # VETO: this observer only ever produces `char *` / `double`
                 # / a `<Struct> *`, so it cannot see the container-literal
