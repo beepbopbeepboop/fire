@@ -79,7 +79,7 @@ assumption all five items were the whole doc; master had since grown items
    * a NESTED def callee gets neither return fact (the return-site recorder
      keys the LIFTED name, the call site consults the local name, and
      `_root_function_def` scans top-level only) — see
-     `bugs/CODEGEN_nested_def_callee_return_facts_missed.md`.
+     FIXED 2026-12-28 (test_codegen_nested_def_callee_return_facts.py).
    * an INDIRECT call (function VALUE, `show(fn, arg)`) has no callee name to
      consult at all — same doc's family.
 

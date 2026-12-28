@@ -6892,13 +6892,50 @@ def _lcx_subscript_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] 
     return None
 
 
+def _enclosing_outer_name(gen) -> str:
+    _cn = _as_str(getattr(gen, 'current_func_name', '') or '')
+    _all = getattr(gen, '_all_closures', None) or {}
+    if _cn in _all:
+        return _cn
+    for _outer, _inner in _all.items():
+        for _ci in (_inner.values() if hasattr(_inner, 'values') else []):
+            if _as_str(getattr(_ci, 'lifted_name', None)) == _cn:
+                return _as_str(_outer)
+    return _cn
+
+
+def _nested_function_def(gen, name: str):
+    _all = getattr(gen, '_all_closures', None) or {}
+    _outer = _enclosing_outer_name(gen)
+    _ci = (_all.get(_outer) or {}).get(name)
+    if _ci is None:
+        for _om, _im in _all.items():
+            if name in (_im or {}):
+                _ci = _im[name]
+                break
+    if _ci is None:
+        # `name` may be the LIFTED symbol rather than the local source name.
+        for _om, _im in _all.items():
+            for _c in (_im or {}).values():
+                if _as_str(getattr(_c, 'lifted_name', None)) == name:
+                    _ci = _c
+                    break
+            if _ci is not None:
+                break
+    if _ci is None:
+        return None
+    return getattr(_ci, 'inner_def', None)
+
+
 def _root_function_def(gen, name: str) -> FunctionDef:
     """The one top-level FunctionDef a call to NAME reaches, or None.
 
     A name this module defines is read from its own top-level statements; an
     imported name from its home module's parsed statements (under the name it
-    has THERE). Only a plain (non-generic, non-overloaded) free function
-    qualifies: an overload set or a generic is resolved by the normal path."""
+    has THERE). A nested (lifted) def is found through the enclosing
+    function's closure map. Only a plain (non-generic, non-overloaded) free
+    function qualifies: an overload set or a generic is resolved by the normal
+    path."""
     def _scan(stmts, want):
         hits = []
         for st in stmts or []:
@@ -6915,6 +6952,10 @@ def _root_function_def(gen, name: str) -> FunctionDef:
         _orig = (_as_str(_info.get('original_name')) if _info else '') or name
         if _mod and _orig:
             found = _scan(gen._parsed_import(_mod)[2] or [], _orig)
+    if not found:
+        _nd = _nested_function_def(gen, name)
+        if _nd is not None:
+            return _nd
     return found[0] if len(found) == 1 else None
 
 
@@ -14653,6 +14694,81 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     # `_lower_named_call` declines to record one on this arm either.
     if gimple_ctypes.TypeLattice.is_int_word(ret_type) and lifted in gen._multi_kind_return_funcs:
         gen._word_mark_boxed_container(t)
+    # Mixed-return callee (None beside a scalar): the result is the TAGGED word.
+    # `_ret_may_hold_mixed` is recorded under the lifted name (see
+    # `_gmp_collect_boxed_return_names`'s `lifted_pairs` arm).
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and lifted in getattr(gen, '_ret_may_hold_mixed', ())):
+        gen._word_mark_boxed(t)
+        gen._word_mark_tagged(t)
+        if gen._multi_kind_return_funcs.get(lifted):
+            gen._word_mark_boxed_container(t)
+        return ret_type, t
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and lifted in getattr(gen, '_ret_struct_union', ())):
+        gen._word_mark_struct_union(t)
+    # Plain-integer proof (the callee's own body or declared annotation).
+    _lnc_plain_int = (gimple_ctypes.TypeLattice.is_word(ret_type)
+                      and isinstance(t, str)
+                      and lifted not in getattr(gen, '_ret_refs_names', ())
+                      and _callee_returns_plain_int(gen, _as_str(lifted)))
+    if _lnc_plain_int:
+        gen._word_mark_int_word(t)
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and not _lnc_plain_int):
+        _none_how = imported_callee_none_return(gen, _as_str(lifted))
+        if _none_how != 0:
+            gen._word_mark_maybe_none(t)
+        if _none_how == 2:
+            gen._word_mark_refs_none(t)
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and not _lnc_plain_int
+            and callee_return_slot_unknown(gen, _as_str(lifted))):
+        gen._word_mark_dyn(t)
+    if (gimple_ctypes.TypeLattice.is_int_word(_as_str(ret_type))
+            and lifted in getattr(gen, '_ret_refs_names', ())):
+        gen._word_mark_refs_none(t)
+        return ret_type, t
+    # Boxed-word return (unknown kind): mark kind only, not bind.
+    if (lifted in getattr(gen, '_ret_boxed_word_funcs', ())
+            and not (isinstance(t, str) and gen._word_is_struct_union(t))):
+        _arm_r = _lnc_boxed_word_ret(gen, t)
+        if _arm_r is not None:
+            return _arm_r
+    # Maybe-none-flagged channel (non-boxed word that may carry None).
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and lifted in getattr(gen, '_ret_maybe_none_flagged_word_funcs', ())):
+        gen._word_mark_maybe_none(t)
+    # Per-slot / element / bool facts.
+    if lifted in getattr(gen, '_return_slot_types', {}):
+        gen._tuple_slot_types[t] = gen._return_slot_types[lifted]
+    if lifted in getattr(gen, '_return_bool_slots', {}):
+        gen._tuple_bool_slots[t] = gen._return_bool_slots[lifted]
+    if lifted in getattr(gen, '_return_runtime_kinded', ()):
+        ginf.mark_runtime_kinded_container(gen, t)
+    if lifted in getattr(gen, '_return_elem_types', {}):
+        _pt_idx = getattr(gen, '_passthrough_param_idx', {}).get(lifted)
+        _pt_arg = None
+        if _pt_idx is not None and _pt_idx < len(arg_pairs):
+            _ap__pt_at = arg_pairs[_pt_idx]
+            _pt_at = _ap__pt_at[0]
+            _pt_av = _ap__pt_at[1]
+            if (gimple_ctypes.TypeLattice.is_set(_pt_at) or gimple_ctypes.TypeLattice.is_dict(_pt_at)
+                    or gimple_ctypes.TypeLattice.is_list(_pt_at)) \
+                    and _pt_av in gen._elem_types:
+                _pt_arg = gen._elem_types[_pt_av]
+        if _pt_arg is not None:
+            _elem_put(gen, t, _pt_arg)
+        else:
+            _elem_put(gen, t, gen._return_elem_types[lifted])
+            if lifted in getattr(gen, '_return_nested_elem_types', {}):
+                gen._nested_elem_types[t] = gen._return_nested_elem_types[lifted]
+        if gimple_ctypes.TypeLattice.is_list(ret_type):
+            gen._actual_types[t] = ret_type
+        elif (gimple_ctypes.TypeLattice.is_int_word(ret_type)
+              and not gen._multi_kind_return_funcs.get(lifted)
+              and lifted not in getattr(gen, '_ret_boxed_word_funcs', ())):
+            gen._actual_types[t] = 'MojoList *'
     return ret_type, t
 
 
