@@ -13,7 +13,13 @@ avoided in the compiler's source or left alone; user programs can still hit them
    `POINTER_BEING_FREED_WAS_NOT_ALLOCATED`.
 5. A function that can return `None` or an int: its returned `0` reads as `None`
    (CPython prints `2`, compiled prints `3` in the program that found it).
+6. `list(x) == ['Enum']` on an untyped `x` is always False.
+7. A local reused for a node and later a list gets one C type, and `isinstance`
+   on it silently answers False.
+8. `re.sub` with a callback and a pattern known only at run time uses the POSIX
+   engine (no `\b`, no lookarounds).
+9. `shutil.rmtree` is "module not compiled" in the self-built compiler.
 
 Next step: one `tools/ratchet_cases/` program per item, then fix them one at a time.
 
-Done when: all five cases match CPython.
+Done when: every case matches CPython.
