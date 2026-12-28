@@ -1356,7 +1356,7 @@ S4-S6 unchanged.
   `test_import_cycle_sigs.py` PASS. `compile_stdlib.py` FAILED 0 (0 expected,
   0 unexpected). `build_stdlib_dylib.py` exits 1 with 1 `skip` (host
   python3.15 `warnings.py` gcc errors) and an ld fixup on `__mojo_repr_dict`:
-  that job is DISABLED on `bugs/gate-stdlib-dylib.md` (known red), and every
+  that job was DISABLED for the then-open gate red (since re-enabled), and every
   change here is inert on its no-solver path.
 - **Still open.** (1) Flipping the three defaults (evidence now: corpus runtime
   0 regressions + reports above; the closure half — self-host reports + fleet
