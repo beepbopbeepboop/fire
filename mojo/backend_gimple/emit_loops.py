@@ -47,6 +47,7 @@ import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.itcursor as itc
 import gimple_codegen
+import ownership_destruct
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_infra as ginf
 import mojo.backend_gimple.emit_calls as ggc
@@ -1240,6 +1241,20 @@ def _emit_canon_copies(gen, canon_names: list[str], canon_temps: list[str], ran_
         gen._emit_label(bb_done)
 
 
+def _keep_retained_elements(gen, loop: gimple_ctypes.ForStmt, val: str) -> None:
+    """A loop over a fresh `.split()` result frees the list's strings with it.
+    Unless every loop variable provably keeps no element alive past the loop,
+    give up the strings (they leak) and free only the list: an appended,
+    returned or stored element would otherwise dangle."""
+    if val not in gen._owned_str_elem_vals:
+        return
+    targets: list[str] = []
+    for leaf in _target_leaf_names(loop.target):
+        targets.append(starred_slot_name(_as_str(leaf)))
+    if not ownership_destruct.loop_elements_consumed(gen._cur_func_body, loop, targets):
+        gen._owned_str_elem_vals.discard(val)
+
+
 def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
     # `for m in <compile-time-known-pattern>.finditer(text):` — see
     # regex_compile.py / BACKLOG-CODEGEN.md §4f. Checked structurally,
@@ -1403,6 +1418,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
     # `.split()`/`.keys()` result): nothing else can reference the iterable, so
     # it is freed when the loop statement ends. Claimed HERE, before any code
     # below emits a call on it.
+    _keep_retained_elements(gen, node, it_val)
     gen._claim_loop_iterable_temp(_int_recv if _int_mode == 'keys' else node.iterable, it_val, it_type)
 
     # Check if this is an int64_t-stored pointer (from method call returning pointer)
@@ -2908,6 +2924,7 @@ def _gen_for_zip(gen, node):
     # is rolled back together with its scope registration by the
     # transactional zip attempt in `_gen_stmt_ForStmt`.
     for _ci in range(len(args)):
+        _keep_retained_elements(gen, node, seq_ptrs[_ci])
         ginf.claim_loop_iterable_temp(gen, args[_ci], seq_ptrs[_ci], 'MojoList *')
 
     # Declare each target by its OWN slot's element type BEFORE the loop
@@ -3333,6 +3350,7 @@ def _gen_for_enumerate(gen, node):
     # own its iterable. Placed after the generator arm, which frees its own
     # operand (`destroy_after`), and the bytes-iterator arm above, which
     # consumes a struct pointer no list free applies to.
+    _keep_retained_elements(gen, node, lst_val)
     ginf.claim_loop_iterable_temp(gen, lst_arg, lst_val, lst_type)
 
     if gimple_ctypes.TypeLattice.is_cstr(lst_type):

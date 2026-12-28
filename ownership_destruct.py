@@ -2746,6 +2746,65 @@ def key_views_consumed(fn_body, name: str) -> bool:
     return True
 
 
+def _holds_node(node, wanted) -> bool:
+    """True iff the node `wanted` (by identity) is somewhere under `node`."""
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            if _holds_node(item, wanted):
+                return True
+        return False
+    if not _is_node(node):
+        return False
+    if node is wanted:
+        return True
+    for f in dataclasses.fields(node):
+        if _holds_node(getattr(node, f.name), wanted):
+            return True
+    return False
+
+
+def _named_outside(node, loop, name: str) -> bool:
+    """True iff `name` occurs under `node` other than inside `loop`. Like
+    `_count_name`, except that the text of a plain string literal is data, not
+    a mention (`"a,b"` does not name `a`); an f-string still is one."""
+    if node is loop:
+        return False
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            if _named_outside(item, loop, name):
+                return True
+        return False
+    if isinstance(node, N.StringLiteral):
+        text = _as_str(node.value)
+        return '{' in text and name in text
+    if not _is_node(node):
+        return isinstance(node, str) and _count_name(node, name) != 0
+    for f in dataclasses.fields(node):
+        if _named_outside(getattr(node, f.name), loop, name):
+            return True
+    return False
+
+
+def loop_elements_consumed(fn_body, loop: N.ForStmt, targets: list) -> bool:
+    """True iff the strings a `for` loop's own temporary list owns may be freed
+    when the loop ends: no element pointer handed to `targets` (the loop
+    variables) can still be reachable then. Each must be only read in the loop
+    body and `else:` (`_name_uses_consumed`) and not be mentioned anywhere else
+    in the enclosing body, since a loop variable stays visible after its loop.
+    A loop that is not part of `fn_body` (module top level) is refused."""
+    if fn_body is None or not _holds_node(fn_body, loop):
+        return False
+    for t in targets:
+        name = _as_str(t)
+        if _named_outside(fn_body, loop, name):
+            return False
+        if not _name_uses_consumed(loop.body, name, False):
+            return False
+        if not _name_uses_consumed(loop.else_body, name, False):
+            return False
+    return True
+
+
 def _collect_key_views(node, name: str, keyvars: list) -> bool:
     if isinstance(node, (list, tuple)):
         for item in node:
