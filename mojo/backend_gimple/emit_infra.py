@@ -2550,7 +2550,7 @@ def _reconcile_imported_global_accessors(gen) -> None:
 # stored container.
 _FRESH_CONTAINER_RETURNS = frozenset([
     'mojo_list_slice', 'mojo_list_copy', 'mojo_list_concat', 'mojo_list_repeat',
-    'mojo_reversed', 'mojo_str_split', 'mojo_str_splitlines', 'mojo_range',
+    'mojo_reversed', 'mojo_str_split', 'mojo_str_splitlines', 'mojo_str_splitlines_keep', 'mojo_range',
     'mojo_range3', 'mojo_dict_copy', 'mojo_set_copy', 'mojo_dict_keys',
     'mojo_dict_values', 'mojo_dict_items', 'mojo_dict_items_int', 'mojo_zip', 'mojo_set_union',
     'mojo_set_intersection', 'mojo_set_difference',
@@ -2573,7 +2573,7 @@ _FRESH_CONTAINER_RETURNS = frozenset([
 # it is not a sole owner. Neither is any list built by `extend` or by reading
 # a key back out of a dict, which is the common case and is borrowed.
 _OWNS_STR_ELEMS = frozenset([
-    'mojo_str_split', 'mojo_str_splitlines',
+    'mojo_str_split', 'mojo_str_splitlines', 'mojo_str_splitlines_keep',
 ])
 
 
@@ -4634,6 +4634,15 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
                     else:
                         _iv = (aval if gimple_ctypes.TypeLattice.is_word(atype)
                                else gen._cast('int64_t', f"{aval}"))
+                    if (isinstance(_anode, gimple_ctypes.IdentExpr)
+                            and gimple_ctypes.TypeLattice.is_word(atype)):
+                        from mojo.backend_gimple import emit_exprs as _gex_nb
+                        if _as_str(_anode.name) in _gex_nb.none_bound_locals(gen):
+                            # `q = None` then `a, q = f()`: the unboxed local
+                            # holds None as the word 0, which would be spelled
+                            # "0". Say None so it arrives as NULL.
+                            _iv = gen._call_expr('int64_t', 'mojo_box_none_if_null',
+                                                 [('int64_t', _iv)])
                     coerced_args.append(gen._call_expr(
                         'char *', 'mojo_word_cstr_value', [('int64_t', _iv)]))
 
@@ -9130,6 +9139,18 @@ def class_handle_word(gen, name: str) -> str:
     return gen._rt_call('int64_t', 'mojo_class_handle', [f"{_tv}"])
 
 
+def _is_re_match_call(node) -> bool:
+    """`x.search(..)` / `.match(..)` / `.fullmatch(..)`. `x` is `re` or a compiled
+    pattern, which may be any expression; `box_word_value` also requires the
+    result to be a dynamic word, so a typed user method of these names is not one."""
+    if not isinstance(node, gimple_ctypes.CallExpr):
+        return False
+    f = node.func
+    if not isinstance(f, gimple_ctypes.MemberExpr):
+        return False
+    return _as_str(f.member) in ('search', 'match', 'fullmatch')
+
+
 def box_word_value(gen, value_node, vtype: str, v: str,
                    kind_word: bool = False) -> tuple:
     """The tagged-word spelling of one value, as `(v, vtype)` ready to store
@@ -9237,6 +9258,13 @@ def box_word_value(gen, value_node, vtype: str, v: str,
                          or (_drsrc is not None
                              and _as_str(value_node.name) in _drsrc)))):
             return v, 'int64_t'
+        # `re.search` and its siblings answer a miss with the bare NULL word.
+        # That is a None, not an unknown-kind word, so it must reach a
+        # box-holding local as the None box (`m = re.search(..)`, then
+        # `m = None` on some path, then `if m is not None`).
+        if gen._word_is_dyn(v) and _is_re_match_call(value_node):
+            return gen._call_expr('int64_t', 'mojo_box_none_if_null',
+                                  [('int64_t', gen._to_int64(vtype, v))]), 'int64_t'
         if gen._word_is_dyn(v) \
                 and not gimple_exprtypes.is_python_bool_expr(gen, value_node):
             return v, 'int64_t'

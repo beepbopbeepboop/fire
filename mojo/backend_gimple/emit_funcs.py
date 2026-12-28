@@ -825,7 +825,7 @@ def _gen_stmt_FromImportStmt(gen, node):
 def _gen_stmt_ComptimeIfStmt(gen, node):
     # Handle MatchCaseIf
     cond = node.condition
-    if type(cond).__name__ == 'MatchCaseIf' or getattr(cond, '__class__', None).__name__ == 'MatchCaseIf':
+    if type(cond).__name__ == 'MatchCaseIf':
         try:
             value_node = cond.value
             vtype, cond_v = gen.lower_expr(value_node)

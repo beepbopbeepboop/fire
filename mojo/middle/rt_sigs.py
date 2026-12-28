@@ -1238,6 +1238,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_str_split': ['MojoList *', 'char *', 'char *'],
     'mojo_str_split_n': ['MojoList *', 'char *', 'char *', 'int64_t'],
     'mojo_str_splitlines': ['MojoList *', 'char *'],
+    'mojo_str_splitlines_keep': ['MojoList *', 'char *', 'int'],
     'mojo_str_spread_list': ['char *', 'MojoList *', 'char *'],
     'mojo_str_startswith': ['int', 'char *', 'char *'],
     'mojo_str_startswith_char': ['int', 'char *', 'char'],
