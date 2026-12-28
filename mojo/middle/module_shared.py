@@ -11,7 +11,7 @@ import os
 import re
 import sys
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, py_tokenize, Parser, _as_str, _as_dict, _sms_key, _pair_key, _as_funcdef_node, _ptr_slot_in_range, _as_int, _as_intlit_node, _as_boollit_node, _as_structdef_node, _signed_int64, _signed_int64_c_literal, method_receiver_kind
-from fire_compiler import ExceptHandler
+from fire_compiler import ExceptHandler, _ann_absent
 from module_loader import load_module, get_symbol_type
 import ast_rewriter
 import mlir
@@ -2087,6 +2087,48 @@ def _gmi_collect_return_values(acc_rt: list, stmts2) -> None:
         elif isinstance(_st, WithStmt) or isinstance(_st, ComptimeForStmt):
             _ws: WithStmt = _st
             _gmi_collect_return_values(acc_rt, _ws.body)
+
+def callee_may_return_none_box(gen, name: str) -> bool:
+    """Is `name` a function of ANOTHER module, with a return annotation, whose body says
+    `return None`?
+
+    In a word-typed return slot (`-> tuple`) that `None` is the shared None box, not 0.
+    For a function of the module being compiled the return emitter records the fact
+    (`_ret_maybe_none_flagged_word_funcs` and friends); an imported definition is emitted
+    elsewhere, so the call site has to ask its parsed body. Without it `f() is None`
+    compared the box's address with 0 and answered False."""
+    if name in gen.var_types or name in getattr(gen, '_local_top_level_func_names', ()):
+        return False
+    # `imported_symbols` covers both spellings of the call: a `from m import f` entry is
+    # keyed by `f`, an `alias.f` one by the C symbol (with the definition under `fn_node`).
+    _syms: dict = _as_dict(getattr(gen, 'imported_symbols', None) or {})
+    if name not in _syms:
+        return False
+    _entry: dict = _as_dict(_syms[name])
+    if 'module' not in _entry:
+        return False
+    _def_name: str = name
+    if 'fn_node' in _entry and _entry['fn_node']:
+        _node: FunctionDef = _entry['fn_node']
+        _def_name = _as_str(_node.name)
+    try:
+        _stmts = gen._parsed_import(_as_str(_entry['module']))[2] or []
+    except Exception:
+        return False
+    for _st in _stmts:
+        if isinstance(_st, FunctionDef) and _as_str(_st.name) == _def_name:
+            _fn: FunctionDef = _st
+            if _ann_absent(_fn.return_type):
+                return False
+            _arms: list = []
+            _gmi_collect_return_values(_arms, _fn.body)
+            for _arm in _arms:
+                if isinstance(_arm, NoneLiteral):
+                    return True
+                if isinstance(_arm, IdentExpr) and _as_str(_arm.name) == 'None':
+                    return True
+            return False
+    return False
 
 def _gmi_scan_try_imports(self, _phase17_mod, stmt_list: list):
     """Hoisted out of `gen_module_impl` — see `_gmi_prefold_toplevel_

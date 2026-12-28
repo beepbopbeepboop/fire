@@ -11756,6 +11756,9 @@ static void _split_whitespace_into(MojoList *out, char *s) {
  * real whitespace-split flags, breaking exec of the child process. */
 MojoList *mojo_str_split(char *s, char *sep) {
     MojoList *l = mojo_list_new();
+    /* A str can travel boxed (a `getattr` with a default answers one): split
+     * the string it holds, not the box cell. */
+    s = mojo_word_str_view((int64_t)(intptr_t)s);
     if (!s) return l;
     if (!sep || !*sep) {
         _split_whitespace_into(l, s);
@@ -24001,6 +24004,11 @@ static int _mojo_sort_cmp_at(int64_t a, int64_t b, int kind, int depth)
         if (kx && kx[i]) k = kx[i];
         else if (ky && ky[i]) k = ky[i];
         else k = mojo_boxed_is_str(x->data[i]) ? MOJO_KIND_STR : MOJO_KIND_INT;
+        /* A string built from a word the compiler could not type is recorded
+         * 'i'; ordering two of them as integers is ordering by ADDRESS. */
+        if (k == MOJO_KIND_INT && mojo_boxed_is_str(x->data[i])
+            && mojo_boxed_is_str(y->data[i]))
+            k = MOJO_KIND_STR;
         int c = _mojo_sort_cmp_at(x->data[i], y->data[i], k, depth + 1);
         if (c) return c;
     }
