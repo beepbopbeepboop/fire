@@ -1848,6 +1848,18 @@ def test_formal_sys_is_registered_to_run():
           f'so the gate never runs it')
 
 
+def test_runner_job_is_registered_to_run():
+    """`runner` (test_runner.py) is a passing job, so it must not carry
+    `disabled=`. The gate-runner bug is fixed: the job runs green, and the
+    gate must keep running it so a regression cannot hide behind a stale
+    disabled marker. This pins the job as one the gate runs.
+    """
+    spec = suite.REGISTRY['runner']
+    check('runner: the registration runs (no disabled= marker)',
+          not suite.is_disabled(spec),
+          f"runner is still disabled={getattr(spec, 'disabled', '')!r}, "
+          f'so the gate never runs it')
+
 def test_formal_lean_proof_memory_ceiling_is_registered_to_run():
     """`test_formal_lean_proof_memory_ceiling.py` must be registered and GATED.
 

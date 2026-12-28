@@ -31,6 +31,7 @@ raise CodegenError naming the construct rather than silently miscompiling.
 """
 
 from formal.type_vocab import (IntType, DEFAULT_INT_TYPE, function_var_types,
+                          callee_return_types,
                           common_type, infer_expr, resolve, cmp_signed,
                           parse_type_name, mask_of, TYPE_NAMES,
                           STRING_TYPE_NAMES, DICT_TYPE_NAMES,
@@ -2034,10 +2035,14 @@ class X86_64Codegen(X8664LastWords):
                                      + _TEMP_SLACK)
 
 
-        self._call_types = {
-            g.name: resolve(parse_type_name(g.return_type) or DEFAULT_INT_TYPE)
-            for g in self._functions.values()
-        }
+        # Imported callees too, read through the same resolver the call binds
+        # through (`callee_return_types`), as in `ARM64Codegen`.
+        self._call_types = callee_return_types(
+            self._functions.values(),
+            lambda name: M.callee_declaration(
+                {}, self._dylib_by_name, self._dylib_by_module,
+                self._dylib_forwarded, self._import_aliases,
+                self._extern_decls, name))
         self._vtypes = function_var_types(f, self._call_types)
         self._for_depth = 0
         # …and the BLOB-walk depth beside it, which counts only

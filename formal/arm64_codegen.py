@@ -18,6 +18,7 @@ Proof generation is intentionally NOT wired up yet.
 
 from formal.arm64 import *
 from formal.type_vocab import (IntType, DEFAULT_INT_TYPE, function_var_types,
+                          callee_return_types,
                           common_type, infer_expr, resolve, cmp_signed,
                           parse_type_name, _range_args, TYPE_NAMES,
                           STRING_TYPE_NAMES, DICT_TYPE_NAMES,
@@ -1957,10 +1958,15 @@ dylib_exports: list = None, globals_base: int = None,
         self._param_kinds = M.ParameterKindReader(
             self._functions.values(), self._return_types)
 
-        self._call_types = {
-            g.name: resolve(parse_type_name(g.return_type) or DEFAULT_INT_TYPE)
-            for g in self._functions.values()
-        }
+        # Imported callees too: a call to another module's function is not in
+        # `self._functions`, so its declared `-> T` is read through the same
+        # resolver the call binds through (`callee_return_types`).
+        self._call_types = callee_return_types(
+            self._functions.values(),
+            lambda name: M.callee_declaration(
+                {}, self._dylib_by_name, self._dylib_by_module,
+                self._dylib_forwarded, self._import_aliases,
+                self._extern_decls, name))
         self._vtypes = function_var_types(f, self._call_types)
         self._pending_finally = []
         self._emitting_finally = set()
