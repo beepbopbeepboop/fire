@@ -15655,10 +15655,35 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                     # artifact and a ROLLED-BACK failed compile both resolved a
                     # real file, and both keep today's behaviour: the failure
                     # path already records `_failed_modules`, which is what
-                    # stops a retry.
+                    # stops a retry. A dylib member's HOST Lib file is the
+                    # same NO-SOURCE case in substance, though a file plainly
+                    # exists: 17f7dd49e put the host roots on the candidate
+                    # list so symbol-home resolution can READ a member's
+                    # source (`warnings`/`argparse`/...) from a client TU,
+                    # and 71cd369f1 then made `_compile_imported_module`
+                    # refuse to compile that file (`continue` on
+                    # `_is_cpython_dylib_member_path`) because the dylib
+                    # already defines its symbols. Counting its existence
+                    # here kept `argparse` "compiled" after that refusal,
+                    # so the sibling-module marker call above fell past the
+                    # raise into the scalar stub again — measured
+                    # `rc=0 stdout=''` on
+                    # `test_link_mode.py::test_uncompiled_module_marker_
+                    # raises_from_a_sibling_module` (gate-linkmode at
+                    # 14306aa866), where the same fixture raised loudly
+                    # before the host roots existed. The predicate therefore
+                    # mirrors `_compile_imported_module`'s acceptance: an
+                    # existing candidate counts only when that compile
+                    # would not refuse it as a dylib-member host path. A
+                    # project-local same-named source is not a member path
+                    # (the check is path-shaped), so it still counts.
+                    import mojo.backend_gimple.emit_resolve as _er_dylib_disc
                     _mn_any_src = False
                     for _mn_cand in self._module_candidate_paths(_mn):
                         if os.path.exists(_mn_cand):
+                            if _er_dylib_disc._is_cpython_dylib_member_path(
+                                    _mn, _as_str(_mn_cand)):
+                                continue
                             _mn_any_src = True
                             break
                     if not _mn_any_src:
