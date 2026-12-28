@@ -2097,6 +2097,39 @@ def _lie_class_as_value(gen, _class_as_value: str, name: str) -> tuple[str, str]
     return 'int64_t', t
 
 
+def _lie_module_alias_as_value(gen, name: str) -> tuple[str, str]:
+    """A module namespace alias read as a value: answer the module registered handle (mojo_module_object), mapping a user-facing import name to the stdlib tree registered spelling when the resolved source lives there.
+
+    One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
+    _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}
+    _real = _as_str(_info.get('module')) if isinstance(_info, dict) and _info else ''
+    _lookup = _real or name
+    # Stdlib modules register under their path-derived internal spelling
+    # (e.g. `os` -> `std_os___init__`), so a bare `mojo_module_object("os")`
+    # misses and answers 0. Map the user-facing import name to that registered
+    # spelling when the resolved source lives under the Mojo stdlib tree.
+    # Non-stdlib modules register under their dotted import name, so leave
+    # those (and any unresolvable name) untouched.
+    try:
+        import module_loader as _ml
+        _sp = _as_str(getattr(_ml, 'STDLIB_PATH', '')).rstrip('/')
+        if _sp:
+            _std_root = os.path.join(_sp, 'std') if os.path.isdir(os.path.join(_sp, 'std')) else _sp
+            _rel = _lookup.replace('.', os.sep)
+            for _cand in (os.path.join(_std_root, _rel + '.mojo'),
+                          os.path.join(_std_root, _rel, '__init__.mojo'),
+                          os.path.join(_std_root, _rel + '.py'),
+                          os.path.join(_std_root, _rel, '__init__.py')):
+                if os.path.exists(_cand):
+                    _lookup = _ml.module_name_for_path(_cand)
+                    break
+    except Exception:
+        pass
+    t = gen._call_expr('int64_t', 'mojo_module_object',
+                       [('char *', gen._intern_string(_lookup))])
+    return 'int64_t', t
+
+
 def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `node: IdentExpr` (not the bare-boxed-int64 default): once self-hosted,
     # an unannotated `node` compiled to `int64_t`, so `node.name` went
@@ -2185,33 +2218,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # registered still answers 0 —
     # the marker, unchanged.
     if name in getattr(gen, '_module_alias_names', ()) and name not in gen.var_types:
-        _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}
-        _real = _as_str(_info.get('module')) if isinstance(_info, dict) and _info else ''
-        _lookup = _real or name
-        # Stdlib modules register under their path-derived internal spelling
-        # (e.g. `os` -> `std_os___init__`), so a bare `mojo_module_object("os")`
-        # misses and answers 0. Map the user-facing import name to that registered
-        # spelling when the resolved source lives under the Mojo stdlib tree.
-        # Non-stdlib modules register under their dotted import name, so leave
-        # those (and any unresolvable name) untouched.
-        try:
-            import module_loader as _ml
-            _sp = _as_str(getattr(_ml, 'STDLIB_PATH', '')).rstrip('/')
-            if _sp:
-                _std_root = os.path.join(_sp, 'std') if os.path.isdir(os.path.join(_sp, 'std')) else _sp
-                _rel = _lookup.replace('.', os.sep)
-                for _cand in (os.path.join(_std_root, _rel + '.mojo'),
-                              os.path.join(_std_root, _rel, '__init__.mojo'),
-                              os.path.join(_std_root, _rel + '.py'),
-                              os.path.join(_std_root, _rel, '__init__.py')):
-                    if os.path.exists(_cand):
-                        _lookup = _ml.module_name_for_path(_cand)
-                        break
-        except Exception:
-            pass
-        t = gen._call_expr('int64_t', 'mojo_module_object',
-                           [('char *', gen._intern_string(_lookup))])
-        return 'int64_t', t
+        return _lie_module_alias_as_value(gen, name)
     # Bare-imported module-scope `var` global (BUG-2026-009) — read it
     # via a real cross-translation-unit call into the DEFINING module's
     # own synthesized accessor, instead of falling through to the
