@@ -39,14 +39,15 @@ echo "smoke ok"
 
 # A dump that exits 0 can still be missing whole classes, so compare the small
 # programs and the ratchet cases with the Python compiler before the hours-long
-# sweep. A crash here ends the round: it showed up in 103 files once, hours in.
+# sweep. A mass crash here ends the round: one showed up in 103 files, hours in.
 python3 tools/memslot.py --gb 14 --minutes 120 --label identity-early -- \
     python3 tools/ratchet.py files "$EXE" tools/selfhost_programs/*.mojo tools/ratchet_cases/*.py \
     > "$OUT/early.log" 2>&1
 echo "early: $(grep -c ' identical ' "$OUT/early.log") identical; differing:"
 grep -E ' (DIFFERENT|FAILED) ' "$OUT/early.log"
-if grep -q ' FAILED ' "$OUT/early.log"; then
-    echo "EARLY FAILURE, not sweeping: see $OUT/early.log"
+# A few failures still leave the sweep worth its hours; a mass crash does not.
+if [ "$(grep -c ' FAILED ' "$OUT/early.log")" -gt 5 ]; then
+    echo "EARLY FAILURES, not sweeping: see $OUT/early.log"
     exit 1
 fi
 
