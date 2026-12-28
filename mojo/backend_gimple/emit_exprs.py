@@ -10987,7 +10987,10 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                     continue
                 _bb_null = gen._new_bb()
                 _bb_ok = gen._new_bb()
-                _isnull = gen._cmp(f"({_v})", '==', '((char *)0)')
+                # Bare operands: `__GIMPLE` rejects `(s) == ((char *)0)`.
+                _vl: str = gen._ensure_local('char *', _v)
+                _nul: str = gen._new_val('char *', '(char *)0')
+                _isnull = gen._cmp(_vl, '==', _nul)
                 gen._cond_goto(_isnull, _bb_null, _bb_ok)
                 gen._emit_label(_bb_null)
                 if _side == 'left':
