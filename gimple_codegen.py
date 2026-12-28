@@ -4297,6 +4297,14 @@ class GimpleGen:
         self._tsolve_param_path: str = ''
         # S4: the class whose method `_signature_ctypes` is typing ('' for a free function).
         self._tsolve_param_struct: str = ''
+        # S4: set while an importer-side signature snapshot resolves an EXTERNAL definer (one
+        # this TU does not inline-compile — `_definer_in_this_tu`): the compile that emitted
+        # that definer's symbol had no solver, so the snapshot must not adopt this gen's
+        # solver's call-site-evidence refinement either. Fixed the dylib-client/definer symbol
+        # divergence (a link-mode client hashing a different overload suffix than the definer's
+        # exported symbol — `warnings.filterwarnings`' `char *` vs `int64_t` `action`).
+        # See `_solver_param_adoption`.
+        self._tsolve_snapshot_gate: bool = False
         # Whether `_tsolve` holds a solution: an untyped None is erased word 0 in the
         # self-hosted binary, so `_tsolve is None` cannot be trusted there.
         self._tsolve_on: bool = False
