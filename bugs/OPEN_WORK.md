@@ -79,12 +79,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md` | **unclaimed** | FORMAL x86 endtoend: wide_recv's peak record is stale (part 2) |
 
-### `formal/list_methods` — 1 document, 0 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/FORMAL_module_list_aliased_append_refused.md` | **unclaimed** | a module-level list grown through a second name refuses list.append() |
-
 ### `formal/model` — 1 document, 1 claimed
 
 | doc | claim | what it is (its own title) |

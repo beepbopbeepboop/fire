@@ -48,8 +48,8 @@ that reaches `_lmc_copy` or `_emit_fieldwise_copy_into` with a `**kwargs`-only `
 
 **Remaining, in order.**
 
-1. The argparse construction chain, tracked by `bugs/focus/LAND-codegen-stdlib-dylib-typing-literal.md`
-   (factory pin `test_argparse_argumentparser_cross_unit_runs` must print `hello`). The first uncompiled
+1. The argparse construction chain (the `focus/LAND-codegen-stdlib-dylib-typing-literal` landing doc was DELETED at 9971c949d when its factory pin went green; this remaining chain is still open).
+   The factory pin `test_argparse_argumentparser_cross_unit_runs` must print `hello`. The first uncompiled
    locus on that chain is now `shutil` inside `HelpFormatter.__init__`. Earlier measured blockers
    (`dict.pop` on an unannotated `kwargs` parameter answering the `char*.pop` stub `0`, `unknown action 0`)
    were not re-measured on this master.
