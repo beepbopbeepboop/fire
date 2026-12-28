@@ -1,9 +1,9 @@
-# Land: should finished branch bug-gate-stdlib-dylib land?
+# Land: should finished branch bug-formal-free-function-mut-one-field-s land?
 
-**Branch:** `work/bug-gate-stdlib-dylib` (task `bug-gate-stdlib-dylib`; its tip is also saved as `refs/archive/work/bug-gate-stdlib-dylib`, so dropping it loses nothing).
-**Age:** last commit 2026-12-28, first unlanded commit 2026-12-28; 2 commit(s) ahead of master, 8 behind it; task started 2026-12-28 13:17:57
-**Original work:** Fix the bug in bugs/gate-stdlib-dylib.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests o
-**Original claims:** bug:gate-stdlib-dylib, gate:stdlib-dylib
+**Branch:** `work/bug-formal-free-function-mut-one-field-s` (task `bug-formal-free-function-mut-one-field-s`; its tip is also saved as `refs/archive/work/bug-formal-free-function-mut-one-field-s`, so dropping it loses nothing).
+**Age:** last commit 2026-12-28, first unlanded commit 2026-12-28; 1 commit(s) ahead of master, 8 behind it; task started 2026-12-28 14:01:21
+**Original work:** Fix the bug in bugs/FORMAL_free_function_mut_one_field_struct_store_dropped.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a p
+**Original claims:** bug:FORMAL_free_function_mut_one_field_struct_store_dropped
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-28 14:02:52: conflicts with master (last commit 2026-12-28, first unlanded commit 2026-12-28; 2 commit(s) ahead of master, 8 behind it; task started 2026-12-28 13:17:57)
-  Branch: work/bug-gate-stdlib-dylib
-  Conflicting files: bugs/focus/CODEGEN_linked_list_reflection_and_struct_elements.md
+- 2026-12-28 14:44:20: conflicts with master (last commit 2026-12-28, first unlanded commit 2026-12-28; 1 commit(s) ahead of master, 8 behind it; task started 2026-12-28 14:01:21)
+  Branch: work/bug-formal-free-function-mut-one-field-s
+  Conflicting files: bugs/OPEN_WORK.md

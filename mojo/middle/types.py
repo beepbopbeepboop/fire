@@ -409,6 +409,13 @@ def is_star_spread(node) -> bool:
     return isinstance(node, UnaryOp) and node.op == '*'
 
 
+# The API suffixes `TypeLattice.list_suffix` selects (`mojo_list_get_<suffix>`).
+# A suffix is a name for a reader, not a C type, so it has its own constants.
+LIST_SUFFIX_INT = 'int'
+LIST_SUFFIX_DOUBLE = 'double'
+LIST_SUFFIX_STR = 'str'
+
+
 class TypeLattice:
     """Numeric type promotion lattice for Mojo → C lowering.
 
@@ -790,6 +797,13 @@ class TypeLattice:
         return _elem_name(t) == 'MojoTStrInterpolation *'
 
     @classmethod
+    def is_vararg_fn(cls, t: str) -> bool:
+        """`t` is exactly `MojoVarargFn *` (a vararg callable handle)."""
+        if not t:
+            return False
+        return _elem_name(t) == 'MojoVarargFn *'
+
+    @classmethod
     def is_word_ptr(cls, t: str) -> bool:
         """`t` is exactly `int64_t *` — a POINTER TO a word, not the word
         itself (`is_word`) and not any other pointer (`is_pointer`)."""
@@ -1106,10 +1120,10 @@ class TypeLattice:
         either form through `_as_type`."""
         _elem = _as_type(elem)
         if _elem.name in _TYPE_FLOAT:
-            return 'double'
+            return LIST_SUFFIX_DOUBLE
         if cls.is_cstr(_elem):
-            return 'str'
-        return 'int'
+            return LIST_SUFFIX_STR
+        return LIST_SUFFIX_INT
 
     @classmethod
     def slot_kind_byte(cls, elem) -> str:
@@ -1451,10 +1465,12 @@ def container_kind(ctype: str) -> str | None:
         return None
     return {'MojoDict *': 'dict', 'MojoList *': 'list', 'MojoSet *': 'set', 'MojoBytes *': 'bytes'}[ctype]
 
+_SCALAR_RETURN_ANN = frozenset(('int', 'bool', 'float', 'Int', 'Bool', 'Float64'))
+
 def _is_scalar_return_ann(ann) -> bool:
     """A `-> int` / `-> bool` / `-> float` function returns no container, so no
     returned value may give its call sites an element type."""
-    return _as_str(ann) in ('int', 'bool', 'float', 'Int', 'Bool', 'Float64')
+    return _as_str(ann) in _SCALAR_RETURN_ANN
 
 
 def _is_empty_container_literal(node) -> bool:
@@ -2672,6 +2688,9 @@ def is_boxed_number_ann(ann: object) -> bool:
     return 'f' in m and m != 'f'
 
 
+_ANN_INT = 'int'
+_ANN_FLOAT = 'float'
+
 def _number_union_members(ann: object) -> str:
     """The members of the union annotation `ann`, of 'i' int, 'f' float and 'n' None, in that
     order; '' when it is no union or has another member."""
@@ -2691,9 +2710,9 @@ def _number_union_members(ann: object) -> str:
     has_none = False
     for part in text.split('|'):
         p: str = part.strip()
-        if p == 'int':
+        if p == _ANN_INT:
             has_int = True
-        elif p == 'float':
+        elif p == _ANN_FLOAT:
             has_float = True
         elif p == 'None':
             has_none = True

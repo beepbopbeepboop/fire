@@ -2275,6 +2275,52 @@ def test_uncompiled_module_marker_raises_from_a_sibling_module() -> bool:
     return ok
 
 
+def test_no_source_stdlib_import_in_sibling_module_stays_uncompiled() -> bool:
+    """The minimal pin for the no-source discard in `_gmp_compile_imports`.
+
+    `shutil` is a Python-stdlib module with no `.py`/`.mojo` source on this
+    checkout's search path: its only host file is the CPython dylib's Lib
+    root, which `_compile_imported_module` refuses to compile (the dylib
+    already defines its symbols). Before the discard predicate mirrored that
+    refusal, the no-source branch counted the host file's existence as
+    "compiled", so `shutil` stayed in `_compiled_modules` and the sibling
+    module's `shutil.get_terminal_size()` took the silent scalar stub: the
+    program printed the success line instead of raising. The fixture is the
+    same shape as the argparse case above without the argparse construction
+    chain, so it pins the discard on its own.
+    """
+    pkg = {
+        'mk/__init__.py': '',
+        'mk/helper.py': (
+            'import shutil\n'
+            '\n'
+            'def build():\n'
+            '    return shutil.get_terminal_size()\n'
+        ),
+        'mk/main.py': (
+            'from . import helper as h\n'
+            '\n'
+            'def main():\n'
+            '    try:\n'
+            '        h.build()\n'
+            '        print("silent")\n'
+            '    except NotImplementedError as e:\n'
+            '        print("loud:", e)\n'
+            '\n'
+            'main()\n'
+        ),
+    }
+    with tempfile.TemporaryDirectory() as td:
+        rc, stdout = _build_and_run(pkg, 'mk/main.py', td)
+    want = ("loud: shutil.get_terminal_size: "
+            "module 'shutil' is not compiled into this binary\n")
+    ok = rc == 0 and stdout == want
+    if not ok:
+        print(f"  ✗ no_source_stdlib_import_in_sibling_module_stays_uncompiled: "
+              f"rc={rc} stdout={stdout!r}")
+    return ok
+
+
 def test_byteorder_conditional_toplevel_emits_only_the_host_branch() -> bool:
     """A top-level `if sys.byteorder == ...:` conditional whose branches
     SWAP a class definition and a plain assignment over the same two names
@@ -3472,6 +3518,7 @@ CASES = [
     test_unannotated_param_with_disagreeing_call_sites,
     test_failed_import_attempt_does_not_poison_later_spelling,
     test_uncompiled_module_marker_raises_from_a_sibling_module,
+    test_no_source_stdlib_import_in_sibling_module_stays_uncompiled,
     test_imported_function_trailing_default_argument_is_padded,
     test_same_module_call_to_generic_with_default_binds_instantiation,
     test_two_modules_specialize_one_generic_differently,

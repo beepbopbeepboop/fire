@@ -2066,7 +2066,7 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False,
     if isinstance(dv, gimple_ctypes.BoolLiteral):
         return '1' if dv.value else '0'
     if isinstance(dv, gimple_ctypes.IdentExpr):
-        if dv.name == 'None':
+        if gimple_ctypes.TypeLattice.is_none_type(dv.name):
             # The direct-call padding (`_default_expr_to_pair`, the
             # `is_none_type` arm) answers `mojo_box_none()` for a non-pointer
             # slot and a typed NULL for a pointer one. Register the same word
@@ -2597,7 +2597,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             return True
         if isinstance(ct, str) and ct.startswith('std::function<'):
             return True
-        return (isinstance(ct, str) and ct.endswith(' *')
+        return (isinstance(ct, str) and gimple_ctypes.TypeLattice.ends_in_star(ct)
                 and ct[:-2] in _known_structs)
 
     def _infer_helper_param_ctypes(d: gimple_ctypes.FunctionDef):
@@ -3180,7 +3180,7 @@ def _enclosing_scope_with_locals(gen, outer_fn: gimple_ctypes.FunctionDef) -> di
             scope[gimple_ctypes._as_str(_cn2)] = _ct2s
     for _sn2 in (getattr(outer_fn, '_mojo_coro_param_str_params', None) or ()):
         _sns = gimple_ctypes._as_str(_sn2)
-        if scope.get(_sns) not in ('MojoList *', 'MojoDict *', 'MojoSet *'):
+        if not (gimple_ctypes.TypeLattice.is_set(scope.get(_sns)) or gimple_ctypes.TypeLattice.is_dict(scope.get(_sns)) or gimple_ctypes.TypeLattice.is_list(scope.get(_sns))):
             scope[_sns] = 'char *'
     for stmt in outer_fn.body:
         if (isinstance(stmt, gimple_ctypes.VarDecl) and isinstance(stmt.name, str)
@@ -3710,7 +3710,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         _dyn_kind = 'd'
     elif gimple_ctypes.TypeLattice.ends_in_star(value_ctype):
         _dyn_kind = 'p'
-    elif value_ctype in ('_Bool', 'bool'):
+    elif (gimple_ctypes.TypeLattice.is_bool(value_ctype) or gimple_ctypes.TypeLattice.is_cpp_bool(value_ctype)):
         _dyn_kind = 'b'
     else:
         _dyn_kind = 'i'

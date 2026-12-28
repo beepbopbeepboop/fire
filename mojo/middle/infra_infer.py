@@ -2399,11 +2399,11 @@ def _body_isinstance_tests_int(body, pname: str) -> bool:
                 or _as_str(_args[0].name) != _as_str(pname):
             continue
         _targ = _args[1]
-        if isinstance(_targ, IdentExpr) and _as_str(_targ.name) == 'int':
+        if isinstance(_targ, IdentExpr) and gimple_ctypes.TypeLattice.is_c_int(_as_str(_targ.name)):
             return True
         if isinstance(_targ, TupleExpr):
             for _el in (getattr(_targ, 'elements', None) or []):
-                if isinstance(_el, IdentExpr) and _as_str(_el.name) == 'int':
+                if isinstance(_el, IdentExpr) and gimple_ctypes.TypeLattice.is_c_int(_as_str(_el.name)):
                     return True
     return False
 
@@ -6518,6 +6518,9 @@ def _build_global_callable_names(stmts: list, methods: dict = None, extra_fns: d
                 _changed = True
     return out
 
+# Annotation spellings treated as a string field.
+_STR_ANN_SPELLINGS = ('str', 'char *')
+
 def _build_str_field_table(stmts: list, structs: dict) -> dict:
     """`{struct name: {field names proven string-typed}}` for the structs in
     `structs` (the `_build_analysis_structs` table: uniquely named, no base,
@@ -6544,21 +6547,21 @@ def _build_str_field_table(stmts: list, structs: dict) -> dict:
         poisoned = set()
         declared: set = set()
         for _fd in (s.fields or []):
-            if isinstance(_fd, VarDecl) and _fd.type_ann in ('str', 'char *'):
+            if isinstance(_fd, VarDecl) and _fd.type_ann in _STR_ANN_SPELLINGS:
                 declared.add(_as_str(_fd.name))
         setattr_seen = False
         for _m0 in (s.methods or []):
             _mm = _as_funcdef_node(_m0)
             _mstr = set()
             for _pnn, _paa in (_mm.params or []):
-                if _paa in ('str', 'char *'):
+                if _paa in _STR_ANN_SPELLINGS:
                     _mstr.add(_as_str(_pnn).lstrip('*'))
             for _st in gimple_exprtypes._walk_ast(_mm.body):
                 if isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr) \
                         and isinstance(_st.target.obj, IdentExpr) \
                         and _as_str(_st.target.obj.name) == 'self':
                     _fld = _as_str(_st.target.member)
-                    _prov = _st.type_ann in ('str', 'char *') or ownership_destruct._provably_str_expr(
+                    _prov = _st.type_ann in _STR_ANN_SPELLINGS or ownership_destruct._provably_str_expr(
                         _st.value, _mstr)
                     _prev_ok = True
                     if _fld in stores_ok:

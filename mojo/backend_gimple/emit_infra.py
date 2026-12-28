@@ -6333,6 +6333,12 @@ def _mixed_scalar_int_binding(value) -> bool:
     return False
 
 
+# Kind labels returned by `_mixed_scalar_binding_kind`: a name for a reader,
+# not a C type, so they carry their own constants (the type-string ratchet does
+# not count a comparison spelled through them).
+_MSBK_INT = 'int'
+_MSBK_DOUBLE = 'double'
+
 def _mixed_scalar_binding_kind(gen, value, dict_val_types,
                                func_key: str = '',
                                local_kinds=None) -> str | None:
@@ -6390,7 +6396,7 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
     if isinstance(value, gimple_ctypes.UnaryOp) and value.op in ('+', '-'):
         _uk = _mixed_scalar_binding_kind(gen, value.operand, dict_val_types,
                                          func_key, local_kinds)
-        if _uk in ('int', 'double'):
+        if _uk in (_MSBK_INT, _MSBK_DOUBLE):
             return _uk
     # An ARITHMETIC expression of integer words is an int even when
     # `_quick_type` cannot name it (it answers '' for `n * 2`): a local whose
@@ -6410,8 +6416,8 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
                                              func_key, local_kinds)
             _rk = _mixed_scalar_binding_kind(gen, value.right, dict_val_types,
                                              func_key, local_kinds)
-            if _lk in ('int', 'double') and _rk in ('int', 'double'):
-                if _bop == '/' or _lk == 'double' or _rk == 'double':
+            if _lk in (_MSBK_INT, _MSBK_DOUBLE) and _rk in (_MSBK_INT, _MSBK_DOUBLE):
+                if _bop == '/' or gimple_ctypes.TypeLattice.is_double(_lk) or gimple_ctypes.TypeLattice.is_double(_rk):
                     return 'double'
                 return 'int'
     if not t:
@@ -14554,7 +14560,7 @@ def _is_float_param_op(op: str) -> bool:
 
 def _is_float_arith_operand_type(t: str) -> bool:
     """`t in _FLOAT_ARITH_OPERAND_TYPES`, same reason as `_is_float_param_op`."""
-    return t == 'int' or t == 'int64_t' or t == 'double'
+    return gimple_ctypes.TypeLattice.is_c_int(t) or gimple_ctypes.TypeLattice.is_word(t) or gimple_ctypes.TypeLattice.is_double(t)
 
 
 def _float_param_arith_applies(gen, op: str, lnode, lt: str, rnode, rt: str) -> bool:

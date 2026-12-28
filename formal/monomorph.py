@@ -4340,6 +4340,27 @@ class _ConsumerFacts:
             self._defining = local_defining_names(self.stmts)
         return self._defining
 
+    def imported_bare_names(self):
+        """The DEFINING names this file imports, which are the only imported
+        templates a bare call here can mean.
+
+        A bare `print(x)` is a use of `std.io`'s `print` only if this file
+        imports `print` (explicitly, or under an alias that `defining_names`
+        resolves). A module reached through a dependency's re-export closure
+        declares templates the file never imported, and naming one of them by
+        a bare call made a builtin call demand an instantiation nothing
+        provides (the build refused `print_2_Ts_24__x0028UInt64_x002C_x0029`;
+        `test_formal_imports.py`'s bare-builtin-print test pins the fix).
+
+        `None` when the file has a star import: `from m import *` binds names
+        that no table here enumerates, so the caller keeps every template it
+        was going to ask about rather than dropping a real call.
+        """
+        if any(getattr(st, "wildcard", False) for st in self.stmts
+               if isinstance(st, F.FromImportStmt)):
+            return None
+        return frozenset(self.defining_names().values())
+
     def struct_names(self) -> set:
         """The names of the consumer's TOP-LEVEL structs."""
         if self._struct_names is None:
@@ -4516,6 +4537,12 @@ def _consumer_facts(consumer_src: str) -> _ConsumerFacts:
     """The one `_ConsumerFacts` for this text."""
     return _derived_from_source("_consumer_facts", consumer_src,
                                 lambda: _ConsumerFacts(consumer_src))
+
+
+def imported_bare_names(consumer_src: str):
+    """`_ConsumerFacts.imported_bare_names` for this text, or `None` for a
+    file with a star import (no restriction)."""
+    return _consumer_facts(consumer_src).imported_bare_names()
 
 
 def _callee_base(call):

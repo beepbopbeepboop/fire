@@ -3543,11 +3543,11 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                 # Callable value (bound method / fnptr) passed as arg.
                 _pt, _pv = gen.lower_expr(node.args[0])
                 _pv_local = gen._ensure_local(_pt, _pv)
-                if _pt == 'MojoBoundMethod *':
+                if gimple_ctypes.TypeLattice.is_bound_method(_pt):
                     # Callback takes (writer_word) as int64_t.
                     gen._rt_void('mojo_bound_method_call_1', [('MojoBoundMethod *', _pv_local), ('int64_t', _wlocal)])
                     _cb_handled = True
-                elif _pt == 'MojoVarargFn *':
+                elif gimple_ctypes.TypeLattice.is_vararg_fn(_pt):
                     # Vararg callable: route through generic fnptr call with 1 arg.
                     # Bind writer to a temp so the synthetic CallExpr can reference it.
                     _wtmp = gen._ensure_local('int64_t', _wlocal)
@@ -4016,7 +4016,7 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
     # The container arm is the ordinary lowering of this same call, with the split
     # switched off for this node so it does not recurse back here.
     _ct, _cv = _lower_method_call(gen, node, _no_dyn_split=True)
-    if _as_str(_ct) == 'void' or not _cv:
+    if gimple_ctypes.TypeLattice.is_void(_as_str(_ct)) or not _cv:
         # A void arm (the Future-shim `set_result` lowering returns
         # ('void', '')) has no word to join with: coercing the empty
         # value emitted `void _t22; _t22 = ;` -- a gcc error in the
@@ -4243,6 +4243,12 @@ def _emit_fieldwise_copy_into(gen, dst, src_local, sname, depth):
                 _fch = gen._resolve_overload(
                     _fcands, [],
                     [('copy', gimple_ctypes.IdentExpr(name=_fv))])
+            # A `**kwargs` __init__ now resolves on ANY keyword name
+            # (`_resolve_overload`'s pack exemption) — it does not declare
+            # a copy parameter, so it is not a copy constructor: keep the
+            # fieldwise copy for it, exactly as before the exemption.
+            if _fch is not None and 'copy' not in (_fch.get('param_names') or []):
+                _fch = None
             if _fch is not None:
                 init_fname = gen._struct_method_csym(
                     _fsn, '__init__', _fch['overload_id'])
@@ -4349,6 +4355,10 @@ def _lmc_copy(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[str, str]
                 _recv_expr = gimple_ctypes.IdentExpr(name=_recv_local)
                 _cch = gen._resolve_overload(
                     _ccands, [], [('copy', _recv_expr)])
+            # As at the fieldwise-copy site above: a `**kwargs` __init__
+            # resolving on the name 'copy' declares no copy parameter.
+            if _cch is not None and 'copy' not in (_cch.get('param_names') or []):
+                _cch = None
             if _cch is not None:
                 # Emit the ctor call DIRECTLY (both operands are
                 # simple locals; the preamble's prototype for the
@@ -6933,7 +6943,7 @@ def _lower_variadic_consume_elements(gen, node):
         _raw_t = 'double'
     else:
         _raw_t = 'int64_t'
-    if _suf == 'int':
+    if _suf == gimple_ctypes.LIST_SUFFIX_INT:
         # The loop-controlled int fetch: the lenient inlinable twin (the
         # load stays in this TU instead of a registry-probing call).
         _raw = gen._rt_call(_raw_t, 'mojo_list_get_int_fast_lenient', [_lv, _idx])
@@ -7178,14 +7188,14 @@ def _lmc_module_handle_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[st
         args=list(node.args),
         kwargs=list(getattr(node, 'kwargs', None) or []))
     _bt, _bv = gen._lower_call(_bare)
-    if _as_str(_bt) == 'void' or not _bv:
+    if gimple_ctypes.TypeLattice.is_void(_as_str(_bt)) or not _bv:
         gen._copy(_res, gen._new_val('int64_t', '(int64_t)0'))
     else:
         gen._copy(_res, gen._coerce_to_type(_bt, 'int64_t', _bv))
     gen._goto(_bb_join)
     gen._emit_label(_bb_else)
     _et, _ev = _lower_method_call(gen, node, _no_dyn_split=True)
-    if _as_str(_et) == 'void' or not _ev:
+    if gimple_ctypes.TypeLattice.is_void(_as_str(_et)) or not _ev:
         gen._copy(_res, gen._new_val('int64_t', '(int64_t)0'))
     else:
         gen._copy(_res, gen._coerce_to_type(_et, 'int64_t', _ev))
@@ -8677,7 +8687,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
                 if _as_str(_pct_key) == _recv_name:
                     _hit = _as_str(_pct_fn[_pct_key])
                     break
-            if _hit in ('MojoList *', 'MojoDict *', 'MojoSet *'):
+            if (gimple_ctypes.TypeLattice.is_set(_hit) or gimple_ctypes.TypeLattice.is_dict(_hit) or gimple_ctypes.TypeLattice.is_list(_hit)):
                 _pct_t = _hit
                 break
             if _recv_is_env_member:
@@ -8695,7 +8705,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             # seeding never saw. A capture's element type lives in the
             # OUTER body's `_param_elem_types` entry, not this function's
             # `_elem_types` seeding.
-            if _pct_t == 'MojoList *':
+            if gimple_ctypes.TypeLattice.is_list(_pct_t):
                 if _recv_name in gen._elem_types:
                     gen._elem_types[ov] = gen._elem_types[_recv_name]
                 else:

@@ -1938,6 +1938,36 @@ def test_dylib_generic_instances_is_registered_to_run():
           f"disabled={getattr(spec, 'disabled', '')!r}")
 
 
+def test_stdlib_dylib_is_registered_to_run():
+    """`stdlib-dylib` is green on master, so it must not carry `disabled=`.
+
+    Re-derived on master at fee67bb47: tools/stdlib_dylib_ratchet.py builds the
+    dylib from scratch with 0 modules falling back to source, 0 symbol-
+    collision exclusions, and loads cleanly (peak 1.2 GB). The red recorded at
+    74e7e1bd3a is not reproduced on this tree. This pins the job as one the
+    gate runs, its own test as the command, and its bug doc gone, so the
+    disabled= marker and doc cannot quietly come back and stop the job.
+    """
+    name = 'stdlib-dylib'
+    spec = suite.REGISTRY.get(name)
+    check('stdlib-dylib: the job is registered', spec is not None,
+          f'{name} is not in tools/suite.py, so no gate job runs '
+          f'tools/stdlib_dylib_ratchet.py')
+    if spec is None:
+        return
+    cmd = [str(c) for c in (getattr(spec, 'cmd', None) or [])]
+    check('stdlib-dylib: it runs the ratchet job',
+          'tools/stdlib_dylib_ratchet.py' in cmd, f'cmd={cmd}')
+    check('stdlib-dylib: no expect=/disabled= marker on a green job',
+          not getattr(spec, 'expect', '') and not suite.is_disabled(spec),
+          f"expect={getattr(spec, 'expect', '')!r} "
+          f"disabled={getattr(spec, 'disabled', '')!r}")
+    check('stdlib-dylib: its gate bug doc is gone',
+          not os.path.exists(os.path.join(HERE, 'bugs',
+                                          'gate-stdlib-dylib.md')),
+          'the gate bug doc still exists at its ledger path')
+
+
 def test_the_seq2_nested_merge_witness_is_registered():
     """`TestTheNestedMergeWalkTypechecks` is the kernel witness that the seq2
     nested-merge walk typechecks, dead stack-floor guard included. It was
@@ -8426,6 +8456,7 @@ def main():
                test_formal_sys_is_registered_to_run,
                test_formal_lean_proof_memory_ceiling_is_registered_to_run,
                test_dylib_generic_instances_is_registered_to_run,
+               test_stdlib_dylib_is_registered_to_run,
                test_the_seq2_nested_merge_witness_is_registered):
         fn()
     print()

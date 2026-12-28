@@ -2249,7 +2249,7 @@ def _local_value_type(gen, value) -> str:
                                 _ot = _tbl[_name]
                 except Exception:
                     _ot = None
-            if isinstance(_ot, str) and _ot.endswith(' *'):
+            if isinstance(_ot, str) and gimple_ctypes.TypeLattice.ends_in_star(_ot):
                 _sn2 = _ot[:-2].strip()
                 _fields2 = gen.struct_field_types.get(_sn2)
                 if isinstance(_fields2, dict) and value.member in _fields2:

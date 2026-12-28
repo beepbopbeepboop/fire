@@ -63,7 +63,7 @@ class Float8DeviceRefusals:
             # not (`_f8_target_ctype` still reads the element type from
             # `_pctypes` for the store check).
             _ct = str(c_type).strip()
-            if _ct.endswith('*'):
+            if gimple_ctypes.TypeLattice.ends_with_star(_ct):
                 sp = _f8.float8_spelling_of_ctype(_ct[:-1].strip())
         if sp is None:
             return False
@@ -169,7 +169,7 @@ class Float8DeviceRefusals:
         sp = _f8.float8_spelling(ann)
         if sp is None and c_type:
             _ct = str(c_type).strip()
-            if _ct.endswith('*'):
+            if gimple_ctypes.TypeLattice.ends_with_star(_ct):
                 _ct = _ct[:-1].strip()
             sp = _f8.float8_spelling_of_ctype(_ct)
         if sp is None:
