@@ -65,7 +65,7 @@ from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # undersco
 from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
 import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-qualified class identity
 from mojo.middle.module_shared import callee_may_return_none_box
-from fire_compiler import _as_dict, _as_set
+from fire_compiler import _as_dict, _as_set, _as_funcdef_node
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
     _as_str, _build_call_args_for_candidate, _callable_default_generator,
@@ -18128,6 +18128,18 @@ def _kwarg_param_names(gen, fname_raw: str, fname: str, n_expected: int, kwarg_d
     if not kwarg_dict:
         return None
     names = gen._func_param_names.get(fname_raw) or gen._func_param_names.get(fname) or []
+    if not names:
+        # A callee of another module has no row here. Binding its keywords by
+        # order put `param_ctype=` into `cxx` in the self-built compiler
+        # (`ggc._default_expr_to_pair(gen, _dv, param_ctype=_pct)`).
+        _def = _imported_function_def(gen, fname_raw)
+        if isinstance(_def, gimple_ctypes.FunctionDef):
+            _params = _as_funcdef_node(_def).params or []
+            names = []
+            for _i in range(len(_params)):
+                _pn: str = _ggc_as_str(_params[_i][0])
+                if not _pn.startswith('*'):
+                    names.append(_pn)
     if len(names) == n_expected:
         return names
     return None
@@ -19291,22 +19303,16 @@ def _lnc_abs(gen, arg_pairs: list) -> tuple[str, str] | None:
 
 
 
-def _imported_function_param_defaults(gen, bare_name: str) -> list:
-    """`[(name, default_node), ...]` of the free function `bare_name` as the
-    module this compile pinned for it defines it; `[]` for no pin, an ambiguous
-    one, a function with no defaults, or an overload set.
+def _imported_function_def(gen, bare_name: str):
+    """The one `FunctionDef` of the free function `bare_name` in the module this
+    compile pinned for it; None for no pin, an ambiguous one, or an overload set.
 
-    `_func_param_defaults` is keyed by the C symbol (`<qualifier>_<name><hash>`)
-    and filled while the definer compiles, so a call site whose hash was taken
-    earlier, or whose module compiled first in an import cycle, found nothing
-    and padded `0`/NULL: the self-hosted compiler lost `indent: int = 2` of
-    `build.assign(...)` and wrote every statement at column 0. The pin
-    (`_note_own_func_home`) is made by the call's own `<alias>.<fn>` or
+    The pin (`_note_own_func_home`) is made by the call's own `<alias>.<fn>` or
     `from M import fn` resolution, before the call lowers."""
     if bare_name in gen._local_top_level_func_names:
         # A def of this module's own answers the bare name (its defaults are
         # registered by its own pass); the pin below may name a homonym.
-        return []
+        return None
     _ref = None
     _stack = gen._import_scope_stack
     for _si in range(len(_stack) - 1, -1, -1):
@@ -19319,13 +19325,28 @@ def _imported_function_param_defaults(gen, bare_name: str) -> list:
         if bare_name in _own:
             _ref = _as_str(_own[bare_name])
     if not _ref or _ref == gimple_codegen._AMBIGUOUS_FUNC_HOME:
-        return []
+        return None
     _stmts = gen._parsed_import(_ref)[2] or []
     _defs = [s for s in _stmts
              if isinstance(s, gimple_ctypes.FunctionDef) and _as_str(s.name) == bare_name]
     if len(_defs) != 1:
+        return None
+    return _defs[0]
+
+
+def _imported_function_param_defaults(gen, bare_name: str) -> list:
+    """`[(name, default_node), ...]` of the imported free function `bare_name`
+    (`_imported_function_def`); `[]` for none, or one with no defaults.
+
+    `_func_param_defaults` is keyed by the C symbol (`<qualifier>_<name><hash>`)
+    and filled while the definer compiles, so a call site whose hash was taken
+    earlier, or whose module compiled first in an import cycle, found nothing
+    and padded `0`/NULL: the self-hosted compiler lost `indent: int = 2` of
+    `build.assign(...)` and wrote every statement at column 0."""
+    _def = _imported_function_def(gen, bare_name)
+    if not isinstance(_def, gimple_ctypes.FunctionDef):
         return []
-    return param_default_pairs(getattr(_defs[0], 'param_defaults', None) or {})
+    return param_default_pairs(getattr(_def, 'param_defaults', None) or {})
 
 
 def _lnc_keyword_only_check(gen, fname_raw: str, node) -> tuple[str, str] | None:

@@ -8033,6 +8033,19 @@ def _fwg_target_names(target, out) -> None:
             _fwg_target_names(_elt, out)
 
 
+def _fwg_has_name(names: list, cand) -> bool:
+    """`cand in names` for a list of bare names, comparing text.
+
+    Both sides are untyped here, so compiled the `in` compared the two words
+    (`mojo_list_contains_int`): no write of `cand` was ever found, every candidate
+    was census-proven fixed-width, and `n = int(text); n * 2` went native (flow_14)."""
+    _c: str = _as_str(cand)
+    for _i in range(len(names)):
+        if _as_str(names[_i]) == _c:
+            return True
+    return False
+
+
 def _fwg_contract(node, cand, params, bindings, lists=()) -> bool:
     """Is this expression fw-evidenced by CONTRACT (under the scan's
     hypothesis: `cand` itself fw, `params` the enclosing function's
@@ -8198,7 +8211,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
     if isinstance(node, AssignStmt):
         _tnames = []
         _fwg_target_names(node.target, _tnames)
-        if cand in _tnames and not (
+        if _fwg_has_name(_tnames, cand) and not (
                 len(_tnames) == 1
                 and (_fwg_plain_value(gen, node.value, cand, params, bindings, lists)
                      or (local_mode
@@ -8220,7 +8233,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
         _tnames = []
         for _t in (node.targets or []):
             _fwg_target_names(_t, _tnames)
-        if cand in _tnames:
+        if _fwg_has_name(_tnames, cand):
             bad[0] = True
             return
     elif isinstance(node, VarDecl):
@@ -8238,7 +8251,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
         # (The generic descent below still walks iterable/body/else.)
         _tnames = []
         _fwg_target_names(getattr(node, 'target', None), _tnames)
-        if _as_str(getattr(node, 'target', '')) == cand or cand in _tnames:
+        if _as_str(getattr(node, 'target', '')) == cand or _fwg_has_name(_tnames, cand):
             bad[0] = True
             return
     elif isinstance(node, Comprehension):
@@ -8266,7 +8279,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
     elif isinstance(node, WithItem):
         _tnames = []
         _fwg_target_names(node.alias, _tnames)
-        if _as_str(node.alias) == cand or cand in _tnames:
+        if _as_str(node.alias) == cand or _fwg_has_name(_tnames, cand):
             bad[0] = True
             return
     elif isinstance(node, MatchCase):
@@ -8277,7 +8290,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
         _tnames = []
         for _p in (node.patterns or []):
             _fwg_pattern_names(_p, _tnames)
-        if cand in _tnames:
+        if _fwg_has_name(_tnames, cand):
             bad[0] = True
             return
     elif isinstance(node, ImportStmt):
@@ -8597,7 +8610,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
         elif isinstance(node, AssignStmt):
             _tnames = []
             _fwg_target_names(node.target, _tnames)
-            if cand in _tnames and not (
+            if _fwg_has_name(_tnames, cand) and not (
                     isinstance(node.target, IdentExpr)
                     and plain_elems(node.value)):
                 _bad[0] = True
@@ -8634,7 +8647,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
             _tnames = []
             for _t in (node.targets or []):
                 _fwg_target_names(_t, _tnames)
-            if cand in _tnames or _fwl_cand_escape(node.value, cand):
+            if _fwg_has_name(_tnames, cand) or _fwl_cand_escape(node.value, cand):
                 _bad[0] = True
                 return
         elif isinstance(node, WalrusExpr):
@@ -8644,7 +8657,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
         elif isinstance(node, (ForStmt, Generator)):
             _tnames = []
             _fwg_target_names(getattr(node, 'target', None), _tnames)
-            if _as_str(getattr(node, 'target', '')) == cand or cand in _tnames:
+            if _as_str(getattr(node, 'target', '')) == cand or _fwg_has_name(_tnames, cand):
                 _bad[0] = True
                 return
         elif isinstance(node, Comprehension):
@@ -8668,7 +8681,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
         elif isinstance(node, WithItem):
             _tnames = []
             _fwg_target_names(getattr(node, 'alias', None), _tnames)
-            if _as_str(getattr(node, 'alias', '')) == cand or cand in _tnames:
+            if _as_str(getattr(node, 'alias', '')) == cand or _fwg_has_name(_tnames, cand):
                 _bad[0] = True
                 return
             if _fwl_cand_escape(node.expr, cand):
@@ -8678,7 +8691,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
             _tnames = []
             for _p in (getattr(node, 'patterns', None) or []):
                 _fwg_pattern_names(_p, _tnames)
-            if cand in _tnames:
+            if _fwg_has_name(_tnames, cand):
                 _bad[0] = True
                 return
         elif isinstance(node, ImportStmt):
