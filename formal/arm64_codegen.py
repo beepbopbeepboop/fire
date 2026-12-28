@@ -5261,16 +5261,6 @@ dylib_exports: list = None, globals_base: int = None,
                     }[expr.member]
                     self._emit_blob_load(0, member_off, 0)   # the field
                 return
-            if isinstance(expr.obj, F.IdentExpr) and expr.member == "length":
-                info = M.simd_bound_info(self._cur_fn, expr.obj)
-                if info is not None:
-                    try:
-                        n = int(info[1])
-                    except Exception:
-                        n = None
-                    if n is not None:
-                        self._emit_mov_imm("X0", n)
-                        return
 
             # Handle enum variant access: EnumType.VariantName
             # Check if the base is an IdentExpr (type name) and that type is an enum
@@ -9966,13 +9956,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self._emit_expr(F.StringLiteral(payload))
                 return
             accept = payload
-        if method == "to_bits" and not e.args and not e.kwargs:
-            if M.simd_bound_info(self._cur_fn, obj) is not None:
-                # to_bits() on an integer SIMD is the identity (same bit
-                # pattern); the formal value model represents the vector as its
-                # value on this path.
-                self._emit_expr(obj)
-                return
         reason = M.value_method_refusal(
             method, recv_kind, _dotted(e.func),
             receiver_is_fd=self._expr_is_fd(obj),

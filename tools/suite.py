@@ -837,6 +837,7 @@ MEASURED_PEAK_GB = {
     # `formal-core-hostmods`'s 25 s.
     'formal-monomorph':      (0.1,  'measured'),   # 9 s, 11 cases
     'formal-operators':      (0.2,  'measured'),   # 42 s, 142 builds, 4 at once
+    'formal-simd-vectors':   (0.3,  'measured'),   # 20 cases on two backends
     # …and `formal-optional`, which the branch that wrote the file declared
     # rather than registered (its own task forbade the registry) and this merge
     # registers.  Same measurement, same instrument: 11.4-13.0 s and 0.1 GB for
@@ -5076,6 +5077,16 @@ test('formal-monomorph', [PY, 'test_formal_monomorph.py'],
             'monomorphize.py', 'elaborate.py', 'reflect.py'] + FORMAL_BUILD_INPUTS,
      desc="a generic's instantiations are its boundary symbols, differentially")
 
+# Integer `SIMD[D, n]` values (a tuple of lanes) and the per-shape instantiation
+# of a `SIMD[_, _]` method, including the stdlib's Fnv1a, built and run on both
+# backends against CPython.
+test('formal-simd-vectors', [PY, 'test_formal_simd_vectors.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_simd_vectors.py', 'formal/simd_vectors.py',
+            'formal/monomorph.py', 'formal/imports.py', 'formal/build.py',
+            'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='vector lanes and SIMD[_, _] instantiation, differentially')
+
 # An operation on a struct is a call of its method: every operator and truth test,
 # local and imported, one field and several, on both backends against CPython.
 test('formal-operators', [PY, 'test_formal_operators.py'],
@@ -6610,6 +6621,7 @@ BUCKETS = {
                 'formal-method-param-field', 'formal-receiver-position',
                 'formal-small-hosts', 'formal-specialization', 'formal-template-overloads',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
+                'formal-simd-vectors',
                 'formal-kept-blocks',
                 'formal-printed-kinds',
                 'formal-python-containers', 'formal-one-source',
