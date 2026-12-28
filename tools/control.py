@@ -1117,7 +1117,7 @@ def auth_failed(t):
     return bool(AUTH_ERR.search(tail))
 
 
-FINISHING_PREFIXES = ("fix-merge-", "fix-red-", "fix-proof-", "fix-orch-", "fix-gate-", "fix-landed-", "bug-land-")   # tasks that carry finished work to master
+FINISHING_PREFIXES = ("fix-merge-", "fix-red-", "fix-proof-", "fix-orch-", "fix-gate-", "fix-landed-", "fix-rescue-", "bug-land-")   # tasks that carry finished/repair work to master
 # bug-land-* is a LAND doc (integrate.land_doc): a finished branch that could not land.
 # fix-gate-* repairs master itself (a red gate job) and fix-landed-* repairs what verify_landed.py found after a
 # landing: both finish work that already exists, so both are finishing work, not fresh docs.
@@ -1553,7 +1553,31 @@ def cmd_refill(a):
             _rewrite_queued(it)
         blocked = claim_blocker(it["claims"], tasks)
         if blocked:
-            continue                      # a claim held elsewhere: the task waits, and takes no slot (see `queue`)
+            # Handoff: a queued continuation/rescue based on a dead holder's branch is blocked by that
+            # holder's still-held claims. Supersede the dead holder so the continuation can start.
+            base = it.get("base")
+            handoff = None
+            if base and base != "master":
+                for other, t in tasks.items():
+                    if t.get("branch") == base and not pid_alive(t) and holds_claims(t):
+                        if any(conflicts(c, oc) for c in it.get("claims", []) for oc in t.get("claims", [])):
+                            handoff = other
+                            break
+            if handoff:
+                # only when the holder is truly dead (no pid, no live session)
+                ht = tasks.get(handoff, {})
+                if pid_alive(ht) or handoff in (live_set or frozenset()):
+                    handoff = None
+            if handoff:
+                with registry() as reg:
+                    if handoff in reg:
+                        reg[handoff]["state"] = "superseded"
+                retire_task(handoff)
+                tasks = load()
+                blocked = claim_blocker(it["claims"], tasks)
+                print("handoff: superseded dead holder %s -> %s" % (handoff, it["name"]), flush=True)
+            if blocked:
+                continue                      # a claim held elsewhere: the task waits, and takes no slot (see `queue`)
         fblocked = family_blocker(it["name"], it["claims"], tasks)
         if fblocked:
             continue                      # same bug family already running: spread workers across different bugs
