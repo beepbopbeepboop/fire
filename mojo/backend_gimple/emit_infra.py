@@ -11156,6 +11156,13 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     # the identity fold spelled it "" where CPython says "None". The runtime
     # helper answers "None" for NULL and the string itself otherwise.
     if gimple_ctypes.TypeLattice.is_cstr(et):
+        # A string this function just allocated is never NULL, and must stay
+        # under its own name: the helper returns its argument, so a second
+        # name would let the consumer free the operand while the render still
+        # points at it (`'%s' % ', '.join(xs)` printed freed memory).
+        _ev = _as_str(ev)
+        if _ev in gen._fresh_vals or _ev in gen._fresh_str_tmps:
+            return ev
         return gen._call_expr('char *', 'mojo_cstr_str_or_none', [('char *', ev)])
     # A value this codegen KNOWS is a Python bool, decided BEFORE the
     # mixed-value/container arms below: `def configure(*, verbose=False)`
