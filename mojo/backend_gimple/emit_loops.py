@@ -4906,7 +4906,10 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # empty dict leaves the pre-loop value readable (`_gen_for_list` rule).
     if is_tuple:
         for _vn, _cn, _ct in zip(var_names, _slot_cnames, _slot_ctypes):
-            _vn0 = starred_slot_name(_vn) if _vn == var_names[star_idx] else _vn
+            # `_as_str`: the zip hands `_vn` over as an untyped word, and a `str`
+            # parameter renders such a word as a decimal. A slot with no star comes
+            # back unchanged, so every slot goes through.
+            _vn0 = starred_slot_name(_as_str(_vn))
             if _vn0 not in _gfd_pre_vars:
                 if _ct == 'MojoList *':
                     gen._copy(_cn, gen._rt_call('MojoList *', 'mojo_list_new', []))
