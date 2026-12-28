@@ -3511,7 +3511,12 @@ static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind)
         r->nboxes = l->len;
     }
     if (idx < 0 || idx >= l->len) return l->data[idx];
-    if (!r->boxes[idx]) {
+    /* A cached box describes the slot it was made from. A store of the same
+     * kind (`out[i] = "new"` over a str slot), a sort or a reverse changes the
+     * word under it without touching the row, so a box that no longer matches
+     * is replaced; the old one stays valid for whoever already holds it. */
+    MojoBox *_old = (MojoBox *)r->boxes[idx];
+    if (!_old || _old->bits != l->data[idx] || _old->kind != kind) {
         MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
         if (!bx) return l->data[idx];
         bx->magic = MOJO_BOX_MAGIC;
@@ -15974,6 +15979,17 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
             if (mojo_is_registered_set(container))
                 return mojo_set_contains_none((MojoSet *)(intptr_t)container);
             return 0;
+        }
+        /* A kind-'i' box is an `id()` token, which is its own integer
+         * (`mojo_box_word` keeps it): a container of ids holds the BOX word,
+         * so ask for that first and only then for the value inside. */
+        if (nbx->kind == 'i') {
+            if (mojo_is_registered_list(container)
+                && mojo_list_contains_int((MojoList *)(intptr_t)container, needle))
+                return 1;
+            if (mojo_is_registered_set(container)
+                && mojo_set_contains_int((MojoSet *)(intptr_t)container, needle))
+                return 1;
         }
         needle = nbx->bits;
     }

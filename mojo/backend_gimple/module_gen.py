@@ -6214,19 +6214,22 @@ def _gmi_record_class_value_aliases(self, stmts) -> None:
     aliases = self._struct_import_aliases
     _imported = getattr(self, 'imported_symbols', None) or {}
 
-    def _class_of(val):
+    # `''` for "not a class", not None: the self-hosted compiler answered
+    # `c is not None` true for this closure's None, and recorded every plain
+    # assigned name in the program as a class alias with no class.
+    def _class_of(val) -> str:
         if isinstance(val, IdentExpr):
             n = _as_str(val.name)
             if n in self.var_types:
-                return None
-            c = aliases.get(n, n)
-            return c if c in bases else None
+                return ''
+            c = _as_str(aliases.get(n, n))
+            return c if c in bases else ''
         if isinstance(val, MemberExpr) and isinstance(val.obj, IdentExpr):
             mod_name = _as_str(val.obj.name)
             m = _as_str(val.member)
             if m in bases and mod_name in _imported and mod_name not in bases:
                 return m
-        return None
+        return ''
 
     def _walk(body) -> None:
         for st in (body or []):
