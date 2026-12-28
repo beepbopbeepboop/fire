@@ -15486,6 +15486,35 @@ def _repr_owned_by_callee(gen, struct_name: str) -> bool:
     return bool(gen._repr_returns_fresh.get(_key, False))
 
 
+def repr_from_method_call(gen, method_csym: str, cval: str):
+    """`mojo_repr_from_method(<method>, obj)`: the method is read from its
+    `_funcptr_` static into a temp, as `elem_repr_operand` does, because a
+    function designator (cast or not) is not a GIMPLE operand."""
+    fp = elem_repr_operand(gen, method_csym)
+    vp = gen._cast('void *', cval)
+    return gen._call_expr('char *', 'mojo_repr_from_method',
+                          [('void *', fp), ('void *', vp)])
+
+
+def writable_str_call(gen, struct_name: str, cval: str):
+    """`str(x)` / `print(x)` of a Mojo `Writable` struct with no `__str__` or
+    `__repr__`: what its `write_to(self, writer)` writes, as a fresh `char *`.
+    Returns None when the struct has no such method, or in a `.py` module,
+    where `write_to` is an ordinary method name."""
+    if not _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo'):
+        return None
+    if '_1_T_' in struct_name:      # carries a hidden parameter
+        return None
+    wto = _as_str(gen._struct_method_csym(struct_name, 'write_to', ''))
+    if wto not in (gen.func_return_types or {}):
+        return None
+    if len((getattr(gen, 'func_param_types', {}) or {}).get(wto, [])) != 2:
+        return None
+    res = repr_from_method_call(gen, wto, cval)
+    gen._note_fresh_result(res)
+    return res
+
+
 def struct_repr_owned_call(gen, struct_name: str, ctype: str, cval: str, prefer):
     """`char *` expression for `str(x)` / `repr(x)` of a struct value whose
     result the caller OWNS and must release, or None when the struct is not one
@@ -15516,6 +15545,10 @@ def struct_repr_owned_call(gen, struct_name: str, ctype: str, cval: str, prefer)
         return _dcall
     if struct_name not in gen.struct_field_types:
         return None
+    if '__str__' in prefer:
+        _wcall = writable_str_call(gen, struct_name, cval)
+        if _wcall:
+            return _wcall
     _vp = gen._cast('void *', cval)
     _rcall = gen._call_expr('char *', '_mojo_dispatch_repr_owned', [('void *', _vp)])
     gen._note_fresh_result(_rcall)
@@ -16093,6 +16126,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
                         # Freed after the last `mojo_print` that copies it.
                         _owned_reprs.append(_pcall)
                     resolved_parts.append(('char *', _pcall))
+                    continue
+                _wcall = writable_str_call(gen, _psn, aval)
+                if _wcall:
+                    _owned_reprs.append(_wcall)
+                    resolved_parts.append(('char *', _wcall))
                     continue
                 # No dunder: the generated dump, which allocates on every arm
                 # (field dump, user-`__repr__` copy, `None` and the plain-class

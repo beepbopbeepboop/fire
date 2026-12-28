@@ -4165,11 +4165,7 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
             elif _wto in _frt:
                 _wmethod = _wto
             if _wmethod:
-                _vp = gen._cast('void *', rav_local)
-                _fp = f"(void (*)(void *, int64_t)){_wmethod}"
-                return gen._call_expr('char *', 'mojo_repr_from_method',
-                                      [('void (*)(void *, int64_t)', _fp),
-                                       ('void *', _vp)])
+                return ginf.repr_from_method_call(gen, _wmethod, rav_local)
             _rcall = ginf.struct_repr_owned_call(gen, _rsn, rat, rav_local,
                                                  ('__repr__',))
             if _rcall is not None:
@@ -4188,11 +4184,7 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
         elif _wto in _frt:
             _wmethod = _wto
         if _wmethod:
-            _vp = gen._cast('void *', rav_local)
-            _fp = f"(void (*)(void *, int64_t)){_wmethod}"
-            return gen._call_expr('char *', 'mojo_repr_from_method',
-                                  [('void (*)(void *, int64_t)', _fp),
-                                   ('void *', _vp)])
+            return ginf.repr_from_method_call(gen, _wmethod, rav_local)
         # Dispatch through the per-struct field-by-field reprs generated
         # in gen_module (see reflect_structs) when the runtime type tag
         # is one this program actually allocates — falls back to the

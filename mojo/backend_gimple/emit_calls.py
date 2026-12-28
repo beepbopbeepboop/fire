@@ -5886,6 +5886,15 @@ def _lc_generic_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
     # consume_elements[elt_handler: def[idx: Int](...)]).
     _recv_ct = gen._quick_type(node.func.obj.obj)
     _struct_name = _recv_ct[:-2] if gimple_ctypes.TypeLattice.ends_in_star(_recv_ct) else _recv_ct
+    _rcv = node.func.obj.obj
+    if (not gimple_ctypes.TypeLattice.ends_in_star(_recv_ct)
+            and isinstance(_rcv, gimple_ctypes.SubscriptExpr)):
+        # `self_ptr[].m[...]`: `_quick_type` reads the deref as a plain
+        # element, but the struct is the pointer's own pointee.
+        _base_ct = gen._quick_type(_rcv.obj)
+        if (gimple_ctypes.TypeLattice.ends_in_star(_base_ct)
+                and _base_ct[:-2] in gen.struct_field_types):
+            _struct_name = _base_ct[:-2]
     orders_by_oid = gen._method_comptime_param_order.get((_struct_name, method_name))
     idx = node.func.index
     # Keyword-form bracket arguments
@@ -7280,6 +7289,55 @@ def _check_bounds_callee_enabled(gen, node):
     return enabled
 
 
+def _lower_write_sequence_to(gen, node: gimple_ctypes.CallExpr):
+    """`write_sequence_to(writer, element_fn[, start, end, sep])`, the callback
+    overload of `std.format._utils`, for the erased writer word: the runtime's
+    `mojo_write_sequence_to`. The stdlib body writes through a generic
+    `_SequenceWriter[W, origin]` holding a pointer to the writer, which a
+    FILE* word cannot be, so no instantiation of it can work here.
+
+    Returns ('void', '') when lowered, else None (not this helper). A program's
+    own `write_sequence_to` is left alone, and so is a writer that is not the
+    word (the bare spelling reaches this from a materialized stdlib struct,
+    whose home module's import the calling TU never made)."""
+    fn = node.func
+    if not isinstance(fn, gimple_ctypes.IdentExpr) or _as_str(fn.name) != 'write_sequence_to':
+        return None
+    name = 'write_sequence_to'
+    if (name in getattr(gen, '_local_top_level_func_names', ())
+            or name in gen.var_types
+            or name in getattr(gen, '_global_var_types', {})):
+        return None
+    _imp = gen.imported_symbols.get(name)
+    if _imp is not None and not _as_str(_imp.get('module') or '').startswith('std.format'):
+        return None
+    if len(node.args) < 2 or len(node.args) > 5:
+        return None
+    delims = {'start': '[', 'end': ']', 'sep': ', '}
+    order = ['start', 'end', 'sep']
+    given = {}
+    for i in range(len(node.args) - 2):
+        given[order[i]] = node.args[i + 2]
+    for _kn, _kexpr in (getattr(node, 'kwargs', None) or []):
+        if _as_str(_kn) not in order:
+            return None
+        given[_as_str(_kn)] = _kexpr
+    if gen._quick_type(node.args[0]) != 'int64_t':
+        return None
+    wt, wv = gen.lower_expr(node.args[0])
+    ft, fv = gen.lower_expr(node.args[1])
+    call_args = [('int64_t', gen._to_int64(wt, wv)), ('void *', gen._cast('void *', fv))]
+    for key in order:
+        if key in given:
+            dt, dv = gen.lower_expr(given[key])
+            call_args.append(('char *', gen._cast('char *', dv)))
+        else:
+            call_args.append(('char *', gen._new_val(
+                'char *', gen._intern_string(gimple_ctypes._c_escape(delims[key])))))
+    gen._emit_call('void', '', 'mojo_write_sequence_to', call_args)
+    return 'void', ''
+
+
 def _lower_check_bounds_call(gen, node: gimple_ctypes.CallExpr):
     """`check_bounds(idx, size[, location])` from std.collections, lowered
     at the call site (see `_check_bounds_callee_enabled` for why the call
@@ -7627,6 +7685,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _cb_call = _lower_check_bounds_call(gen, node)
     if _cb_call:
         return _cb_call
+    _ws_call = _lower_write_sequence_to(gen, node)
+    if _ws_call:
+        return _ws_call
     if (isinstance(node.func, gimple_ctypes.IdentExpr)
             and re.match(r'^__mojo_tuple_box_\d+$', _as_str(node.func.name))):
         return _lower_tuple_box_call(gen, node)
@@ -23963,6 +24024,69 @@ def _ls_list_arm(gen, node: gimple_ctypes.SubscriptExpr, iv: str, ot: str, ov: s
     return _elem
 
 
+# Builtin `T` of a `write_to[T]` / `write_repr_to[T]` value -> the runtime
+# formatter suffix, per spelling. Int-family `str` and `repr` differ only in
+# `repr`'s type-name wrapper; `Bool` reads the same both ways.
+_FMT_INT_TYPES = ('Int', 'Int8', 'Int16', 'Int32', 'Int64')
+_FMT_UINT_TYPES = ('UInt', 'UInt8', 'UInt16', 'UInt32', 'UInt64')
+_FMT_STR_TYPES = ('String', 'StringLiteral', 'StaticString')
+
+
+def _lower_formatter_value(gen, node: gimple_ctypes.SubscriptExpr):
+    """`write_to[T]` / `write_repr_to[T]` (`std.format`) read as a VALUE — the
+    thin `def(T, mut Writer)` a method takes as a comptime function parameter.
+
+    A struct `T` answers with its own method, whose `(self, writer_word)`
+    signature is that function's. A builtin `T` answers with a runtime
+    formatter bound to the type's name. Returns None when `node` is neither
+    spelling (including a program's own same-named generic)."""
+    obj = node.obj
+    if isinstance(obj, gimple_ctypes.IdentExpr):
+        name = _as_str(obj.name)
+        if (name in getattr(gen, '_local_top_level_func_names', ())
+                or name in gen.var_types):
+            return None
+    elif (isinstance(obj, gimple_ctypes.MemberExpr)
+          and isinstance(obj.obj, gimple_ctypes.IdentExpr)
+          and _as_str(obj.obj.name) == 'fmt'
+          and 'fmt' not in gen.var_types):
+        name = _as_str(obj.member)
+    else:
+        return None
+    if name != 'write_to' and name != 'write_repr_to':
+        return None
+    if isinstance(node.index, gimple_ctypes.TupleExpr):
+        return None
+    tname = _as_str(gen._type_expr_to_ann(node.index) or '')
+    if not tname:
+        return None
+    is_repr = name == 'write_repr_to'
+    shim = ''
+    if tname in _FMT_INT_TYPES:
+        shim = 'mojo_fmt_repr_int' if is_repr else 'mojo_fmt_str_int'
+    elif tname in _FMT_UINT_TYPES:
+        shim = 'mojo_fmt_repr_uint' if is_repr else 'mojo_fmt_str_uint'
+    elif tname == 'Bool':
+        shim = 'mojo_fmt_str_bool'
+    elif tname == 'Float64':
+        shim = 'mojo_fmt_repr_float' if is_repr else 'mojo_fmt_str_float'
+    elif tname in _FMT_STR_TYPES:
+        shim = 'mojo_fmt_repr_str' if is_repr else 'mojo_fmt_str_str'
+    elif tname in gen.struct_field_types:
+        csym = _as_str(gen._struct_method_csym(tname, name, ''))
+        if csym in (gen.func_return_types or {}):
+            gen._funcptr_builtins_needed.add(csym)
+            return 'void *', gen._new_val('void *', f'_funcptr_{csym}')
+    if not shim:
+        shim = 'mojo_fmt_unsupported'
+    gen._funcptr_builtins_needed.add(shim)
+    fp = gen._new_val('void *', f'_funcptr_{shim}')
+    recv = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(tname)))
+    bm = gen._call_expr('MojoBoundMethod *', 'mojo_bound_method_new',
+                        [('void *', fp), ('void *', gen._cast('void *', recv))])
+    return 'void *', gen._cast('void *', bm)
+
+
 def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # Keyword-parametrized slice, e.g. `x[byte=:-1]` (slice by byte offset).
     # The parser stashes the real SliceExpr in node.attrs (obj=None, since
@@ -23997,6 +24121,9 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # specifically, bare via `_top_from_import_homes` /
     # `imported_symbols`, qualified via the module alias's home), so a
     # user-defined `Literal` generic function keeps its instantiation.
+    _fmt_value = _lower_formatter_value(gen, node)
+    if _fmt_value:
+        return _fmt_value
     _is_typing_literal = False
     if isinstance(node.obj, gimple_ctypes.IdentExpr):
         _lt_nm = _as_str(node.obj.name)

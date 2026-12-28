@@ -33513,10 +33513,118 @@ __attribute__((constructor)) static void _mojo_csv_reader_init(void)
 }
 #endif
 
+/* `std.format._utils.write_sequence_to(writer, element_fn, start, end, sep)`
+ * (the callback overload) for the erased writer word. `element_fn(w)` writes
+ * one element to `w` and raises StopIteration before writing when there is
+ * none left, so each element is rendered into its own buffer first: the
+ * separator goes out only once the element is known to exist. Any raise ends
+ * the sequence, as the stdlib's bare `except:` does. */
+void mojo_write_sequence_to(int64_t writer, void *element_fn, char *start,
+                            char *end, char *sep) {
+    int_write(writer, start);
+    for (volatile int first = 1;; first = 0) {
+        char *buf = NULL;
+        size_t sz = 0;
+        FILE *volatile f = open_memstream(&buf, &sz);
+        if (!f) break;
+        if (_mojo_exc_top + 1 >= MOJO_EXC_STACK_MAX) { fclose(f); free(buf); break; }
+        _mojo_exc_top++;
+        mojo_cleanup_checkpoint_save();
+        if (setjmp(_mojo_exc_stack[_mojo_exc_top])) {
+            mojo_exc_pop();
+            fclose(f);
+            free(buf);
+            break;
+        }
+        mojo_fnptr_call_1(element_fn, (int64_t)(intptr_t)f);
+        mojo_exc_pop();
+        fclose(f);
+        if (!first) int_write(writer, sep);
+        if (writer > 0 && buf) mojo_str_put_n((FILE *)(intptr_t)writer, buf, sz);
+        free(buf);
+    }
+    int_write(writer, end);
+}
+
+/* The `write_to[T]` / `write_repr_to[T]` function VALUES for a builtin `T`,
+ * called as `f(value, writer)` through a bound method whose receiver is the
+ * type's name (`repr` spells it: `Int(1)`). */
+void mojo_fmt_str_int(char *tname, int64_t v, int64_t writer) {
+    (void)tname;
+    int_write(writer, mojo_repr_int(v));
+}
+
+void mojo_fmt_repr_int(char *tname, int64_t v, int64_t writer) {
+    int_write(writer, tname);
+    int_write(writer, "(");
+    int_write(writer, mojo_repr_int(v));
+    int_write(writer, ")");
+}
+
+/* A `Float64` element reaches a formatter as a double box (the word-ABI call
+ * boxes it); the raw bits only when the box could not be allocated. */
+static double mojo_fmt_double_arg(int64_t v) {
+    return mojo_double_from_bits(
+        mojo_is_boxed(v) ? ((MojoBox *)(intptr_t)v)->bits : v);
+}
+
+void mojo_fmt_str_float(char *tname, int64_t v, int64_t writer) {
+    (void)tname;
+    int_write(writer, mojo_repr_float(mojo_fmt_double_arg(v)));
+}
+
+void mojo_fmt_repr_float(char *tname, int64_t v, int64_t writer) {
+    int_write(writer, tname);
+    int_write(writer, "(");
+    int_write(writer, mojo_repr_float(mojo_fmt_double_arg(v)));
+    int_write(writer, ")");
+}
+
+static void mojo_fmt_write_uint(int64_t v, int64_t writer) {
+    char b[24];
+    snprintf(b, sizeof b, "%llu", (unsigned long long)v);
+    int_write(writer, b);
+}
+
+void mojo_fmt_str_uint(char *tname, int64_t v, int64_t writer) {
+    (void)tname;
+    mojo_fmt_write_uint(v, writer);
+}
+
+void mojo_fmt_repr_uint(char *tname, int64_t v, int64_t writer) {
+    int_write(writer, tname);
+    int_write(writer, "(");
+    mojo_fmt_write_uint(v, writer);
+    int_write(writer, ")");
+}
+
+void mojo_fmt_str_bool(char *tname, int64_t v, int64_t writer) {
+    (void)tname;
+    int_write(writer, v ? "True" : "False");
+}
+
+void mojo_fmt_str_str(char *tname, int64_t v, int64_t writer) {
+    (void)tname;
+    int_write(writer, (char *)(intptr_t)v);
+}
+
+void mojo_fmt_repr_str(char *tname, int64_t v, int64_t writer) {
+    (void)tname;
+    int_write(writer, mojo_repr_str((char *)(intptr_t)v));
+}
+
+void mojo_fmt_unsupported(char *tname, int64_t v, int64_t writer) {
+    (void)v;
+    int_write(writer, "<");
+    int_write(writer, tname);
+    int_write(writer, ": formatting unavailable in compiled mode>");
+}
+
 /* Render a struct value through its `write_to`/`write_repr_to` method by
  * handing it a memory-backed writer word. Used by the compiled repr path
  * for plain structs that define a Writable method but no `__repr__`. */
-char *mojo_repr_from_method(void (*fn)(void *, int64_t), void *obj) {
+char *mojo_repr_from_method(void *method, void *obj) {
+    void (*fn)(void *, int64_t) = (void (*)(void *, int64_t))method;
     if (!obj) return strdup("None");
     if (!fn) return mojo_repr_obj((int64_t)(intptr_t)obj);
     size_t sz = 0;

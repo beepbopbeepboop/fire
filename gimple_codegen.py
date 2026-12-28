@@ -3884,6 +3884,10 @@ class GimpleGen:
         # lets the call site map each bracket argument expression back to its
         # parameter by position, once an overload is identified.
         self._method_comptime_param_order: dict = {}
+        # Materialized in-TU struct name -> the concrete source it was parsed
+        # from (elab_intu). Its methods' bracket-parameter annotations are not
+        # in this file's text.
+        self._intu_struct_src: dict = {}
         # Imported function name -> module source path, for comptime evaluation
         # (run the function at compile time via comptime.evaluate; slice 3).
         self._imported_fn_sources: dict = {}

@@ -8129,6 +8129,9 @@ def _gen_stmt_ExprStmt(gen, node):
         # (see `emit_calls._lower_check_bounds_call`).
         if ggc._lower_check_bounds_call(gen, node.value):
             return
+        # `write_sequence_to(writer, element_fn)` as a statement, same reason.
+        if ggc._lower_write_sequence_to(gen, node.value):
+            return
         # `fut.add_done_callback(cb)` / `.remove_done_callback(cb)` as a
         # bare statement (the async-body hook in gimple_gen_coro lowers
         # the method call to this 2-arg `__mojo_future_*` shim call). The
