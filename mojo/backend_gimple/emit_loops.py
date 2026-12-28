@@ -1083,7 +1083,15 @@ def _boxed_list_ptr(gen, lst_type: str, lst_val: str) -> str | None:
     return lp
 
 
-_STR_METHOD_NAMES = frozenset(dir(str))
+# Written out: `dir(str)` is empty in the self-built compiler, which then took every
+# `line.strip()` loop for a loop over records and dropped its open-file arm.
+_STR_METHOD_NAMES = frozenset((
+    'capitalize', 'casefold', 'center', 'count', 'encode', 'endswith', 'expandtabs', 'find',
+    'format', 'format_map', 'index', 'isalnum', 'isalpha', 'isascii', 'isdecimal', 'isdigit',
+    'isidentifier', 'islower', 'isnumeric', 'isprintable', 'isspace', 'istitle', 'isupper',
+    'join', 'ljust', 'lower', 'lstrip', 'maketrans', 'partition', 'removeprefix', 'removesuffix',
+    'replace', 'rfind', 'rindex', 'rjust', 'rpartition', 'rsplit', 'rstrip', 'split',
+    'splitlines', 'startswith', 'strip', 'swapcase', 'title', 'translate', 'upper', 'zfill'))
 
 
 def _loop_var_used_as_object(body, var) -> bool:
