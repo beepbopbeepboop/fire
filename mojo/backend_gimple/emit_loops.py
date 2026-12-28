@@ -108,6 +108,9 @@ def _gll_sms_key(struct_name, method) -> str:
     `_struct_method_signatures` key-coercion rewrites the key through
     `mojo_str_from_int(<pointer>)` and every lookup misses."""
     return _sms_key(struct_name, method)
+# Fixed-width integer C type spellings a range bound may carry.
+_FIXED_WIDTH_INT_CTYPES = frozenset(('int64_t', 'int', 'uint64_t', 'uint32_t', 'int32_t'))
+
 def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     args = node.iterable.args
     var  = node.target
@@ -165,7 +168,7 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     from mojo.backend_gimple import emit_exprs as _fw_gex
     _plain_only = True
     for _bn, _bt, _bv in ((start_expr, start_t, start_v), (stop_expr, stop_t, stop_v), (step_expr, step_t, step_v)):
-        if _as_str(_bt) not in ('int64_t', 'int', 'uint64_t', 'uint32_t', 'int32_t'):
+        if _as_str(_bt) not in _FIXED_WIDTH_INT_CTYPES:
             _plain_only = False
         elif not _fw_gex._fw_evidenced_operand(gen, _bn, _as_str(_bt), _as_str(_bv)):
             _plain_only = False
@@ -333,7 +336,7 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     _big_var = False
     _vcn = None
     if (isinstance(var, str)
-            and _as_str(_loop_var_ctype) == 'int64_t'
+            and gimple_ctypes.TypeLattice.is_word(_as_str(_loop_var_ctype))
             and var not in gen._boxed_mut_locals
             and var not in gen._global_var_types):
         _vcn = gen._cname(var)
@@ -2527,7 +2530,7 @@ def _zip_slot_proven_int(gen, list_ptr: str, raw_elem) -> bool:
     a mixed literal (`[0, None]`, kinds row) both correctly answer False
     here -- their slots are read through their own accessors and keep
     today's compare."""
-    if not raw_elem or _elem_name(raw_elem) != 'int64_t':
+    if not raw_elem or not gimple_ctypes.TypeLattice.is_word(_elem_name(raw_elem)):
         return False
     return not loop_elem_needs_kinded_read(gen, list_ptr, list_ptr)
 
@@ -4862,7 +4865,7 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             # untyped zip element made the self-hosted set test miss.
             _vn0 = _as_str(starred_slot_name(_as_str(_vn)))
             if _vn0 not in _gfd_pre_vars:
-                if _ct == 'MojoList *':
+                if gimple_ctypes.TypeLattice.is_list(_ct):
                     gen._copy(_cn, gen._rt_call('MojoList *', 'mojo_list_new', []))
                 else:
                     gen._cast_into(_cn, _ct, '0')
@@ -6766,7 +6769,7 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
     elif _byval_single:
         _force_pair = (var == shadow_name) or (
             var in gen.var_types
-            and _elem_name(gen.var_types.get(var)) != 'MojoList *')
+            and not gimple_ctypes.TypeLattice.is_list(_elem_name(gen.var_types.get(var))))
         gen._declare_var(var, 'MojoList *', force=_force_pair)
         _register_bare_tuple_target(
             gen, _as_str(var), [_ft for _, _ft in _byval_fields])

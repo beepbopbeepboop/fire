@@ -7677,7 +7677,7 @@ def _selfhost_adopt_seeded_gimplegen_fields(gen) -> None:
     for fk in list(seed.keys()):
         cur: str = _as_str(seed[fk])
         adopted: str = _as_str(funcs_shared._solver_field_adoption(gen, 'GimpleGen', _as_str(fk), cur))
-        if adopted == cur and cur == 'int64_t':
+        if adopted == cur and TypeLattice.is_word(cur):
             # A field the solver types as an instance of a closure CLASS (`_tsolve: Solution`):
             # `ctype` above spelled it through `_resolve_type`, which answers the word for a class
             # whose unit has not registered yet, and the seed runs before any unit has. The class's

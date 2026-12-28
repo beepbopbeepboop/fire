@@ -1484,7 +1484,7 @@ def _float_slot(gen, cls, field) -> bool:
         return True
     if not gen._closure_number_slots:
         return False
-    return _cross_module.field_slot_kind(gen._closure_number_slots, gen._struct_bases, cls, field) == 'float'
+    return gimple_ctypes.TypeLattice.is_c_float(_cross_module.field_slot_kind(gen._closure_number_slots, gen._struct_bases, cls, field))
 
 
 def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
@@ -2133,7 +2133,7 @@ def imported_callee_none_return(gen, name: str) -> int:
             for _arm in _arms:
                 if isinstance(_arm, NoneLiteral):
                     return _how
-                if isinstance(_arm, IdentExpr) and _as_str(_arm.name) == 'None':
+                if isinstance(_arm, IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(_as_str(_arm.name)):
                     return _how
             return 0
     return 0

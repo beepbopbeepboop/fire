@@ -727,7 +727,7 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                 # double is likewise another row's slot (the str row, the
                 # container default), so only the pure `double` + int
                 # conflict registers.
-                if (len(cts) == 1 and _as_str(cts[0]) == 'double'
+                if (len(cts) == 1 and gimple_ctypes.TypeLattice.is_double(_as_str(cts[0]))
                         and pname in int_conflict
                         and pname not in tagged_conflict):
                     gen._int64_may_hold_float.setdefault(lifted, set()).add(pname)
@@ -9619,7 +9619,7 @@ def _gmp_fnptr_default_word(_node, _boxed: bool, _kind: bool, _none_default: boo
         # (round 9's builtin-exception arm in emit_exprs). Any other name
         # is a global read this context cannot honest-state: decline.
         _nm = _as_str(getattr(_node, 'name', ''))
-        if _nm == 'None':
+        if gimple_ctypes.TypeLattice.is_none_type(_nm):
             if _boxed or _none_default:
                 return 'mojo_box_none ()'
             return '(int64_t)0'
@@ -11587,7 +11587,7 @@ def _gmp_class_attr_reader_arms(self) -> list[str]:
             _setter = f'mojo_dict_set_double(_cd, "{_c_escape(_as_str(_wa))}", {_wm}); '
         elif gimple_ctypes.TypeLattice.ends_with_star(_wt):
             _wexpr = f'(int64_t)(intptr_t){_wm}'
-            if _as_str(_wt) == 'char *':
+            if gimple_ctypes.TypeLattice.is_cstr(_as_str(_wt)):
                 _setter = f'mojo_dict_set_str(_cd, "{_c_escape(_as_str(_wa))}", {_wm}); '
             else:
                 _setter = f'mojo_dict_set_int(_cd, "{_c_escape(_as_str(_wa))}", (int64_t)(intptr_t){_wm}); '
@@ -11892,7 +11892,7 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                                 and not gimple_ctypes.is_boxed_number_ann(_ta)
                                 and '|' not in _ta
                                 and '[' not in _ta
-                                and _mojo_type(_ta) == 'double')
+                                and gimple_ctypes.TypeLattice.is_double(_mojo_type(_ta)))
                             if _plain_float_attr:
                                 ctype = 'double'
                             else:
@@ -20017,7 +20017,7 @@ def _gmp_may_be_none_box_rhs(_node, _rhs_by_name: dict, _seeded: set, _depth: in
         return True
     if isinstance(_node, IdentExpr):
         _n = _as_str(_node.name)
-        if _n == 'None' or _n in _seeded:
+        if gimple_ctypes.TypeLattice.is_none_type(_n) or _n in _seeded:
             return True
         # Membership then index: an untyped `.get` miss answers a truthy box.
         if _n in _rhs_by_name:
@@ -34453,7 +34453,7 @@ def gen_module_impl(self, stmts: list):
             _rgctype = _as_str(_gt[1])
             if gimple_ctypes.TypeLattice.is_double(_rgctype):
                 continue
-            _rgwidth = '4' if _rgctype == 'int' else '8'
+            _rgwidth = '4' if gimple_ctypes.TypeLattice.is_c_int(_rgctype) else '8'
             _rfield = _c_field_name(_rgname)
             if '.' in current_mod_str:
                 _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_rgwidth});')

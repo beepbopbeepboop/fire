@@ -2545,7 +2545,7 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                 if 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
                     return None
                 if (_is_known_struct_ptr_ctype(t, known_structs)
-                        and ctype == 'int64_t'):
+                        and TypeLattice.is_word(ctype)):
                     # A struct yield beside an unresolved word delegate
                     # (`yield from self.members` + `yield tarinfo`): the
                     # delegate's elements are boxed words at runtime, so

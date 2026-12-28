@@ -3793,6 +3793,14 @@ def _lower_bitcast_call(gen, node):
     return _emit_bits_to_float(gen, target, at, av)
 
 
+# The conversion classes `_printf_rewritten_format` reports per argument.
+# They name what a conversion expects (%d, %u, %f, %s, %c, %p, the width or
+# precision star), not a C type, so they are their own constants: spelled as
+# literals, `'int'` or `'char'` read as the C types they are not.
+_PF_STAR, _PF_INT, _PF_UINT, _PF_FLOAT = '*', 'int', 'uint', 'float'
+_PF_STR, _PF_CHAR, _PF_PTR = 'str', 'char', 'ptr'
+
+
 def _printf_rewritten_format(fmt):
     """(rewritten_format, entries) for the format string of a compiled
     `_printf` call, or a loud `RuntimeError` naming the unsupported shape.
@@ -3872,32 +3880,32 @@ def _printf_rewritten_format(fmt):
             _out.append('%%')
             continue
         if _width_star:
-            _specs.append('*')
+            _specs.append(_PF_STAR)
         if _prec_star:
-            _specs.append('*')
+            _specs.append(_PF_STAR)
         if _conv == 'd' or _conv == 'i':
             _out.append(_spec + 'll' + _conv)
-            _specs.append('int')
+            _specs.append(_PF_INT)
         elif _conv == 'u' or _conv == 'x' or _conv == 'X' or _conv == 'o':
             _out.append(_spec + 'll' + _conv)
-            _specs.append('uint')
+            _specs.append(_PF_UINT)
         elif _conv in 'fFeEgGaA':
             if _length == 'L':
                 raise RuntimeError(
                     '_printf: long double conversion (%' + _conv +
                     ') is not supported by the compiled lowering')
             _out.append(_spec + _conv)
-            _specs.append('float')
+            _specs.append(_PF_FLOAT)
         elif _conv == 's' or _conv == 'c':
             if _length == 'l' or _length == 'L':
                 raise RuntimeError(
                     '_printf: wide conversion (%l' + _conv +
                     ') is not supported by the compiled lowering')
             _out.append(_spec + _conv)
-            _specs.append('str' if _conv == 's' else 'char')
+            _specs.append(_PF_STR if _conv == 's' else _PF_CHAR)
         elif _conv == 'p':
             _out.append(_spec + 'p')
-            _specs.append('ptr')
+            _specs.append(_PF_PTR)
         elif _conv == 'n':
             raise RuntimeError(
                 '_printf: %n is not supported by the compiled lowering')
@@ -3997,26 +4005,28 @@ def _lower_printf_call(gen, node):
                 'compiled lowering')
         _qt = _as_str(gen._quick_type(_a) or '')
         _cls = _specs[_ai]
-        if _cls == '*':
+        if _cls == _PF_STAR:
             if _qt not in _int_ctypes:
                 raise RuntimeError(
                     '_printf: dynamic width/precision argument %d has '
                     'estimated type %s, not an integer' % (_ai, _qt))
-        elif _cls == 'str':
-            if _qt == 'Span *' or _printf_arg_is_span(gen, _a):
+        elif _cls == _PF_STR:
+            if gimple_ctypes.TypeLattice.is_span(_qt) or _printf_arg_is_span(gen, _a):
                 return None
-            if _qt not in ('char *', 'MojoStr *', 'int64_t') \
-                    and not _qt.endswith(' *'):
+            # A string argument is any pointer spelling (`char *`, `MojoStr *`)
+            # or the word itself; ends_in_star already covers the two spellings.
+            if not (gimple_ctypes.TypeLattice.is_word(_qt)
+                    or gimple_ctypes.TypeLattice.ends_in_star(_qt)):
                 raise RuntimeError(
                     '_printf: %%s argument %d has estimated type %s, '
                     'not a string' % (_ai, _qt))
-        elif _cls == 'float':
+        elif _cls == _PF_FLOAT:
             if _qt not in _float_ctypes:
                 raise RuntimeError(
                     '_printf: floating conversion argument %d has '
                     'estimated type %s, not a float' % (_ai, _qt))
-        elif _cls == 'ptr':
-            if not (_qt.endswith(' *') or _qt == 'int64_t'):
+        elif _cls == _PF_PTR:
+            if not (gimple_ctypes.TypeLattice.ends_in_star(_qt) or gimple_ctypes.TypeLattice.is_word(_qt)):
                 raise RuntimeError(
                     '_printf: %%p argument %d has estimated type %s, '
                     'not a pointer' % (_ai, _qt))
@@ -4032,27 +4042,27 @@ def _lower_printf_call(gen, node):
     for _ai in range(len(_args)):
         _at, _av = gen.lower_expr(_args[_ai])
         _cls = _specs[_ai]
-        if _cls == '*':
+        if _cls == _PF_STAR:
             _arg_texts.append('(int)' + _av)
-        elif _cls == 'int':
+        elif _cls == _PF_INT:
             _arg_texts.append('(long long)' + _av)
-        elif _cls == 'uint':
+        elif _cls == _PF_UINT:
             _arg_texts.append('(unsigned long long)' + _av)
-        elif _cls == 'float':
+        elif _cls == _PF_FLOAT:
             _arg_texts.append('(double)' + _av)
-        elif _cls == 'char':
+        elif _cls == _PF_CHAR:
             _arg_texts.append('(int)' + _av)
-        elif _cls == 'ptr':
+        elif _cls == _PF_PTR:
             _arg_texts.append('(void *)' + _av)
-        elif _cls == 'str' and _at == 'MojoStr *':
+        elif _cls == _PF_STR and gimple_ctypes.TypeLattice.is_str(_at):
             _arg_texts.append('mojo_str_data(' + _av + ')')
-        elif _cls == 'str' and _at in _int_ctypes:
+        elif _cls == _PF_STR and _at in _int_ctypes:
             _ts = gen._new_temp('char *')
             build.assign(gen, f'{_ts}',
                          f'mojo_cstr_or_int_str({_av})')
             _arg_texts.append(_ts)
             _releases.append((_av, _ts))
-        elif _cls == 'str' and _at.endswith(' *'):
+        elif _cls == _PF_STR and gimple_ctypes.TypeLattice.ends_in_star(_at):
             _arg_texts.append('(char *)' + _av)
         else:
             _arg_texts.append(_av)
@@ -4686,7 +4696,7 @@ def _is_none_default(node) -> bool:
     """Is the third argument of a `getattr` the literal `None`?"""
     if isinstance(node, gimple_ctypes.NoneLiteral):
         return True
-    return isinstance(node, gimple_ctypes.IdentExpr) and _as_str(node.name) == 'None'
+    return isinstance(node, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(_as_str(node.name))
 
 
 def _note_none_either_way(gen, word: str) -> None:
@@ -15697,7 +15707,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # is not a safe construct on the self-hosted path.
     _word_params = True
     for _wc in param_ctypes:
-        if _as_str(_wc) != 'int64_t':
+        if not gimple_ctypes.TypeLattice.is_word(_as_str(_wc)):
             _word_params = False
     node._word_params = _word_params
 

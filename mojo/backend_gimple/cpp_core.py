@@ -590,7 +590,7 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
         casted = []
         for i, a in enumerate(out):
             pt = expected[i + _recv_slots]
-            if pt == 'int64_t':
+            if gimple_ctypes.TypeLattice.is_word(pt):
                 # A lambda VALUE reaching a word slot: its lowered text
                 # is a `std::function<...>` cast, which no C++ cast to
                 # int64_t can carry — heap-wrap it as the word every

@@ -9512,7 +9512,7 @@ def _container_param_callsites(outer, sources, names) -> dict:
             for _nm, _pi in positions.items():
                 _e = _callsite_arg_expr(_call, _nm, _pi, outer)
                 _cf = _container_facts_of(_e, None) if _e is not None else None
-                if _cf is None or _cf[0] not in ('MojoList *', 'MojoDict *'):
+                if _cf is None or not (gimple_ctypes.TypeLattice.is_dict(_cf[0]) or gimple_ctypes.TypeLattice.is_list(_cf[0])):
                     bad.add(_nm)
                 else:
                     seen.add(_nm)
@@ -9543,9 +9543,9 @@ def _container_capture_kind(name: str, outer, outer_idx: dict,
                 return 'dict'
             return None
     _ok = (param_container_ok or {}).get(name)
-    if _ok == 'MojoList *':
+    if gimple_ctypes.TypeLattice.is_list(_ok):
         return 'list'
-    if _ok == 'MojoDict *':
+    if gimple_ctypes.TypeLattice.is_dict(_ok):
         return 'dict'
     _val = unique_literal_value(name, outer_idx, {})
     if isinstance(_val, (N.ListExpr, N.TupleExpr)):
@@ -10139,9 +10139,9 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
                         continue
                     _cf2 = _container_facts_of(_a2, None)
                     _ann2 = None
-                    if _cf2 is not None and _cf2[0] == 'MojoList *':
+                    if _cf2 is not None and gimple_ctypes.TypeLattice.is_list(_cf2[0]):
                         _ann2 = 'list'
-                    elif _cf2 is not None and _cf2[0] == 'MojoDict *':
+                    elif _cf2 is not None and gimple_ctypes.TypeLattice.is_dict(_cf2[0]):
                         _ann2 = 'dict'
                     elif _argkind(_a2, None) == 'p':
                         _ann2 = 'str'

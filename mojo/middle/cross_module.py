@@ -682,7 +682,7 @@ def _slots_row(solved, path: str, containers: bool) -> dict:
             continue
         params = solved.param_kinds(fs)
         ret = solved.ret_kind(fs)
-        if not containers and ret != 'float' and ret != 'num':
+        if not containers and ret != _NUM_FLOAT and ret != _NUM_NUM:
             ret = ''            # the only reader compiles the definition, and infers it
         locs = solved.number_locals(fs)
         if params or ret or locs:
@@ -695,6 +695,10 @@ def _slots_row(solved, path: str, containers: bool) -> dict:
                 fields[cs.name] = kinds
     return {'name': '', 'fns': fns, 'fields': fields, 'globals': solved.number_globals(path)}
 
+
+# Number-slot kind labels (not C types): a name for a reader.
+_NUM_FLOAT = 'float'
+_NUM_NUM = 'num'
 
 def slots_of(path) -> dict:
     """The published row of the file at `path`, or {}."""
@@ -712,7 +716,7 @@ def float_field(cls, field) -> bool:
     for path in NUMBER_SLOTS:
         fields = NUMBER_SLOTS[path]['fields']
         if c in fields:
-            return f in fields[c] and fields[c][f] == 'float'
+            return f in fields[c] and fields[c][f] == _NUM_FLOAT
     return False
 
 
@@ -894,7 +898,7 @@ def _type_fields(sdef, fields: dict) -> None:
         if fields.get(name) != 'num':
             continue
         ann = f.type_ann
-        if isinstance(ann, str) and ann.strip() == 'float':
+        if isinstance(ann, str) and ann.strip() == _NUM_FLOAT:
             f.type_ann = N.NUMBER_UNION_ANN
             changed = True
     if changed:
