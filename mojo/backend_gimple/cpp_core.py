@@ -6272,13 +6272,14 @@ def _cpx_call_member(gen, e) -> Ex:
         args = [gen._cpp_expr(a) for a in e.args]
         _first_arg = 0
         if _is_classmethod:
-            # `Cls.cm(args)`: the `cls` receiver word is the class's
-            # type tag (or the 0 placeholder for a struct with no
-            # registered base, mirroring emit_exprs' class-as-value
-            # arm); the caller's arguments bind AFTER it, exactly as
-            # the cls-branch above prepends its `cls` local.
+            # `Cls.cm(args)`: the `cls` receiver word is the class's shared
+            # class handle (or the 0 placeholder for a struct with no
+            # registered base, mirroring emit_exprs' class-as-value arm);
+            # the caller's arguments bind AFTER it, exactly as the
+            # cls-branch above prepends its `cls` local.
             if _cls_struct in gen._struct_bases:
-                _recv = f"(int64_t){gimple_exprtypes._struct_type_id(_cls_struct)}LL"
+                _recv = (f"(int64_t)mojo_class_handle((int64_t)"
+                         f"{gimple_exprtypes._struct_type_id(_cls_struct)}LL)")
             else:
                 _recv = "(int64_t)0"
         elif _cls_mangled not in gen._static_methods:

@@ -466,6 +466,10 @@ static inline int mojo_fp_is_tag_construct(void *fp) {
     return fp && (uintptr_t)fp < (1ULL << 31)
         && mojo_tag_construct_registered((int64_t)(intptr_t)fp);
 }
+/* Forward declaration: the call helpers below (and the class-handle unwrap
+   the kw family / `mojo_fnptr_call_8` do) ask a class word for its tag;
+   the full declaration with its comment sits with the class-table block. */
+int64_t mojo_classobj_tag(int64_t w);
 /* A struct instance called as a callable dispatches to its type's
  * `__call__` (argparse's `action(parser, namespace, values, option)` in
  * `take_action`): when `word` is a tagged-struct instance whose class
@@ -564,6 +568,13 @@ static inline int64_t mojo_fnptr_call_7(void *fp, int64_t _a0, int64_t _a1, int6
 
 static inline int64_t mojo_fnptr_call_8(void *fp, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5, int64_t _a6, int64_t _a7) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_8(fp, 0, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7));
+    /* A class HANDLE: unwrap to its tag so the construction arms below bind
+       the call (a handle is not a code address; `mojo_classobj_call` takes
+       at most 7 positionals, so an 8-argument class call goes through the
+       tag construction registries like the kw family's unwrapped arms). */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
+    if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 8, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7, 0));
+    if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 8, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_8((MojoBoundMethod *)fp, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7));
     { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_8((MojoBoundMethod *)_bmw, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7)); }
     { int64_t _v[8]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; _v[7] = _a7; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 8, _v)); }
@@ -584,6 +595,11 @@ static inline int64_t mojo_fnptr_call_8(void *fp, int64_t _a0, int64_t _a1, int6
  * method-signature registry (`mojo_bound_method_call_kw_N` above) and the
  * bare-fnptr arm keeps dropping it, exactly as the pre-keyword helpers did. */
 static inline int64_t mojo_fnptr_call_kw_0(void *fp, void *kw) {
+    /* A class HANDLE (a static class's `cls`, a class value a dict
+     * stored): unwrap to its tag so the construction arms below bind the
+     * call exactly as a bare tag spelling always did -- a handle is not a
+     * code address, and the padded call at the end would jump to it. */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
     if (mojo_fp_is_dc_tag(fp)) return mojo_dc_construct_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_0(fp, kw);
@@ -592,6 +608,9 @@ static inline int64_t mojo_fnptr_call_kw_0(void *fp, void *kw) {
     return mojo_fnptr_call_padded(fp, 0, (int64_t *)0);
 }
 static inline int64_t mojo_fnptr_call_kw_1(void *fp, void *kw, int64_t a) {
+    /* A class HANDLE: unwrap to its tag so the construction arms below bind
+       the call (a handle is not a code address; see `mojo_fnptr_call_kw_0`). */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
     if (mojo_fp_is_dc_tag(fp)) return mojo_dc_construct_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_1(fp, kw, a);
@@ -600,6 +619,9 @@ static inline int64_t mojo_fnptr_call_kw_1(void *fp, void *kw, int64_t a) {
     { int64_t _v[1]; _v[0] = a; return mojo_fnptr_call_padded(fp, 1, _v); }
 }
 static inline int64_t mojo_fnptr_call_kw_2(void *fp, void *kw, int64_t a, int64_t b) {
+    /* A class HANDLE: unwrap to its tag so the construction arms below bind
+       the call (a handle is not a code address; see `mojo_fnptr_call_kw_0`). */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
     if (mojo_fp_is_dc_tag(fp)) return mojo_dc_construct_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_2(fp, kw, a, b);
@@ -608,6 +630,9 @@ static inline int64_t mojo_fnptr_call_kw_2(void *fp, void *kw, int64_t a, int64_
     { int64_t _v[2]; _v[0] = a; _v[1] = b; return mojo_fnptr_call_padded(fp, 2, _v); }
 }
 static inline int64_t mojo_fnptr_call_kw_3(void *fp, void *kw, int64_t a, int64_t b, int64_t c) {
+    /* A class HANDLE: unwrap to its tag so the construction arms below bind
+       the call (a handle is not a code address; see `mojo_fnptr_call_kw_0`). */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
     if (mojo_fp_is_dc_tag(fp)) return mojo_dc_construct_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, kw);
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_3(fp, kw, a, b, c);
@@ -616,6 +641,9 @@ static inline int64_t mojo_fnptr_call_kw_3(void *fp, void *kw, int64_t a, int64_
     { int64_t _v[3]; _v[0] = a; _v[1] = b; _v[2] = c; return mojo_fnptr_call_padded(fp, 3, _v); }
 }
 static inline int64_t mojo_fnptr_call_kw_4(void *fp, void *kw, int64_t a, int64_t b, int64_t c, int64_t d) {
+    /* A class HANDLE: unwrap to its tag so the construction arms below bind
+       the call (a handle is not a code address; see `mojo_fnptr_call_kw_0`). */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
     if (mojo_fp_is_dc_tag(fp)) return mojo_dc_construct_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, kw);
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_4(fp, kw, a, b, c, d);
@@ -625,6 +653,9 @@ static inline int64_t mojo_fnptr_call_kw_4(void *fp, void *kw, int64_t a, int64_
 }
 
 static inline int64_t mojo_fnptr_call_kw_5(void *fp, void *kw, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4) {
+    /* A class HANDLE: unwrap to its tag so the construction arms below bind
+       the call (a handle is not a code address; see `mojo_fnptr_call_kw_0`). */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
     if (mojo_fp_is_dc_tag(fp)) return mojo_dc_construct_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, kw);
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_5(fp, kw, _a0, _a1, _a2, _a3, _a4);
@@ -634,6 +665,9 @@ static inline int64_t mojo_fnptr_call_kw_5(void *fp, void *kw, int64_t _a0, int6
 }
 
 static inline int64_t mojo_fnptr_call_kw_6(void *fp, void *kw, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5) {
+    /* A class HANDLE: unwrap to its tag so the construction arms below bind
+       the call (a handle is not a code address; see `mojo_fnptr_call_kw_0`). */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
     if (mojo_fp_is_dc_tag(fp)) return mojo_dc_construct_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, kw);
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_6(fp, kw, _a0, _a1, _a2, _a3, _a4, _a5);
@@ -643,6 +677,9 @@ static inline int64_t mojo_fnptr_call_kw_6(void *fp, void *kw, int64_t _a0, int6
 }
 
 static inline int64_t mojo_fnptr_call_kw_7(void *fp, void *kw, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5, int64_t _a6) {
+    /* A class HANDLE: unwrap to its tag so the construction arms below bind
+       the call (a handle is not a code address; see `mojo_fnptr_call_kw_0`). */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
     if (mojo_fp_is_dc_tag(fp)) return mojo_dc_construct_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, kw);
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_7(fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6);
@@ -652,6 +689,9 @@ static inline int64_t mojo_fnptr_call_kw_7(void *fp, void *kw, int64_t _a0, int6
 }
 
 static inline int64_t mojo_fnptr_call_kw_8(void *fp, void *kw, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5, int64_t _a6, int64_t _a7) {
+    /* A class HANDLE: unwrap to its tag so the construction arms below bind
+       the call (a handle is not a code address; see `mojo_fnptr_call_kw_0`). */
+    if (mojo_is_classobj((int64_t)(intptr_t)fp)) fp = (void *)(intptr_t)mojo_classobj_tag((int64_t)(intptr_t)fp);
     if (mojo_fp_is_dc_tag(fp)) return mojo_dc_construct_words((int64_t)(intptr_t)fp, 8, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7, kw);
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 8, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_8(fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
@@ -2437,6 +2477,13 @@ void    mojo_class_delattr(int64_t tag, char *name);
 #define MOJO_INSTOBJ_MAGIC 0x4d494e31LL   /* an instance of a run-time class */
 #define MOJO_CLASSOBJ_MAGIC 0x4d434f31LL   /* inside the 31-bit range mojo_read_type_tag_safe accepts */
 int64_t mojo_type_new(char *name);
+/* THE class value of a STATIC class: a shared, registered handle for its type
+ * tag (0 for a tag outside the static range). A class word is a heap handle or
+ * a builtin-type handle and never a bare integer, so an integer equal to a
+ * registered tag cannot be read as the class anywhere a word is asked what it
+ * is. Every class-as-value lowering hands this out; `mojo_type_of` answers it
+ * for a struct instance. */
+int64_t mojo_class_handle(int64_t tag);
 void    mojo_type_add_base(int64_t cls, int64_t base);
 void    mojo_type_set_meta(int64_t cls, int64_t meta);
 void    mojo_type_add_bases_from_list(int64_t cls, MojoList *bases);
@@ -2459,9 +2506,10 @@ int64_t mojo_type_of(int64_t w);
  * statically. A handle prints as CPython's `<class 'NAME'>` and compares
  * by identity -- one handle per kind. */
 int64_t mojo_builtin_type_handle(char *name);
-/* CPython's `<class 'NAME'>` text for a class word (builtin type handle,
- * run-time class handle, or static class tag): a fresh block the caller owns,
- * NULL when the word is not a class. */
+/* CPython's `<class 'NAME'>` text for a class word (builtin type handle, or
+ * a class handle -- run-time or a static class's shared `mojo_class_handle`):
+ * a fresh block the caller owns, NULL when the word is not a class. A bare
+ * integer word is never a class word. */
 char *mojo_type_word_repr(int64_t w);
 int64_t mojo_classobj_tag(int64_t w);
 void    mojo_classobj_setattr(int64_t cls, char *name, int64_t word);
@@ -3520,7 +3568,6 @@ void mojo_cstr_or_int_release(int64_t orig, char *s);
 /* `str(v)` for an Int-kinded word: a FRESH heap copy of the conversion, owned
    by the caller (free it once its one use is done). See the .c comment. */
 char *mojo_str_word_fresh(int64_t v);
-char *mojo_str_declared_int(int64_t v);
 /* `str(v)` for a REFS-ONLY word (stage 5c rule 1): 0 IS None, every other word
    is its own kind's spelling. A FRESH heap copy, owned by the caller. */
 char *mojo_word_str_or_none(int64_t v);
