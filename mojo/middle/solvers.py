@@ -695,7 +695,9 @@ class DispatchSolver:
         for pattern_id, pattern in self.dispatch_patterns.items():
             if not pattern.possible_callees:
                 continue
-            callee_key = frozenset(pattern.possible_callees)
+            # A string, not a frozenset: the self-built compiler has only the
+            # one (unhashable) set type, and raised TypeError on the lookup.
+            callee_key = '\n'.join(sorted(pattern.possible_callees))
             if callee_key not in tables_by_callees:
                 table_name = self._generate_table_name(pattern_id, pattern)
                 table = DispatchTable(name=table_name, pattern_id=pattern_id, dispatch_type='FUNC_POINTER')
