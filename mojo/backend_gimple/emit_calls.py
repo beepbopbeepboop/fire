@@ -6927,6 +6927,15 @@ def _nested_function_def(gen, name: str):
     return getattr(_ci, 'inner_def', None)
 
 
+def _is_local_nested_def(gen, name: str) -> bool:
+    """Is `name` a def nested in the function being generated? It shadows any
+    module-level or imported function of that name, and the closure path binds
+    its arguments."""
+    _all: dict = getattr(gen, '_all_closures', None) or {}
+    _outer: str = _enclosing_outer_name(gen)
+    return _outer in _all and name in (_all[_outer] or {})
+
+
 def _root_function_def(gen, name: str) -> FunctionDef:
     """The one top-level FunctionDef a call to NAME reaches, or None.
 
@@ -6943,6 +6952,8 @@ def _root_function_def(gen, name: str) -> FunctionDef:
                     and not getattr(st, 'comptime_params', None)):
                 hits.append(st)
         return hits
+    if _is_local_nested_def(gen, name):
+        return _nested_function_def(gen, name)
     found = _scan(getattr(gen, '_current_module_stmts', None) or [], name)
     if not found:
         _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}
@@ -20386,6 +20397,10 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     # `len(_names)` below dereferenced it (SIGSEGV on the first bare call to a
     # builtin such as `print`).
     if fname_raw not in gen._func_param_names:
+        return ''
+    # `_func_param_names` is keyed by the bare name, so for a shadowing nested
+    # def it holds the OTHER function's parameters.
+    if _is_local_nested_def(gen, fname_raw):
         return ''
     _names: list = gen._func_param_names[fname_raw]
     # `_func_param_names` is built from THIS module's `all_functions`, so a
