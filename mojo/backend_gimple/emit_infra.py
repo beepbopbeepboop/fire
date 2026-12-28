@@ -12481,7 +12481,17 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     # this point is what every read of the target resolves against.
     _iv_has_kinds = (gen._word_has_slot_kinds(_iv)
                      or gen._word_has_slot_kinds(_as_str(_iv)))
-    elem = 'int64_t' if _iv_has_kinds else _as_str(gen._elem_of(_iv))
+    # Mirror _gen_for_list's conservative fallback: a list whose element type
+    # the codegen does not know may hold doubles/strs/mixed values. The plain
+    # int read returns raw IEEE bits for doubles and raw pointer words for
+    # strs; the boxed tagged read answers each slot by the kind the list
+    # recorded at runtime (and a list with no kinds row yields the same word
+    # as the plain read). The for-loop takes this path; the comprehension must
+    # too, or a top-level mixed list whose kinded-ness was not propagated to
+    # the loaded temp is misread as ints.
+    _unknown_elem = _as_str(_iv) not in gen._elem_types
+    _mkv = _iv_has_kinds or _unknown_elem
+    elem = 'int64_t' if _mkv else _as_str(gen._elem_of(_iv))
     # The TUPLE arm above already binds its slots with `_compr_bind_target`
     # and restores them at its own `return`, so this arm uses the same pair
     # rather than a bare `_declare_var(force=...)`. One reason, which the
@@ -12522,7 +12532,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
     suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, _iv))
-    if _iv_has_kinds and gimple_ctypes.TypeLattice.is_word(gen._type_of(_as_str(gen0.target))):
+    if _mkv and gimple_ctypes.TypeLattice.is_word(gen._type_of(_as_str(gen0.target))):
         # a list that carries its own per-slot kinds: read each slot as the box
         # the runtime hands back (a float / str slot is boxed), exactly as the
         # `for` statement over such a list does, so the target IS the element

@@ -3390,6 +3390,7 @@ char *mojo_bool_to_str(int b);
  * a real prototype both compilers accept. */
 int mojo_type(int obj);
 int mojo_hasattr(int obj, char *attr);
+int mojo_word_container_hasattr(int64_t w, char *attr);
 int mojo_getattr(int obj, char *attr);
 /* Real per-object dynamic-attribute storage (see mojo_obj_getattr's own
  * doc comment in fire_runtime.c) — no longer a no-op. */

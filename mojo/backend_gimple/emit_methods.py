@@ -2483,25 +2483,43 @@ def _is_frame_expr(gen, node) -> bool:
 
 
 def _lower_sys_exit(gen, node) -> tuple:
-    """`sys.exit([status])`: leave the process, as the `exit()` builtin does.
+    """`sys.exit([status])`: raise SystemExit so try/except/finally run.
 
-    No argument and None mean 0, a number is the status, anything else is
-    printed to stderr with status 1. `SystemExit` cannot be caught."""
-    status = '0'
-    if node.args and not gen._is_none_literal(node.args[0]):
-        at, av = gen.lower_expr(node.args[0])
-        if gimple_ctypes.TypeLattice.is_int_word_or_bool(at):
-            # `sys.exit(main())`: a None box reads as 0.
-            word = gen._call_expr('int64_t', 'mojo_box_int',
-                                  [('int64_t', gen._to_int64(at, av))])
-            status = gen._cast('int', word)
-        else:
-            msg = gen._stringify_value(at, av)
-            gen._emit_call('void', '', 'mojo_print_stderr', [('char *', msg)])
-            end = gen._new_val('char *', gen._emit_string_literal('\n'))
-            gen._emit_call('void', '', 'mojo_print_stderr', [('char *', end)])
-            status = '1'
-    gen._rt_void('exit', [status])
+    No argument and None mean exit code 0, a number is the code, anything else
+    is a message (uncaught: printed to stderr, exit 1) -- matching CPython. The
+    exception is raised (not a process exit) so `except SystemExit` catches it
+    and `finally` blocks run; an uncaught SystemExit is turned into the right
+    process exit by mojo_raise's uncaught-exception path."""
+    from mojo.backend_gimple.emit_calls import _build_exc_text
+    exc_tid = f"{gen._exc_type_id('SystemExit')}"
+    if not node.args or gen._is_none_literal(node.args[0]):
+        # No-arg / None: code is None, str(e) is '', uncaught exits 0.
+        gen._rt_void('mojo_exc_set_empty', [exc_tid])
+        gen._void_call('mojo_exc_value_set', [('int64_t', gen._new_val('int64_t', '(int64_t)0'))])
+        gen._rt_void('mojo_raise', [])
+        return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
+
+    at, av = gen.lower_expr(node.args[0])
+    if gimple_ctypes.TypeLattice.is_int_word_or_bool(at):
+        # `sys.exit(main())`: a None box reads as 0.
+        word = gen._call_expr('int64_t', 'mojo_box_int',
+                              [('int64_t', gen._to_int64(at, av))])
+        code = gen._cast('int', word)
+        msg_v = gen._stringify_value(at, av, node.args[0])
+        exc_text = _build_exc_text(gen, 'SystemExit', msg_v)
+        gen._rt_void('mojo_exc_type_set', [exc_tid])
+        gen._rt_void('mojo_exc_obj_set', [exc_text])
+        gen._rt_void('mojo_exc_msg_set', [exc_text])
+        gen._void_call('mojo_exc_value_set', [('int64_t', gen._cast('int64_t', code))])
+    else:
+        # String/other code: uncaught prints the message to stderr and exits 1.
+        msg_v = gen._stringify_value(at, av, node.args[0])
+        exc_text = _build_exc_text(gen, 'SystemExit', msg_v)
+        gen._rt_void('mojo_exc_type_set', [exc_tid])
+        gen._rt_void('mojo_exc_obj_set', [exc_text])
+        gen._rt_void('mojo_exc_msg_set', [exc_text])
+        # no exc_value: the uncaught handler treats this as a string code.
+    gen._rt_void('mojo_raise', [])
     return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
 
 

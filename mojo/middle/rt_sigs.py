@@ -1351,6 +1351,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_vararg_fn_new': ['MojoVarargFn *', 'void *', 'void *', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_word_as_list': ['MojoList *', 'int64_t'],
     'mojo_word_as_text': ['char *', 'int64_t'],
+    'mojo_word_container_hasattr': ['int', 'int64_t', 'char *'],
     'mojo_word_contains': ['int', 'int64_t', 'int64_t'],
     'mojo_word_cstr_value': ['char *', 'int64_t'],
     'mojo_word_eq': ['int', 'int64_t', 'int64_t'],

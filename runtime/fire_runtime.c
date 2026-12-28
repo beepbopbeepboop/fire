@@ -981,6 +981,9 @@ extern char *_mojo_exc_msg;
 extern void *_mojo_exc_obj;
 void _mojo_tb_snapshot(void);
 
+static int64_t _mojo_exc_value_word = 0;
+static int _mojo_exc_value_present = 0;
+
 void mojo_raise(void)
 {
     /* _mojo_exc_top < 0 means no enclosing try/with is active — either a
@@ -992,13 +995,26 @@ void mojo_raise(void)
      * previously a silent memory corruption that only crashed much later,
      * far from the real cause. Fail loudly and immediately instead. */
     if (_mojo_exc_top < 0) {
+        const char *cls = mojo_exc_class_name(mojo_exc_type_get());
+        const char *msg = mojo_exc_msg_get();
+        /* SystemExit is not an "unhandled exception" in CPython: it exits the
+         * process with its code. sys.exit() now raises SystemExit (so try/except
+         * and finally run), and this is where an uncaught SystemExit lands.
+         * An int/None/no-arg code is carried in the exc value slot (present);
+         * a string/other code has no int value and is printed to stderr. */
+        if (cls && strcmp(cls, "SystemExit") == 0) {
+            if (_mojo_exc_value_present) {
+                exit((int)_mojo_exc_value_word);
+            } else {
+                fprintf(stderr, "%s\n", msg ? msg : "");
+                exit(1);
+            }
+        }
         /* The uncaught form is CPython's traceback last line: "<Class>:
          * <detail>", or the class name alone when the detail is empty
          * (`raise StopIteration`). The stored message is the bare detail
          * (`str(e)`), so the class name is rebuilt from the tag here —
          * the one place the uncaught form is printed. */
-        const char *cls = mojo_exc_class_name(mojo_exc_type_get());
-        const char *msg = mojo_exc_msg_get();
         if (cls && msg && *msg)
             fprintf(stderr, "Unhandled exception: %s: %s\n", cls, msg);
         else if (cls)
@@ -1121,9 +1137,8 @@ MojoList *mojo_exc_args(void *obj) {
 int64_t _mojo_exc_type = 0;
 /* The value a `StopIteration` carries (`raise StopIteration(5)`, a generator's `return 5`, a
  * coroutine's result): a word set AFTER mojo_exc_type_set (which clears it, so a later unrelated
- * raise never inherits it). `ex.value` reads it; absent means None. */
-static int64_t _mojo_exc_value_word = 0;
-static int _mojo_exc_value_present = 0;
+ * raise never inherits it). `ex.value` reads it; absent means None.
+ * Also used for SystemExit's integer exit code (sys.exit / raise SystemExit). */
 void mojo_exc_type_set(int64_t type_id) { _mojo_exc_type = type_id; _mojo_exc_value_present = 0; }
 void mojo_exc_value_set(int64_t w) { _mojo_exc_value_word = w; _mojo_exc_value_present = 1; }
 int64_t mojo_exc_value_get(void) { return _mojo_exc_value_present ? _mojo_exc_value_word : mojo_box_none(); }
@@ -18855,6 +18870,64 @@ int mojo_hasattr(int obj, char *attr) {
        and field list. Used by hasattr() in tests. */
     (void)attr;
     return obj != 0 ? 1 : 0;
+}
+
+int mojo_word_container_hasattr(int64_t w, char *attr) {
+    /* hasattr(name, attr) on a word of unknown kind (e.g. an element of a
+       mixed list) used to answer False because the static container-method
+       shortcut only fired when the object's C type was already a container
+       pointer. Ask the runtime whether `w` is a container kind and whether
+       `attr` is one of the builtin container methods. Returns 1 (yes), 0
+       (container, no), or -1 (not a container -- caller falls through to the
+       struct dispatch). */
+    if (attr == NULL) return -1;
+    int is_container = 0;
+    if (mojo_is_boxed(w)) {
+        char k = ((MojoBox *)(intptr_t)w)->kind;
+        if (k == 'l' || k == 'p' || k == 's') is_container = 1;
+    }
+    if (!is_container) {
+        if (mojo_is_registered_list(w)) is_container = 1;
+        if (mojo_is_registered_dict(w)) is_container = 1;
+        if (mojo_is_registered_set(w)) is_container = 1;
+        if (mojo_is_registered_bytes(w)) is_container = 1;
+        if (mojo_boxed_is_str(w)) is_container = 1;
+    }
+    if (!is_container) return -1;
+    /* Determine the specific container kind so method names are not shared
+       across kinds (e.g. `get` is a dict method, not a str method). */
+    int kind = 0; /* 1 list, 2 dict, 3 set, 4 str, 5 bytes */
+    if (mojo_is_boxed(w)) {
+        char k = ((MojoBox *)(intptr_t)w)->kind;
+        if (k == 'l') kind = 1;
+        else if (k == 'p') kind = 4;
+        else if (k == 's') kind = 5;
+    }
+    if (kind == 0) {
+        if (mojo_is_registered_dict(w)) kind = 2;
+        else if (mojo_is_registered_set(w)) kind = 3;
+        else if (mojo_is_registered_bytes(w)) kind = 5;
+        else if (mojo_boxed_is_str(w)) kind = 4;
+        else kind = 1; /* registered list / tuple / list-subclass */
+    }
+    if (kind == 1) { /* list */
+        const char *ms[] = {"append","extend","sort","reverse","clear",
+            "insert","copy","pop","index","count","remove"};
+        for (size_t i=0;i<sizeof(ms)/sizeof(ms[0]);i++) if(!strcmp(ms[i],attr)) return 1;
+    } else if (kind == 2) { /* dict */
+        const char *ms[] = {"keys","values","items","get","update","pop",
+            "clear","copy"};
+        for (size_t i=0;i<sizeof(ms)/sizeof(ms[0]);i++) if(!strcmp(ms[i],attr)) return 1;
+    } else if (kind == 3) { /* set */
+        const char *ms[] = {"add","discard","remove","clear","copy","pop"};
+        for (size_t i=0;i<sizeof(ms)/sizeof(ms[0]);i++) if(!strcmp(ms[i],attr)) return 1;
+    } else if (kind == 4 || kind == 5) { /* str / bytes */
+        const char *ms[] = {"startswith","endswith","strip","lstrip","rstrip",
+            "split","join","replace","find","lower","upper","format","encode",
+            "count","index","rfind","rindex","copy"};
+        for (size_t i=0;i<sizeof(ms)/sizeof(ms[0]);i++) if(!strcmp(ms[i],attr)) return 1;
+    }
+    return 0;
 }
 
 /* A genuine C-string pointer always lands in the userspace-heap/static
