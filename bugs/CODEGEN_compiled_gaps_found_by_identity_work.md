@@ -14,6 +14,10 @@ Both compilers share these, so they never show as a dump difference.
    runtime check.
 5. An integer 0 in a word of unknown kind answers `is None` as True.
 6. `except SystemExit` and `finally` do not run on `sys.exit`.
+7. `slots = cseen[g]` where `cseen`'s recorded value type is a plain word:
+   `slots[p]` is then compiled as list indexing and segfaults when `slots` is a
+   dict. Shape: an unannotated `classify(cseen)` called with a dict of dicts
+   built by `setdefault`. (The unknown-key half of this is fixed.)
 
 Next step: one `tools/ratchet_cases/` program per item, then fix them one at a time.
 

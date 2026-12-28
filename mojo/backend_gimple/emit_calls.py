@@ -23245,6 +23245,10 @@ def _ls_dict(gen, idx_type, iv, ov, key_node=None) -> tuple[str, str]:
     _word_key = gen._kw_key_src.get(_as_str(iv))
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', ov), (idx_type, iv)])
     if _word_key is not None:
+        # The value's kind is as unknown as on the other arms: without the dyn
+        # mark a later `v[k]` guessed a list and indexed with the boxed key
+        # (SIGSEGV). No `_dsr` record here, per the note above.
+        _mark_unknown_dict_value(gen, ov, t)
         _record_dict_read_src(gen, t, ov, _word_key, 'int64_t')
     elif key_node is not None and gimple_ctypes.TypeLattice.is_cstr(idx_type) \
             and ginf.is_fresh_container_operand(gen, key_node, iv):
