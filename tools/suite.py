@@ -5630,8 +5630,7 @@ test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
      extra=['mojo/backend_gimple/emit_calls.py', 'mojo/backend_gimple/emit_exprs.py',
             'mojo/backend_gimple/emit_methods.py', 'tools/extract_arm.py'],
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
-     disabled='bugs/gate-arms-extracted.md')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
 test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
      extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
             'gimple_codegen.py', 'tools/extract_arm.py'],
