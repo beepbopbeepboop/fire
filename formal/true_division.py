@@ -2166,7 +2166,9 @@ class _Source:
 def _copy_name(path, name, told=""):
     stem = "".join(c if c.isalnum() else "_"
                    for c in path.rsplit("/", 1)[-1][:-3])
-    return f"_fire_from_{stem}_{name}{told}"
+    # A method's key names its class too (`Box.use`); the copy is one name.
+    safe = "".join(c if c.isalnum() else "_" for c in name)
+    return f"_fire_from_{stem}_{safe}{told}"
 
 
 def _declared_name(s):
@@ -2193,6 +2195,14 @@ def _copied(path, name, told=""):
             continue
         source = files.get(at) or files.setdefault(at, _Source(at))
         s = source.there.get(n)
+        if s is None and "." in n:
+            # A method, keyed as its class names it: `Box.use` is the method
+            # `use` of the class `Box`.
+            cls, member = n.split(".", 1)
+            st = source.there.get(cls)
+            if st is not None:
+                s = next((m for m in M.struct_methods(st)
+                          if m.name == member), None)
         found = None if s is None else _needs(
             s, source, _COPIED_EARLY if told else _COPIED_CALLS)
         if found is None:
@@ -2236,7 +2246,10 @@ def _copied(path, name, told=""):
                     else:
                         renamed.append(d)
                 n.decorators = renamed
-        s.name = _copy_name(at, s.name, told)
+        # The copy takes the name it was looked up by: a method's key names
+        # its class too (`Box.use`), and two classes' same-named methods are
+        # two copies.
+        s.name = _copy_name(at, _n, told)
         if isinstance(s, F.FunctionDef):
             s._from_library = True
         texts = list(s.body) if isinstance(s, F.FunctionDef) else [
@@ -2294,6 +2307,12 @@ def _needs(s, source, calls=_COPIED_CALLS):
                 return None
             if d in source.there or d in source.imported:
                 needs.append(d)
+            elif d == "staticmethod":
+                # A hint that selects how a method binds its receiver, and the
+                # copy is a function of this unit's own with no receiver to
+                # bind: the hint rides along inert (`COMPILE_TIME_DECORATOR_NAMES`
+                # is why no executor applies it and no refusal stands).
+                continue
             else:
                 return None
         own = {p[0].lstrip("*") for p in fn.params} | {s.name}
@@ -2387,10 +2406,28 @@ def _given_kind(held) -> str:
     return "0"
 
 
+def _classmethod(fn) -> bool:
+    """Whether another unit's `fn` is a `classmethod` of its class: a copy
+    made for a call `obj.m(...)` would take the object for the class, so
+    `_bring_in` refuses it rather than copy it."""
+    return _abi_of(fn).is_method(fn) and any(
+        "classmethod" in str(d) for d in getattr(fn, "decorators", ()))
+
+
+def _bound_method(fn) -> bool:
+    """Whether a call `obj.m(...)` reaches another unit's method `fn` with the
+    receiver implicit: a method of its class that is neither a `staticmethod`,
+    whose first parameter is an ordinary one, nor a `classmethod`."""
+    return _abi_of(fn).is_method(fn) and not any(
+        kind in str(d) for d in getattr(fn, "decorators", ())
+        for kind in ("staticmethod", "classmethod"))
+
+
 def _typed_given(unit, call, scope) -> str:
     """Which parameters `call` hands a string or a container to, as the end of a
     name, where the function is another Python unit's, declares none of them and
-    reads one. "" for any other call."""
+    reads one. A method's receiver is not one of the call's arguments, so its
+    parameter is skipped. "" for any other call."""
     fn = unit.callee(call, scope)
     if not isinstance(fn, F.FunctionDef) or fn.name == "__init__" \
             or getattr(fn, "_home_path", None) is None or any(
@@ -2398,7 +2435,7 @@ def _typed_given(unit, call, scope) -> str:
                 for a in call.args):
         return ""
     shape = M.function_param_shape(fn)
-    given = [*zip(shape.fixed, call.args),
+    given = [*zip(shape.fixed[1 if _bound_method(fn) else 0:], call.args),
              *((p, v) for k, v in call.kwargs for p in shape.fixed
                if p[0] == k)]
     kinds = {name: _given_kind(unit.of(v)) for (name, ann), v in given
@@ -2413,10 +2450,11 @@ def _typed_given(unit, call, scope) -> str:
 
 def bring_texts_in(whole) -> None:
     """A library's `def f(a, b): return a + b` adds two words, and its
-    `a == b` compares them. A call that hands it strings or containers is made
-    to a copy of it here, where their kinds are known."""
+    `a == b` compares them. A call that hands it strings or containers — to a
+    function, or to a class's method — is made to a copy of it here, where
+    their kinds are known."""
     tried = {}
-    while whole.python and whole.foreign():
+    while whole.python and (whole.foreign() or whole.foreign_structs):
         if not _bring_in(whole.unit(), tried, early=True):
             return
         whole.again()
@@ -2439,8 +2477,7 @@ def _bring_in(unit, tried, early=False) -> bool:
                     and _typed_given(unit, n, scope)
                 if told:
                     fn = unit.callee(n, scope)
-                    if not MV.is_accessor(fn.name) \
-                            and not _abi_of(fn).is_method(fn):
+                    if not MV.is_accessor(fn.name) and not _classmethod(fn):
                         wanted.append((n, fn, fn._home_path, False, told))
                     else:
                         M.give_way()    # it takes the address for a number
@@ -2477,7 +2514,7 @@ def _bring_in(unit, tried, early=False) -> bool:
             wanted.append((n, fn, path, st is not None, ""))
     changed, placed = False, set()
     for call, fn, path, is_class, told in wanted:
-        name = fn.name
+        name = fn._home_name if _abi_of(fn).is_method(fn) else fn.name
         key = (path, name, told)
         if key not in tried:
             held = _copied(path, name, told)
@@ -2497,6 +2534,10 @@ def _bring_in(unit, tried, early=False) -> bool:
         changed = True
         placed.add(key)
         if not is_class:
+            if _bound_method(fn):
+                # The receiver the call leaves implicit becomes the copy's
+                # first argument.
+                call.args = [call.func.obj, *call.args]
             call.func = _at(call, F.IdentExpr, name=new)
             continue
         for n in _everything(unit.stmts):
