@@ -9185,6 +9185,26 @@ def _gen_stmt_RaiseStmt(gen, node):
         # `raise StopIteration(x)`: `ex.value` is x (set AFTER the type, which clears it).
         if _orig_t and not gimple_ctypes.TypeLattice.is_double(_orig_t):
             gen._void_call('mojo_exc_value_set', [('int64_t', gen._to_int64(_orig_t, _orig_v))])
+    if exc_name == 'SystemExit' and not _struct_exc:
+        # SystemExit carries its exit code for the uncaught handler (mojo_raise).
+        # An int/bool code, or no-arg/None, exits with that code (None/no-arg => 0);
+        # a string/other code means "print message, exit 1". Store the int code in
+        # exc_value (after the type set, which clears it) so mojo_raise can tell
+        # them apart. sys.exit() is lowered to raise SystemExit, so this is what
+        # makes uncaught sys.exit(3) exit 3 rather than print a traceback.
+        if msg_arg is None or gen._is_none_literal(msg_arg):
+            gen._void_call('mojo_exc_value_set', [('int64_t', gen._new_val('int64_t', '(int64_t)0'))])
+        elif _orig_t and (gimple_ctypes.TypeLattice.is_int_word(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_c_int(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_bool(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_i8(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_i16(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_i32(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_u8(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_u16(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_u32(_orig_t)
+                          or gimple_ctypes.TypeLattice.is_uword(_orig_t)):
+            gen._void_call('mojo_exc_value_set', [('int64_t', gen._to_int64(_orig_t, _orig_v))])
     if _has_text:
         # The message must OUTLIVE the raise. An f-string / concatenation is
         # a fresh heap temp (and a message held in a local is owned by its

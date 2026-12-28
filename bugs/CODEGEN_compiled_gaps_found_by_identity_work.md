@@ -2,7 +2,7 @@
 
 Both compilers share these, so they never show as a dump difference.
 
-## Status 2026-12-28: items 1, 3, 4, 5, 7 fixed (partial)
+## Status 2026-12-28: items 1, 3, 4, 5, 6, 7 fixed (partial)
 
 1. FIXED (2026-12-28). A comprehension with two `for` clauses where the first
    is `enumerate(...)`: the second clause's loop variable and its attribute
@@ -30,11 +30,24 @@ Both compilers share these, so they never show as a dump difference.
    box kind (`mojo_word_is_none`). Named quick test:
    `tools/ratchet_cases/mixed_list_int_zero_is_not_none.py` (passes, matches
    CPython).
-6. `except SystemExit` and `finally` do not run on `sys.exit`.
+6. FIXED (2026-12-28). `except SystemExit` and `finally` now run on `sys.exit()`.
+   Root cause: `_lower_sys_exit` (`mojo/backend_gimple/emit_methods.py`) called
+   the C process `exit()` directly, bypassing Python exception handling, so no
+   `except SystemExit` or `finally` could run. Fix: `sys.exit()` now raises a
+   `SystemExit` exception (carrying the int/None code in the exc value slot and
+   the message text, or a string code as message-only) so normal try/except/finally
+   unwinding applies. `mojo_raise()` (`runtime/fire_runtime.c`) treats an uncaught
+   `SystemExit` as a process exit (int/None/no-arg code => exit with that code;
+   string/other code => print message to stderr and exit 1), matching CPython.
+   The raise lowering also stores the SystemExit int/None code in the exc value
+   so uncaught `raise SystemExit(N)` exits N. Named quick test:
+   `test_codegen_sys_exit_catchable.py`.
 7. FIXED (2026-12-28). `slots = cseen[g]` where `cseen`'s recorded value type is a plain word:
    `slots[p]` is then compiled as list indexing and segfaults when `slots` is a
    dict. Root cause: `_ls_scalar_word` only took its runtime-dispatch (mojo_word_subscript) path for dyn words or tagged words, so a word that was not marked dyn (because its dict's value type was recorded as a plain word) fell through to the list path and reinterpreted the dict as a MojoList. Fix: take the runtime-dispatch path for any word that is not a proven plain int. Named quick test: test_codegen_compiled_gaps_identity.py (dict_slot_read_unknown_kind_key).
 
-Next step: items 2 (printing a comprehension over [1.5, 'one', 'two'] passed into a function segfaults) and 6 (except SystemExit / finally on sys.exit) remain; item 6 needs sys.exit to raise a catchable SystemExit carrying an integer code.
+Next step: item 2 remains (printing a comprehension over `[1.5, 'one', 'two']` passed into a function segfaults). Reproduce with a `tools/ratchet_cases/` program, then fix.
 
-Done when: every case matches CPython.
+## Done when
+
+`test_codegen_sys_exit_catchable.py` passes and item 2 has a named quick test that passes (matching CPython).

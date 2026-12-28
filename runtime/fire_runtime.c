@@ -981,6 +981,9 @@ extern char *_mojo_exc_msg;
 extern void *_mojo_exc_obj;
 void _mojo_tb_snapshot(void);
 
+static int64_t _mojo_exc_value_word = 0;
+static int _mojo_exc_value_present = 0;
+
 void mojo_raise(void)
 {
     /* _mojo_exc_top < 0 means no enclosing try/with is active — either a
@@ -992,13 +995,26 @@ void mojo_raise(void)
      * previously a silent memory corruption that only crashed much later,
      * far from the real cause. Fail loudly and immediately instead. */
     if (_mojo_exc_top < 0) {
+        const char *cls = mojo_exc_class_name(mojo_exc_type_get());
+        const char *msg = mojo_exc_msg_get();
+        /* SystemExit is not an "unhandled exception" in CPython: it exits the
+         * process with its code. sys.exit() now raises SystemExit (so try/except
+         * and finally run), and this is where an uncaught SystemExit lands.
+         * An int/None/no-arg code is carried in the exc value slot (present);
+         * a string/other code has no int value and is printed to stderr. */
+        if (cls && strcmp(cls, "SystemExit") == 0) {
+            if (_mojo_exc_value_present) {
+                exit((int)_mojo_exc_value_word);
+            } else {
+                fprintf(stderr, "%s\n", msg ? msg : "");
+                exit(1);
+            }
+        }
         /* The uncaught form is CPython's traceback last line: "<Class>:
          * <detail>", or the class name alone when the detail is empty
          * (`raise StopIteration`). The stored message is the bare detail
          * (`str(e)`), so the class name is rebuilt from the tag here —
          * the one place the uncaught form is printed. */
-        const char *cls = mojo_exc_class_name(mojo_exc_type_get());
-        const char *msg = mojo_exc_msg_get();
         if (cls && msg && *msg)
             fprintf(stderr, "Unhandled exception: %s: %s\n", cls, msg);
         else if (cls)
@@ -1121,9 +1137,8 @@ MojoList *mojo_exc_args(void *obj) {
 int64_t _mojo_exc_type = 0;
 /* The value a `StopIteration` carries (`raise StopIteration(5)`, a generator's `return 5`, a
  * coroutine's result): a word set AFTER mojo_exc_type_set (which clears it, so a later unrelated
- * raise never inherits it). `ex.value` reads it; absent means None. */
-static int64_t _mojo_exc_value_word = 0;
-static int _mojo_exc_value_present = 0;
+ * raise never inherits it). `ex.value` reads it; absent means None.
+ * Also used for SystemExit's integer exit code (sys.exit / raise SystemExit). */
 void mojo_exc_type_set(int64_t type_id) { _mojo_exc_type = type_id; _mojo_exc_value_present = 0; }
 void mojo_exc_value_set(int64_t w) { _mojo_exc_value_word = w; _mojo_exc_value_present = 1; }
 int64_t mojo_exc_value_get(void) { return _mojo_exc_value_present ? _mojo_exc_value_word : mojo_box_none(); }
