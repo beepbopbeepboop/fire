@@ -7565,7 +7565,7 @@ def _lc_hasattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if isinstance(node.args[1], gimple_ctypes.StringLiteral):
         _attr_name = _as_str(node.args[1].value)
         _wh = gen._rt_call('int', 'mojo_word_container_hasattr',
-                           [ov, av])
+                           [gen._to_int64(ot, ov), av])
     build.assign(gen, f'_mojo_getattr_missed', f'0')
     build.assign(gen, f'_mojo_getattr_nothrow', f'1')
     # The name goes through the call's own argument coercion, as in
@@ -7576,9 +7576,23 @@ def _lc_hasattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     build.assign(gen, f'_mojo_getattr_nothrow', f'0')
     _missed = gen._new_val('int', '_mojo_getattr_missed')
     _generic = gen._cmp(_missed, '==', '0')
-    if _wh is not None:
-        return '_Bool', gen._new_val('_Bool', f'({_wh} >= 0) ? ({_wh} != 0) : {_generic}')
-    return '_Bool', _generic
+    if _wh is None:
+        return '_Bool', _generic
+    # Two blocks, not `a ? b : c`: `__GIMPLE` has no conditional expression.
+    _res = gen._new_temp('_Bool')
+    _is_container = gen._cmp(_wh, '>=', '0')
+    _bb_container = gen._new_bb()
+    _bb_generic = gen._new_bb()
+    _bb_join = gen._new_bb()
+    gen._cond_goto(_is_container, _bb_container, _bb_generic)
+    gen._emit_label(_bb_container)
+    gen._copy(_res, gen._cmp(_wh, '!=', '0'))
+    gen._goto(_bb_join)
+    gen._emit_label(_bb_generic)
+    gen._copy(_res, _generic)
+    gen._goto(_bb_join)
+    gen._emit_label(_bb_join)
+    return '_Bool', _res
 
 
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:

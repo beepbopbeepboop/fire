@@ -14,6 +14,15 @@ OUT=${1:?usage: tools/identity_round.sh OUT_DIR}
 mkdir -p "$OUT/smoke"
 OUT=$(cd "$OUT" && pwd)
 
+# One minute per module against half an hour per build: GIMPLE syntax errors
+# first. A module the compiler refuses to dump on its own is not one.
+python3 tools/memslot.py --gb 24 --minutes 60 --label identity-gimple -- \
+    python3 tools/gimple_check.py > "$OUT/gimple.log" 2>&1
+if grep -E "^ .*error:" "$OUT/gimple.log" | grep -vq "dump failed"; then
+    echo "GCC REJECTS THE GENERATED C, not building: see $OUT/gimple.log"
+    exit 1
+fi
+
 SELFHOST_PROBE_DEBUG=1 python3 tools/memslot.py --gb 30 --minutes 120 --label identity-build -- \
     python3 tools/selfhost_probe.py build "$OUT" > "$OUT/build.log" 2>&1 \
     || { echo "BUILD FAILED, see $OUT/build.log"; exit 1; }
