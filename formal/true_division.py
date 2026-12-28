@@ -1354,8 +1354,7 @@ class _Unit:
             if kind == "fn":
                 self._apply(a[1], args, kwargs, spread)
                 fn = self.defs[a[1]]
-                if node is not None \
-                        and getattr(fn, "_from_library", False):
+                if node is not None:
                     given, actual = self._given_at_call(
                         fn, args, kwargs, node)
                     handed = self._handed_back(fn, given, actual)
