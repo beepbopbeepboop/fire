@@ -1955,7 +1955,7 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
             # defines the name (today's behaviour, no invented home).
             _qual = gen._reexported_defining_qualifier(mod, name, 'fn')
             if not _qual:
-                _imp_path = _mlmod._module_loader.resolve_module_path(mod)
+                _imp_path = _mlmod.resolve_module_path(mod)
                 if _imp_path and os.path.exists(_imp_path):
                     _qual = _mlmod.module_name_for_path(_imp_path)
             if _qual:
@@ -2125,19 +2125,10 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
             # will see the macro already defined and skip itself.
             #
             # ONLY for genuine `std`/`std.*` modules, NOT a bare test-path
-            # sibling (`from test_helper import ...`). `can_resolve_module_path`
-            # accepts both (stdlib, or a module under TEST_PATH =
-            # `os.path.join(HERE, 'runtime')`), but `HERE` is
-            # `dirname(abspath(__file__))` — the SCRIPT's dir for the python3
-            # reference vs the process CWD for the self-hosted binary. So a
-            # `stage2`-CWD build has TEST_PATH=`stage2/runtime`, `can_resolve`
-            # is False for `test_helper`, and this block was skipped natively
-            # while the python3 reference (TEST_PATH=repo/runtime) emitted it —
-            # a real stage1-vs-stage2 `make bootstrap` divergence
-            # (example_imports.mojo). The block is REDUNDANT for such a
-            # sibling anyway: `_register_sym`'s own `/* from <mod> */` extern
-            # (emitted for every resolved FromImportStmt) already declares the
-            # same symbol. Restricting to `std` makes both paths agree; the
+            # sibling (`from test_helper import ...`). The block is REDUNDANT
+            # for such a sibling: `_register_sym`'s own `/* from <mod> */`
+            # extern (emitted for every resolved FromImportStmt) already
+            # declares the same symbol. The
             # `_own_imported_func_home`/`func_return_types` bookkeeping above
             # still runs for every module.
             if mod == 'std' or mod.startswith('std.'):
@@ -2297,7 +2288,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
             try:
                 exports = gimple_ctypes.load_module(mod)
                 qual = None
-                _imp_path = _mlmod._module_loader.resolve_module_path(mod)
+                _imp_path = _mlmod.resolve_module_path(mod)
                 if _imp_path and os.path.exists(_imp_path):
                     qual = _mlmod.module_name_for_path(_imp_path)
             except Exception:
@@ -2345,7 +2336,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
             # cause is deeper still (see the tracking doc).
             _cand = _sd + '/' + mod.split('.')[-1] + '.py'
             if os.path.isfile(_cand):
-                exports = _mlmod2._module_loader.load_module_from_path(_cand)
+                exports = _mlmod2.load_module_from_path(_cand)
                 qual = _mlmod2.module_name_for_path(_cand)
         return exports, qual
 
@@ -4335,10 +4326,19 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             slit_name = gen._str_literal_to_slit(aval)
             temp = gen._new_val('char *', f'{slit_name}')
             aval = temp
+        # A plain word bound for a `char *` slot is opened by the
+        # `mojo_word_cstr_value` arm below, which keeps None as NULL.
+        # Unwrapping it first (either block that follows) turned the None box
+        # into the word 0, which that arm spells "0".
+        _box_opened_by_cstr: bool = (
+            gimple_ctypes.TypeLattice.is_cstr(ptype)
+            and gimple_ctypes.TypeLattice.is_word(actual_atype)
+            and not _is_pointer_view_helper(fname))
         if (gimple_ctypes.TypeLattice.is_word(atype)
                 and (gen._word_may_be_box(aval) or gen._word_is_dyn(aval))
                 and (gimple_ctypes.TypeLattice.ends_in_star(ptype)
-                     or _is_pointer_view_helper(fname))):
+                     or _is_pointer_view_helper(fname))
+                and not _box_opened_by_cstr):
             # `_as_dict(t[1])` / `_as_list(...)` / `_as_set(...)` / `_as_str(...)`
             # exist to put a pointer-typed STATIC view on a value the compiled
             # backend erased to int64_t -- and a slot read out of a
@@ -4379,6 +4379,7 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             atype = 'double'
         if (gimple_ctypes.TypeLattice.is_word(atype) and gen._word_may_be_box(aval)
                 and not _is_pointer_view_helper(fname)
+                and not _box_opened_by_cstr
                 and not rt_call.is_runtime_function(_as_str(fname))
                 and aval not in _tagged_args
                 and not _keep_tagged_arg(gen, _as_str(fname), i, aval)
@@ -4605,10 +4606,11 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
                 else:
                     _iv = (aval if gimple_ctypes.TypeLattice.is_word(atype)
                            else gen._cast('int64_t', f"{aval}"))
-                    if gen._word_may_be_box(aval):
-                        # a runtime-kinded list element read as a BOX: the string
-                        # is the word inside it (a box's own address is not one)
-                        _iv = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', _iv)])
+                    # A BOX goes to `mojo_word_cstr_value` as it is: it opens
+                    # str boxes itself and answers NULL for the None box. An
+                    # earlier `mojo_box_word` turned None into the word 0, which
+                    # it then spelled "0" (`f(x=None)` forwarding `x` to a
+                    # `str` parameter).
                     coerced_args.append(gen._call_expr(
                         'char *', 'mojo_word_cstr_value', [('int64_t', _iv)]))
 

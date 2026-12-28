@@ -18,10 +18,8 @@ import sys
 import cas
 import build_stdlib_dylib as bsd
 from build_config import find_gcc
-from module_loader import read_reflection
+from module_loader import read_reflection, compiler_source_dir
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-RUNTIME = os.path.join(HERE, 'runtime')
 
 # How far up the tree a CPython source checkout is looked for. A `Lib/os.py`
 # is never more than a couple of levels above a `Tools/<tool>/` entry file
@@ -98,7 +96,11 @@ def default_mojo_path():
         env = os.environ.get(var)
         if env:
             parts += [d for d in env.split(os.pathsep) if d]
-    parts += [HERE, RUNTIME]
+    # Resolved per call, not in a module global: this module initialises before
+    # module_loader in the self-hosted binary, and there `__file__` names no
+    # directory (see `compiler_source_dir`).
+    here = compiler_source_dir(__file__)
+    parts += [here, os.path.join(here, 'runtime')]
     try:
         from module_loader import STDLIB_PATH
         if STDLIB_PATH and os.path.isdir(STDLIB_PATH):
@@ -317,7 +319,8 @@ class Resolver:
         `.py` further along the path. That ordering is the same rule
         `emit_resolve._module_candidate_paths` already applies, and it is the
         one that matters here: `$PYTHONPATH` entries come first precisely so
-        they can shadow, and `HERE`/`RUNTIME`/`STDLIB_PATH` (this compiler's
+        they can shadow, and the compiler's source and runtime
+        directories and `STDLIB_PATH` (this compiler's
         own directories, whose `.py` files are its *implementation*) come last.
 
         Within one location a `.mojo` file still wins over a `.py` sibling: the
