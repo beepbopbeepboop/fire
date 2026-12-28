@@ -1040,8 +1040,8 @@ counts, parent re-verifying at HEAD concurrently):**
 - `compile_stdlib.py` (stdlib-syntax): **PASSED 610, FAILED 0
   (0 expected, 0 unexpected)** -- the elaborate extension is clean
   on the stdlib-syntax sweep. `stdlib-dylib` was not run: the
-  suite registers it `disabled='bugs/gate-stdlib-dylib.md'`
-  (gate-wide known state, not this lane's to move).
+  suite registered it `disabled=` against the then-open gate red
+  (gate-wide known state since re-enabled, not this lane's to move).
 - `test_formal_imports.py` full: **PASS=90 FAIL=12** (102 tests).
   Eleven of the 12 FAILs reproduce byte-identically (same names,
   same messages) on the lane-base worktree. The twelfth,
