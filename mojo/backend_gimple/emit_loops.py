@@ -5575,8 +5575,8 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     # forced to `char *` for the old static-table/POSIX ABI that passed the
     # matched TEXT as the second argument; with a one-parameter lifted function
     # that call landed the env word in the parameter and `m.group(1)` raised
-    # `AttributeError` (bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps
-    # item 1). The RETURN stays `char *`: the replacement the callback hands
+    # `AttributeError` (the re.sub-callback gap of the self-host dump-match
+    # work). The RETURN stays `char *`: the replacement the callback hands
     # back is text, which is what `_re_sub` appends.
     if ci.is_re_sub_callback and node.params:
         match_param = node.params[0][0]

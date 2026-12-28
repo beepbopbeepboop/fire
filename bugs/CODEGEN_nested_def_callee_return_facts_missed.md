@@ -1,10 +1,9 @@
 # CODEGEN: a nested-def callee's return facts never reach its call site
 
-Found 2026-12-28 while fixing
-`bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md` item 5 (a returned
-integer 0 read as None). The named-callee shapes are fixed; the NESTED-def
-shape is broken identically before and after that fix, so it is this doc's,
-not a remainder of the fix.
+Found 2026-12-28 while fixing the None-or-int-return gap of the self-host
+dump-match work's compiled-path gaps (a returned integer 0 read as None).
+The named-callee shapes are fixed; the NESTED-def shape is broken identically
+before and after that fix, so it is this doc's, not a remainder of the fix.
 
 ## What was run
 

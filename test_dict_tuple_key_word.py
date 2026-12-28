@@ -10,7 +10,7 @@ two spellings: the literal-tuple read missed the word-stored entry (KeyError
 against itself), and iteration yielded the text, not the tuple — the
 self-built compiler's `for (kind, base, args), m in work.alias.items()`
 segfaulted on it (the workaround in elab_intu re-spelled the key as a tuple
-literal; bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps item 3).
+literal; the tuple-dict-key gap of the self-host dump-match work).
 
 The fix routes the word key to the run-time `_kw` twins (`_kw_kind` now
 covers the box kinds the text spelling used to answer, kind for kind), so

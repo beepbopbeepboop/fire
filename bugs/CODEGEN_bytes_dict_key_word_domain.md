@@ -1,10 +1,10 @@
 # CODEGEN: a bytes dict key stored through an untyped variable is keyed by its repr TEXT, unreadable by the bytes-literal read
 
-Found 2026-12-28 while fixing
-`bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md` item 3 (tuple dict
-keys through untyped variables). The tuple case is fixed; BYTES keys through
-the same word path are a separate, pre-existing domain mismatch — verified
-identical before and after the item-3 fix, so it is this doc's.
+Found 2026-12-28 while fixing the tuple-dict-key gap of the self-host
+dump-match work's compiled-path gaps (tuple dict keys through untyped
+variables). The tuple case is fixed; BYTES keys through the same word path
+are a separate, pre-existing domain mismatch — verified identical before and
+after that fix, so it is this doc's.
 
 ## What was run
 

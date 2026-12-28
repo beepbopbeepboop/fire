@@ -1,7 +1,7 @@
 # CODEGEN: re.sub's replacement-STRING form ignores `count` and never expands `\1`
 
-Found 2026-12-28 while fixing the callback form in
-`bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md` item 1. The callback
+Found 2026-12-28 while fixing the callback form of the re.sub-callback gap
+in the self-host dump-match work's compiled-path gaps. The callback
 form now rides the run-time pattern handle (`_re_sub`); the replacement-STRING
 form was left on the static-table/POSIX arms, and those arms lack two features
 CPython's `re.sub` has — while the handle path the callback form now uses has

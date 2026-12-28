@@ -1,9 +1,11 @@
 # CODEGEN: `str()` of a None forwarded into a `char *` slot spells "" — the identity fold loses the NULL spelling
 
-Found 2026-12-28 while probing the None-default-parameter family around
-`bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md` item 4 (that item's
-crash is still unreproduced; this is a different, exactly-reproducible wrong
-value in the same family). Pre-existing on HEAD — verified on a clean
+Found 2026-12-28 while probing the None-default-parameter family around the
+compiled-path gap list from the self-host dump-match work (that list's
+str() crash item — a POINTER_BEING_FREED_WAS_NOT_ALLOCATED abort in the
+mixed-word str dispatch — was reproduced 2026-12-28 and fixed by making the
+dispatch's str arm own its result; this is a different, exactly-reproducible
+wrong value in the same family). Pre-existing on HEAD — verified on a clean
 `git archive HEAD` snapshot.
 
 ## What was run
@@ -94,8 +96,12 @@ CPython's `None!`.
    passing) plus the bare-`return str(s)` shape, each compared with CPython;
    pin as a `tools/ratchet_cases/` entry.
 
-One doc per bug: this is the str()-identity-fold NULL loss. Item 4 of
-`bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md` (a
-POINTER_BEING_FREED_WAS_NOT_ALLOCATED crash, ~25 shapes tried without a hit)
-is a different symptom in the same None-default/str/char*-slot family — its
-next step (reduce the actual program that crashed) is recorded there.
+One doc per bug: this is the str()-identity-fold NULL loss. The compiled-path
+gap list's str() crash item (a POINTER_BEING_FREED_WAS_NOT_ALLOCATED crash,
+~25 shapes tried without a hit) is a different symptom in the same
+None-default/str/char*-slot family — it was reproduced 2026-12-28 (the real
+program crossed a module boundary, which is why the single-module guesses
+missed) and fixed by the mixed-word str dispatch owning its result on every
+arm (`test_mixed_word_str_arm_owned.py` pins it). This doc's identity-fold
+NULL loss is untouched by that fix and still open — re-verified 2026-12-28
+after it: the program below still prints `!` where CPython prints `None!`.

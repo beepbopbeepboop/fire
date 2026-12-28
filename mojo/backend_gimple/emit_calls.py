@@ -6962,8 +6962,8 @@ def _callee_returns_plain_int(gen, name: str) -> bool:
     THE COMPARISON — which a local bound from the call (`v = f(1);
     if v is None:`) never reaches. The unmarked word fell to the generic
     identity arm, `v == mojo_box_word(mojo_box_none())` — i.e. `== 0` — so a
-    returned integer 0 answered None (CPython 2, compiled 3;
-    bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps item 5).
+    returned integer 0 answered None (CPython 2, compiled 3; the
+    None-or-int-return gap of the self-host dump-match work).
 
     Two sound proofs, strongest first:
       * the BODY: every collected return arm a plain-int expression

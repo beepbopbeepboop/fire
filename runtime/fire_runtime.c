@@ -11324,7 +11324,7 @@ int mojo_is_module_object(int64_t w)
  * The codegen's module marker used to be the word 0 unconditionally, so a
  * module passed to a function arrived as the integer 0 (`type(v)` said
  * `int`, `v is os` was true by the 0==0 accident); the handle is the object
- * (bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps item 2). */
+ * (the module-as-value gap of the self-host dump-match work). */
 int64_t mojo_module_object(const char *name)
 {
     if (!name) return 0;
@@ -26755,8 +26755,8 @@ char *mojo_dict_key_word(int64_t w)
      * path stores or reads it. Through `mojo_cstr_or_int_str` a tuple used to
      * come back as its repr TEXT, so a dict keyed through an untyped variable
      * held a different key than the same tuple in a dict literal — two entries
-     * for one assignment (bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps
-     * item 3). The content key is a fresh heap string; the release protocol
+     * for one assignment (the tuple-dict-key gap of the self-host dump-match
+     * work). The content key is a fresh heap string; the release protocol
      * frees it outright for a registered-list origin (`mojo_cstr_or_int_release`). */
     if (_kw_is_container_key(w)) return mojo_dict_key_for(w);
     /* A t-string Template/Interpolation is identity-keyed (CPython:
@@ -27447,7 +27447,7 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
  * cover only bare str / container / boxed-int, and the codegen's word-key arms
  * rendered every OTHER kind through `mojo_dict_key_word` instead of coming
  * here: a TUPLE held in an untyped variable was stored as its repr TEXT
- * (bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps item 3), a different
+ * (the tuple-dict-key gap of the self-host dump-match work), a different
  * domain from the content key the same tuple gets in a dict literal, so one
  * logical key was two entries and iteration yielded the text, not the tuple.
  * Routing every kind through this one dispatch is what makes the two paths

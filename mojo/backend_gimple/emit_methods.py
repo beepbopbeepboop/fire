@@ -5131,8 +5131,8 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 # function, so the runtime's (env, matched) call landed the
                 # env word in the callback's parameter: `m.group(1)` raised
                 # `AttributeError: group` (and a capturing lambda's `m` was
-                # the matched text) — bugs/CODEGEN_selfhost_workarounds_hide_
-                # compiler_gaps item 1. The handle engine compiles the full
+                # the matched text) — the re.sub-callback gap of the self-host
+                # dump-match work. The handle engine compiles the full
                 # Python `re` syntax (fire_re_engine.inc: lookaround, lazy
                 # quantifiers, \w/\s classes), a superset of what the
                 # compile-time folding and POSIX regcomp offered, so routing

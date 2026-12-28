@@ -1,7 +1,7 @@
 # GATE: test_gimple is red on master — three pre-existing failures, none from recent lane work
 
 Found 2026-12-28 while running the test file that covers the code touched by
-`bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md`. The run showed 3
+the compiled-path gap fixes of the self-host dump-match work. The run showed 3
 failures; the SAME 3 reproduce on a clean `git archive HEAD` snapshot (538
 passed, 3 failed there; 560 passed, 3 failed on the working tree), and none of
 the three subjects appears in that lane's diff. They are red on master, so the

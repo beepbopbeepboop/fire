@@ -2108,8 +2108,9 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # and module-qualified calls resolve by NAME (module_receiver_ref /
     # _callable_value_symbol) before any value matters, but a module PASSED
     # as a value arrived as 0, so `type(v)` said `int` and `v is os` was true
-    # by the 0==0 accident (bugs/CODEGEN_selfhost_workarounds_hide_compiler_
-    # gaps item 2). A name no compiled module registered still answers 0 —
+    # by the 0==0 accident (the module-as-value gap of the self-host
+    # dump-match work's compiled-path gaps). A name no compiled module
+    # registered still answers 0 —
     # the marker, unchanged.
     if name in getattr(gen, '_module_alias_names', ()) and name not in gen.var_types:
         _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}

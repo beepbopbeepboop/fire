@@ -6,7 +6,7 @@ its returned 0 does not read as None.
 `mojo_box_word(mojo_box_none())` — i.e. `== 0` — when the callee carried no
 fact about its returns, so a function returning the integer 0 answered
 `is None` True (CPython 2, compiled 3;
-bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps item 5). The
+the None-or-int-return gap of the self-host dump-match work). The
 `is None` fold answers a constant only for a word with POSITIVE plain-integer
 evidence, and a call result had none: the annotation evidence was read at the
 COMPARISON (which a local bound from the call never reaches), and the

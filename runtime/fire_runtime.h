@@ -2418,8 +2418,8 @@ int         mojo_is_module_object(int64_t w);
  * `sys.modules[name]` holds), or 0 for a name no compiled module registered
  * — the marker word the codegen used to emit unconditionally. A module
  * passed to a function, compared (`v is os`) or typed (`type(v)`) is the
- * object, not the integer 0 (bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps
- * item 2). */
+ * object, not the integer 0 (the module-as-value gap of the self-host
+ * dump-match work's compiled-path gaps). */
 int64_t     mojo_module_object(const char *name);
 int         _mojo_moduleobj_getattr(void *obj, char *attr, int64_t *out);
 int         _mojo_moduleobj_setattr(void *obj, char *attr, int64_t val);

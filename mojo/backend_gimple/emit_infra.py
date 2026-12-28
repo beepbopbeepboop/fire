@@ -5280,8 +5280,8 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
             # variable by its repr TEXT — a different domain from the content
             # key the same tuple gets through a dict literal or a `_kw` store,
             # so one logical key was two entries and iteration yielded the
-            # text, not the tuple (bugs/CODEGEN_selfhost_workarounds_hide_
-            # compiler_gaps item 3; the runtime half is `_kw_kind`'s box arms).
+            # text, not the tuple (the tuple-dict-key gap of the self-host
+            # dump-match work; the runtime half is `_kw_kind`'s box arms).
             # A key that is NOT transient keeps the string spelling: the
             # placeholder protocol promises exactly one consuming call.
             if word_ok and transient:
@@ -14163,6 +14163,13 @@ def _repr_boxed_container(gen, value: str):
     decimal the numeric path would have produced, so this helper is a strict
     improvement for every input, never a worse answer than the code it
     replaces.
+
+    Ownership: the result is a string the CALLER owns on EVERY arm — the repr
+    walkers allocate, `mojo_repr_boxed` strdups on every arm, and the str arm
+    copies through `mojo_str_own` — which is what the fresh marking the dict
+    arm's `_rt_into` gives `_res` states. A consumer that frees it once it has
+    read it is therefore always right, and one that does not free leaks exactly
+    what the allocating arms always leaked.
     """
     _res = gen._new_temp('char *')
     # `_ensure_local`, not `_new_val`: this helper's whole subject is a value
@@ -14206,7 +14213,21 @@ def _repr_boxed_container(gen, value: str):
     gen._cond_goto(ibs, bb_str, bb_not_str)
     gen._emit_label(bb_str)
     _sp2 = gen._coerce_to_type('int64_t', 'char *', _it64)
-    gen._copy(_res, _sp2)
+    # An OWNED copy (`mojo_str_own`: a malloc'd copy the caller may free, NULL
+    # reads as ""), NOT the payload itself. Every other arm of this dispatch
+    # writes a string the caller owns — the repr walkers malloc, `mojo_repr_boxed`
+    # strdups on every arm — and `_res` is noted fresh for that reason, so a
+    # consumer that frees it once read (`+`'s cat, an f-string, a reassignment)
+    # would free a BORROWED pointer on this arm: the payload of a registered
+    # literal or a live heap string, and `free` of either aborts with
+    # POINTER_BEING_FREED_WAS_NOT_ALLOCATED. Real: `str(pc)` on a `pc=None`-
+    # default parameter whose call sites disagree (one a string), concatenated
+    # — `("cxx " if cxx else "c ") + str(pc)` called across a module boundary
+    # with `pc="int64_t"` (the str-dispatch crash the self-host dump-match
+    # work's compiled-path gaps filed; ~25 single-module guesses missed it
+    # because the cross-module call is what makes the parameter box-holding).
+    # The temp's contract is now uniform: every arm owns.
+    gen._rt_into(_res, 'mojo_str_own', [_sp2])
     gen._goto(bb_after)
     gen._emit_label(bb_not_str)
     # Every other word: a float/bool/None box renders by its own kind, a bare
@@ -15801,9 +15822,10 @@ def _gen_print(gen, args: list, kwargs: list = None):
                     and _as_str(_arg_node.name) in mixed_value_locals(gen)):
                 # A name rebound between a container and a scalar: its word
                 # changes kind with each store, so repr by runtime kind (the
-                # same discrimination `_stringify` uses). The str arm of
-                # `_repr_boxed_container` borrows the value; every other arm
-                # allocates, so release conditionally after the print.
+                # same discrimination `_stringify` uses). Every arm of
+                # `_repr_boxed_container` allocates its result (the str arm
+                # copies through `mojo_str_own`), so release it after the
+                # print — unconditionally, as the other owned reprs are.
                 _word = aval
                 aval = _repr_boxed_container(gen, _word)
                 atype = 'char *'
@@ -16314,19 +16336,14 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 gen._rt_void('free', [t])
         if not _rt_spread_idx and i < len(parts) - 1:
             _print_sep()
-    # `_repr_boxed_container` borrows a boxed str but allocates every other
-    # repr; free only the allocated arms (the runtime discriminator is the
-    # same one the helper used).
+    # `_repr_boxed_container` owns its result on EVERY arm now (its str arm
+    # copies through `mojo_str_own` instead of borrowing the payload), so the
+    # free is unconditional — the runtime `mojo_boxed_is_str` discriminator it
+    # used to re-check existed only for the borrowed arm, and skipping the free
+    # now would leak the copy that arm allocates.
     for _ob_i in range(len(_owned_boxed_reprs)):
-        _obw = _owned_boxed_reprs[_ob_i][0]
         _obr = _owned_boxed_reprs[_ob_i][1]
-        _obis = gen._call_expr('int', 'mojo_boxed_is_str', [('int64_t', _obw)])
-        _ob_free = gen._new_bb()
-        _ob_done = gen._new_bb()
-        gen._cond_goto(_obis, _ob_done, _ob_free)
-        gen._emit_label(_ob_free)
         gen._rt_void('free', [_obr])
-        gen._emit_label(_ob_done)
     # Index-walk, not a two-element for-target unpack: that boxes both slots
     # on the self-hosted path (`_lower_fnptr_call_value`'s own comment gives
     # the rule for the same shape).
