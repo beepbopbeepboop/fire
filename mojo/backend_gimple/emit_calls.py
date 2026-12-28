@@ -64,7 +64,7 @@ from mojo.middle.calls_shared import *  # noqa: F401,F403
 from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # underscore: `import *` won't carry them
 from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
 import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-qualified class identity
-from mojo.middle.module_shared import callee_may_return_none_box
+from mojo.middle.module_shared import callee_may_return_none_box, _gmi_collect_return_values
 from fire_compiler import _as_dict, _as_set, _as_funcdef_node
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
@@ -6899,6 +6899,114 @@ def _root_function_def(gen, name: str) -> FunctionDef:
         if _mod and _orig:
             found = _scan(gen._parsed_import(_mod)[2] or [], _orig)
     return found[0] if len(found) == 1 else None
+
+
+def _stmt_always_returns(st) -> bool:
+    """Does this ONE statement end its path with a `return`/`raise`, so control
+    flow can never fall off the end of the enclosing body here? A bare
+    `return` counts (the path ends — WHAT it returns is the caller's question,
+    answered by the bare-return census beside `_gmi_collect_return_values`).
+    An `if` only when EVERY branch ends that way; anything else (a loop that
+    may run zero times, a `try`, a match, a plain statement) does not."""
+    if isinstance(st, ReturnStmt) or isinstance(st, RaiseStmt):
+        return True
+    if isinstance(st, IfStmt):
+        if not isinstance(st.else_body, list) or not st.else_body:
+            return False
+        if not _body_always_returns(st.then_body):
+            return False
+        for _eb in st.elifs:
+            if not _body_always_returns(_eb[1]):
+                return False
+        return _body_always_returns(st.else_body)
+    return False
+
+
+def _body_always_returns(stmts) -> bool:
+    """Can control flow reach the END of these statements — and so return
+    None however every written arm reads? Only a body whose LAST statement
+    always returns rules the fall-through out (a branch rules it out only
+    when every branch returns)."""
+    if not stmts:
+        return False
+    return _stmt_always_returns(stmts[-1])
+
+
+def _is_plain_int_expr(gen, node) -> bool:
+    """A return-arm EXPRESSION that is PROVABLY a plain integer: an integer
+    literal (a signed one included), a ternary whose both sides are, or a
+    free-function call to another proven callee (the memo carries the cycle
+    guard — a recursive `def f(): return f()` reads the unknown, False).
+    Everything else answers False: the proof is additive evidence, and the
+    no-answer keeps today's comparison exactly."""
+    if isinstance(node, IntLiteral):
+        return True
+    if isinstance(node, UnaryOp) and _as_str(node.op) in ('-', '+') \
+            and isinstance(node.operand, IntLiteral):
+        return True
+    if isinstance(node, TernaryExpr):
+        return (_is_plain_int_expr(gen, node.then_val)
+                and _is_plain_int_expr(gen, node.else_val))
+    if isinstance(node, CallExpr) and isinstance(node.func, IdentExpr):
+        return _callee_returns_plain_int(gen, _as_str(node.func.name))
+    return False
+
+
+def _callee_returns_plain_int(gen, name: str) -> bool:
+    """Is NAME a known plain free function whose result is PROVABLY a plain
+    integer — never None, never a box, never a pointer?
+
+    The `is None` fold (`_lbt_proven_int_is_none`) answers a constant only
+    for a word with POSITIVE plain-integer evidence, and the evidence a call
+    result used to have was the callee's `-> int`-family annotation read AT
+    THE COMPARISON — which a local bound from the call (`v = f(1);
+    if v is None:`) never reaches. The unmarked word fell to the generic
+    identity arm, `v == mojo_box_word(mojo_box_none())` — i.e. `== 0` — so a
+    returned integer 0 answered None (CPython 2, compiled 3; the
+    None-or-int-return gap of the self-host dump-match work).
+
+    Two sound proofs, strongest first:
+      * the BODY: every collected return arm a plain-int expression
+        (`_is_plain_int_expr`), no bare `return`, and no path that falls off
+        the end (a fall-through returns None however the arms read);
+      * the DECLARED annotation: a scalar-int return family (`-> Int`, the
+        same evidence the comparison-site fold takes), with a body that
+        never says None and never falls through — a `return None` arm takes
+        the maybe-none channel instead, and the fold's own guards respect
+        that mark.
+    An overload set, a generic, an unknown name: False (the comparison keeps
+    its existing answer).
+    """
+    memo = getattr(gen, '_plain_int_callees', None)
+    if memo is None:
+        memo = {}
+        gen._plain_int_callees = memo
+    if name in memo:
+        return memo[name]
+    # Written before the compute: a recursive `def f(): return f()` reads the
+    # unknown (False), never re-enters.
+    memo[name] = False
+    out = False
+    fd = _root_function_def(gen, name)
+    if fd is not None:
+        _fd_t: FunctionDef = _as_funcdef_node(fd)
+        arms: list = []
+        bare: list = []
+        _gmi_collect_return_values(arms, _fd_t.body, bare)
+        if (arms and not bare and _body_always_returns(_fd_t.body)
+                and all(_is_plain_int_expr(gen, a) for a in arms)):
+            out = True
+        elif (not bare and _body_always_returns(_fd_t.body)
+                and not any(gimple_exprtypes.is_none_literal_expr(a) for a in arms)):
+            _ann = ''
+            if _fd_t.return_type:
+                _ann = _as_str(_fd_t.return_type)
+            from mojo.backend_gimple.emit_stmts import _annotation_scalar_family
+            if _ann and not _ann_absent(_fd_t.return_type) \
+                    and _annotation_scalar_family(_ann):
+                out = True
+    memo[name] = out
+    return out
 
 
 def _lower_out_param_call(gen, node):
@@ -21566,11 +21674,29 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # pointer, which is neither an integer nor a box. `append` and
         # `repr` must dispatch on the object's own type tag.
         gen._word_mark_struct_union(t)
+    # Positive plain-integer evidence for a call result (the callee's own
+    # body or declared annotation proves it — see `_callee_returns_plain_int`):
+    # the `is None` fold answers a constant for a word carrying the mark, and
+    # the fold's guards (no dyn / refs-none / maybe-none / struct-union mark)
+    # keep every stronger fact's comparison the one it already had. A proven
+    # plain-int callee's result is NOT an erased-pointer word, so the mark
+    # also supersedes the unknown-slot dyn guess below — the body is the
+    # stronger evidence, and without the supersession the dyn mark would
+    # disable the fold for exactly the imported int-only callee the mark
+    # exists for.
+    _lnc_plain_int = (gimple_ctypes.TypeLattice.is_word(ret_type)
+                      and isinstance(t, str)
+                      and fname_raw not in getattr(gen, '_ret_refs_names', ())
+                      and _callee_returns_plain_int(gen, _as_str(fname_raw)))
+    if _lnc_plain_int:
+        gen._word_mark_int_word(t)
     if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and not _lnc_plain_int
             and callee_may_return_none_box(gen, _as_str(fname_raw))):
         # Only the `is None` question asks the box; the word is otherwise unchanged.
         gen._word_mark_maybe_none(t)
     if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and not _lnc_plain_int
             and callee_return_slot_unknown(gen, _as_str(fname_raw))):
         # A callee of another module whose return slot this compile cannot
         # vouch for (see `callee_return_slot_unknown`): a word of unknown kind.
