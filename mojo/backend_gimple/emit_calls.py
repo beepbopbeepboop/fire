@@ -19575,6 +19575,16 @@ def _imported_function_def(gen, bare_name: str):
             _ref = _as_str(_own[bare_name])
     if not _ref or _ref == gimple_codegen._AMBIGUOUS_FUNC_HOME:
         return None
+    # `_own_imported_func_home` records the C-symbol QUALIFIER (`pkg_mod`),
+    # which `_parsed_import` cannot open for a dotted module: take the
+    # module's own spelling from the import entry when it is the same module.
+    _syms: dict = _as_dict(getattr(gen, 'imported_symbols', None) or {})
+    if bare_name in _syms:
+        _entry: dict = _as_dict(_syms[bare_name])
+        if 'module' in _entry:
+            _mod: str = _as_str(_entry['module'])
+            if _mod.replace('.', '_') == _ref:
+                _ref = _mod
     _stmts = gen._parsed_import(_ref)[2] or []
     _defs = [s for s in _stmts
              if isinstance(s, gimple_ctypes.FunctionDef) and _as_str(s.name) == bare_name]
