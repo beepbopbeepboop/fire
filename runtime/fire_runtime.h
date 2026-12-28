@@ -1887,6 +1887,7 @@ int mojo_cstr_cmp_word(char *s, int64_t w);
 int mojo_str_contains(char *haystack, char *needle);
 MojoList *mojo_str_split(char *s, char *sep);
 MojoList *mojo_str_splitlines(char *s);
+MojoList *mojo_str_splitlines_keep(char *s, int keepends);
 MojoList *mojo_str_rsplit(char *s, char *sep, int64_t maxsplit);
 MojoList *mojo_str_partition(char *s, char *sep);
 MojoList *mojo_str_rpartition(char *s, char *sep);

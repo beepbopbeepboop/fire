@@ -11836,20 +11836,21 @@ int64_t mojo_str_count(char *s, char *sub) {
  * split("\n") — a trailing line terminator does NOT produce a final empty
  * element (used by py_tokenize's `raw_lines = src.splitlines()`, where every
  * Mojo/Python source file ends in a trailing newline). */
-MojoList *mojo_str_splitlines(char *s) {
+MojoList *mojo_str_splitlines_keep(char *s, int keepends) {
     MojoList *l = mojo_list_new();
     if (!s) return l;
     const char *p = s;
     const char *start = p;
     while (*p) {
         if (*p == '\n' || *p == '\r') {
-            size_t seg_len = (size_t)(p - start);
+            const char *next = p + 1;
+            if (*p == '\r' && *next == '\n') next++;
+            size_t seg_len = (size_t)((keepends ? next : p) - start);
             char *seg = (char *)malloc(seg_len + 1);
             memcpy(seg, start, seg_len);
             seg[seg_len] = '\0';
             mojo_list_append_str(l, seg);
-            if (*p == '\r' && *(p + 1) == '\n') p++;
-            p++;
+            p = next;
             start = p;
         } else {
             p++;
@@ -11857,6 +11858,10 @@ MojoList *mojo_str_splitlines(char *s) {
     }
     if (p != start) mojo_list_append_str(l, strdup(start));
     return l;
+}
+
+MojoList *mojo_str_splitlines(char *s) {
+    return mojo_str_splitlines_keep(s, 0);
 }
 
 /* Python str.rsplit(sep, maxsplit): sep NULL means split on runs of
@@ -15839,6 +15844,9 @@ void mojo_set_iter_free(MojoSetIter *it) { free(it->order); free(it); }
  * the answer really is 0. */
 int mojo_in_dispatch_str(int64_t container, char *needle)
 {
+    /* A str read out of a list into a word local arrives as a kind-'s' box;
+     * unopened it matched no container, so `':' in p` answered False. */
+    container = mojo_box_word(container);
     if (container == 0) return 0;
     /* A dict-subclass instance in an untyped word: membership answers
      * from the backing dict (a20n467). */
@@ -17949,6 +17957,15 @@ char *mojo_repr_str_or_none(char *s) {
 char *mojo_bool_to_str(int b) {
     static char t[] = "True";
     static char f[] = "False";
+    /* Static storage, so only registry membership says these are strings once
+     * one travels as a word (`str(flag) if x else 'y'`): unregistered, it was
+     * spelled as the decimal of its own address. */
+    static int registered;
+    if (!registered) {
+        registered = 1;
+        mojo_str_register(t);
+        mojo_str_register(f);
+    }
     return b ? t : f;
 }
 
@@ -26235,49 +26252,9 @@ char *mojo_re_escape(char *s) {
 }
 
 /* Every return of the two `re.sub` entries is a string the caller owns and may
- * free, so a pattern POSIX cannot compile answers a COPY of `src`: handing back
- * `src` itself had `x = re.sub(p, r, x)` free the string it had just kept. */
-char *mojo_re_sub_str(char *pattern, char *repl, char *src) {
-    if (!pattern || !src) return strdup(src ? src : "");
-    if (!repl) repl = "";
-    regex_t re;
-    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return strdup(src);
-
-    size_t src_len = strlen(src);
-    size_t out_cap = src_len * 4 + 64;
-    char *out = (char *)malloc(out_cap);
-    if (!out) { regfree(&re); return strdup(src); }
-    size_t out_len = 0;
-    size_t rlen = strlen(repl);
-
-    const char *pos = src;
-    regmatch_t pmatch[1];
-    while (*pos) {
-        int rc = regexec(&re, pos, 1, pmatch, 0);
-        if (rc != 0) {
-            size_t rest = strlen(pos);
-            while (out_len + rest + 1 > out_cap) { out_cap *= 2; out = realloc(out, out_cap); }
-            memcpy(out + out_len, pos, rest);
-            out_len += rest;
-            break;
-        }
-        size_t pre = (size_t)pmatch[0].rm_so;
-        while (out_len + pre + 1 > out_cap) { out_cap *= 2; out = realloc(out, out_cap); }
-        memcpy(out + out_len, pos, pre);
-        out_len += pre;
-
-        while (out_len + rlen + 1 > out_cap) { out_cap *= 2; out = realloc(out, out_cap); }
-        memcpy(out + out_len, repl, rlen);
-        out_len += rlen;
-
-        size_t adv = (size_t)pmatch[0].rm_eo;
-        if (adv == 0) { if (*pos) { out[out_len++] = *pos++; } else break; }
-        else pos += adv;
-    }
-    out[out_len] = '\0';
-    regfree(&re);
-    return out;
-}
+ * free, so a pattern that cannot be compiled answers a COPY of `src`: handing
+ * back `src` itself had `x = re.sub(p, r, x)` free the string it had just kept.
+ * `mojo_re_sub_str` is defined with the regex engine, below. */
 
 int64_t mojo_obj_call1(int64_t obj, char *method, int64_t arg1) {
     /* Stub: dynamic method call on opaque Python object.
@@ -31404,6 +31381,9 @@ static int64_t _re_sub(MojoRePat *r, int64_t repl, int64_t subj, int64_t count, 
             int64_t exl = 0;
             char *ex = _re_expand(m, tpl.p, tpl.n, &exl);
             APPEND(ex, (size_t)exl); free(ex);
+            /* Nothing else saw this match record. */
+            _pr_del(&_reg_re_match, (uint64_t)(uintptr_t)m);
+            free(m->caps); free(m);
         }
         done++; last = b;
         pos = b > a ? b : b + 1;
@@ -31419,6 +31399,21 @@ static int64_t _re_sub(MojoRePat *r, int64_t repl, int64_t subj, int64_t count, 
         return (int64_t)(intptr_t)bo;
     }
     return (int64_t)(intptr_t)out;
+}
+
+/* `re.sub(pattern, repl, src)` with a pattern known only at run time. It takes
+ * the same engine as a compiled pattern: POSIX `regcomp` has no `\b` and no
+ * lookaround, so such a pattern silently matched nothing. */
+char *mojo_re_sub_str(char *pattern, char *repl, char *src) {
+    if (!pattern || !src) return strdup(src ? src : "");
+    FreProg *pg = fre_compile(pattern, 0);
+    if (pg->ncode < 0) { fre_free(pg); return strdup(src); }
+    MojoRePat r;
+    r.pg = pg; r.pattern = pattern; r.flags = 0;
+    char *out = (char *)(intptr_t)_re_sub(&r, (int64_t)(intptr_t)(repl ? repl : ""),
+                                          (int64_t)(intptr_t)src, 0, 0);
+    fre_free(pg);
+    return out;
 }
 
 /* pattern.split(subject, maxsplit): the pieces and the groups of each match. */

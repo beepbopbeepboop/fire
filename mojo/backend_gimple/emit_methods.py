@@ -10409,6 +10409,20 @@ def _list_needle_as_elem_domain(gen, ov: str, arg_node, at, av):
     return at, av
 
 
+def _is_mixed_slot_tuple(gen, av: str) -> bool:
+    """Whether `av` is a tuple whose slots differ in C type. Its joined element
+    type (`(name, [..], 3)` joins to `MojoList *`) describes no single slot, so
+    it must not become the appended-to list's nested element type: a later
+    `for a, b, c in lst` would declare every target with it."""
+    if av not in gen._tuple_slot_types:
+        return False
+    slots: list = gen._tuple_slot_types[av]
+    for i in range(1, len(slots)):
+        if _gmm_as_str(slots[i]) != _gmm_as_str(slots[0]):
+            return True
+    return False
+
+
 def _refine_list_elem(gen, ov: str, elem, recv_global=None) -> None:
     """Record `elem` as the element type of list receiver `ov` after an append.
 
@@ -10767,7 +10781,8 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # reads with the right accessor (mojo_list_get_double_checked instead
             # of mojo_word_subscript).  Without this, grid.append([1.0, 2.0]) leaves
             # grid[0][0] reading through the int accessor and returning raw int bits.
-            if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
+            if (gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types
+                    and not _is_mixed_slot_tuple(gen, av)):
                 gen._nested_elem_types[ov] = _elem_name(gen._elem_types[av])
             # Per-slot tuple types of the appended element (see
             # `note_elem_tuple_slots`): agree-or-drop across appends.
@@ -10795,7 +10810,8 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             if (not _arg_narrowed) and (gimple_ctypes.TypeLattice.ends_in_star(at) or (gimple_ctypes.TypeLattice.is_word(at) and av in gen._actual_types and gimple_ctypes.TypeLattice.ends_in_star(gen._actual_types[av]))):
                 actual_elem = gen._actual_types.get(_gmm_as_str(av), at)
                 _refine_list_elem(gen, ov, actual_elem, recv_global)
-                if gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types:
+                if (gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types
+                        and not _is_mixed_slot_tuple(gen, av)):
                     gen._nested_elem_types[ov] = _elem_name(gen._elem_types[av])
                 ginf.note_elem_tuple_slots(gen, ov, av)
                 # Propagate to _field_elem_types when ov originated from a
@@ -12184,7 +12200,17 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'splitlines':
-        t = gen._call_expr('MojoList *', 'mojo_str_splitlines', [('char *', cstr_ov)])
+        keepends = ''
+        for _kn, _kv in (kwargs or []):
+            if _as_str(_kn) == 'keepends':
+                keepends = gen._to_int64(*gen.lower_expr(_kv))
+        if arg_vals:
+            keepends = gen._to_int64(arg_pairs[0][0], arg_vals[0])
+        if keepends:
+            t = gen._call_expr('MojoList *', 'mojo_str_splitlines_keep',
+                                 [('char *', cstr_ov), ('int', keepends)])
+        else:
+            t = gen._call_expr('MojoList *', 'mojo_str_splitlines', [('char *', cstr_ov)])
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method in ('partition', 'rpartition') and arg_vals:

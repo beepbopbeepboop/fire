@@ -4642,12 +4642,7 @@ def _seed_home_comptime_values(gen, module_src, src_path, concrete):
             _sources.append((_text, _mapping))
     _decls_by_src = []
     for _text, _mapping in _sources:
-        _decls = []
-        for _txt in elaborate._toplevel_statements(_text):
-            _m = elaborate._TOPLEVEL_COMPTIME_RE.match(_txt)
-            if _m:
-                _decls.append((_m.group(1), _txt))
-        _decls_by_src.append((_decls, _mapping))
+        _decls_by_src.append((elaborate._toplevel_comptime_decls(_text), _mapping))
     _cands = {}
     for _round in range(3):
         _added = False

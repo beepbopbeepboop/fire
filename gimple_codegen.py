@@ -4701,6 +4701,7 @@ class GimpleGen:
         'mojo_str_ljust':        ('char *',     ['char *', 'int64_t', 'char *']),
         'mojo_str_center':       ('char *',     ['char *', 'int64_t', 'char *']),
         'mojo_str_splitlines':   ('MojoList *', ['char *']),
+        'mojo_str_splitlines_keep': ('MojoList *', ['char *', 'int']),
         'mojo_str_count':        ('int64_t',    ['char *', 'char *']),
         'mojo_str_count_from':   ('int64_t',    ['char *', 'char *', 'int64_t', 'int64_t']),
         'mojo_str_rsplit':       ('MojoList *', ['char *', 'char *', 'int64_t']),

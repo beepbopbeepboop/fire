@@ -550,10 +550,10 @@ def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
     # F-string: for now, just extract literal parts and return as plain string
     # Full f-string formatting with snprintf requires static buffers, which aren't allowed in __GIMPLE
     parts = gen._parse_fstring_parts(val)
-    return _lower_fstring_parts(gen, parts)
+    return _lower_fstring_parts(gen, parts, getattr(node, 'is_raw', False))
 
 
-def _lower_fstring_parts(gen, parts) -> tuple[str, str]:
+def _lower_fstring_parts(gen, parts, raw: bool = False) -> tuple[str, str]:
     """Lower parsed f-string parts to a rendered `char *`.
 
     Shared by `StringLiteral` f-strings and Mojo-source t-strings (which render
@@ -581,6 +581,8 @@ def _lower_fstring_parts(gen, parts) -> tuple[str, str]:
             # no-interpolation f-string (repro: test_dispatch_promotions.py's
             # `f"  Functions that can be promoted (def→fn):"`).
             plain += _as_str(_pv2)
+        if raw:
+            plain = plain.replace('\\', '\\\\')
         escaped = gimple_ctypes._c_escape(plain)
         temp = gen._new_val('char *', f'{gen._intern_string(escaped)}')
         return 'char *', temp
@@ -603,7 +605,12 @@ def _lower_fstring_parts(gen, parts) -> tuple[str, str]:
         if kind == 'lit':
             if not text:
                 continue
-            esc = gimple_ctypes._c_escape(text)
+            _lit = _as_str(text)
+            # An `rf` literal's backslashes are characters, exactly as in
+            # the plain raw literal above.
+            if raw:
+                _lit = _lit.replace('\\', '\\\\')
+            esc = gimple_ctypes._c_escape(_lit)
             part_t = gen._new_val('char *', f'{gen._intern_string(esc)}')
             part_val = part_t
         else:
