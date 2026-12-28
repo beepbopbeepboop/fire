@@ -3048,6 +3048,26 @@ void mojo_list_set_kinds_uniform(MojoList *l, char kind)
     else free(k);
 }
 
+/* A literal's per-slot kinds, where a '?' byte keeps the kind the slot already
+ * has: `mojo_list_append_word` classified that word from its value, and the
+ * codegen has no better answer. */
+void mojo_list_set_kinds_keep(MojoList *l, const char *kinds)
+{
+    if (!l || l->len <= 0) return;
+    char *k = (char *)malloc(l->len + 1);
+    if (!k) return;
+    int64_t n = (int64_t)strlen(kinds);
+    for (int64_t i = 0; i < l->len; i++) {
+        char c = i < n ? kinds[i] : 'i';
+        k[i] = c == '?' ? mojo_list_slot_kind(l, i) : c;
+    }
+    k[l->len] = '\0';
+    mojo_list_set_kinds(l, k);
+    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
+    if (r && r->kinds == k) r->owned = 1;
+    else free(k);
+}
+
 /* The kind of one slot, 'i' for anything this table does not describe. */
 char mojo_list_slot_kind(MojoList *l, int64_t i)
 {

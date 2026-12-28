@@ -1374,6 +1374,7 @@ int mojo_is_tuple(MojoList *l);
  * `list(t)` / `t[:]` / `t + t` of a heterogeneous list stay describable. */
 void        mojo_list_set_kinds(MojoList *l, const char *kinds);
 void        mojo_list_set_kinds_uniform(MojoList *l, char kind);
+void        mojo_list_set_kinds_keep(MojoList *l, const char *kinds);
 const char *mojo_list_get_kinds(MojoList *l);
 char        mojo_list_slot_kind(MojoList *l, int64_t i);
 void        mojo_list_inherit_kinds(MojoList *dst, MojoList *src);

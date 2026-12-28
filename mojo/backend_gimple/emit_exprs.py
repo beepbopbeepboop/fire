@@ -13928,7 +13928,10 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                         ('const char *', gen._intern_string(_prefix_kinds))])
     _nested_invalid = False
     _boxes_beside = _number_boxes_beside_others(gen, lowered)
+    _runtime_slots = []
+    _slot_no = -1
     for el, et, ev in lowered:
+        _slot_no += 1
         if _boxes_beside and _append_kinded_slot(gen, t, el, _as_str(et), _as_str(ev)):
             ginf.mark_runtime_kinded_container(gen, t)
             continue
@@ -13955,11 +13958,13 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
         # not the address.
         if _is_container_word_elem(et):
             _append_container_word_element(gen, t, et, ev)
+            _runtime_slots.append(_slot_no)
             continue
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, el, ev):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
             ginf.mark_runtime_kinded_container(gen, t)
+            _runtime_slots.append(_slot_no)
             continue
         # A WORD whose kind is not provable (not a box word, not a None): append
         # it under the kind the RUNTIME sees, exactly as the two arms above do.
@@ -13975,6 +13980,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
             ginf.mark_runtime_kinded_container(gen, t)
+            _runtime_slots.append(_slot_no)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -14091,9 +14097,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 _force_record = False
                 break
     if (not _has_spread) and (_literal_needs_kinds(gen, elem, _kinds, lowered) or _force_record):
-        gen._emit_call('void', '', 'mojo_list_set_kinds',
-                       [('MojoList *', t),
-                        ('const char *', gen._intern_string(_kinds))])
+        _emit_literal_kinds_row(gen, t, _kinds, _runtime_slots)
     # The `_maybe_kinds_vals` marker is a SEPARATE decision from the kinds row,
     # and it must stay that way: it tells readers that this value's slots
     # really differ, so a read with no compile-time index has to ask the
@@ -14541,6 +14545,30 @@ def _append_container_word_element(gen, t: str, et: str, ev: str) -> None:
     gen._emit_call('void', '', 'mojo_list_append_word',
                    [('MojoList *', t), ('int64_t', gen._to_int64(et, ev))])
     ginf.mark_runtime_kinded_container(gen, t)
+
+
+def _emit_literal_kinds_row(gen, t: str, kinds: str, runtime_slots: list) -> None:
+    """Record a finished literal's per-slot kinds row on its value.
+
+    `runtime_slots` are the positions appended through
+    `mojo_list_append_word`, whose kind the runtime has already classified from
+    the word itself. A static 'i' there is only the C storage type of an
+    unproven word, so it must not overwrite that answer: a string held in such
+    a word was described as an int, and a tuple key holding it then matched no
+    equal key. Those positions are written '?' and the runtime keeps them.
+    """
+    row = ''
+    keep = False
+    for i in range(len(kinds)):
+        c = kinds[i]
+        if c == 'i' and i in runtime_slots:
+            c = '?'
+            keep = True
+        row += c
+    fn = 'mojo_list_set_kinds_keep' if keep else 'mojo_list_set_kinds'
+    gen._emit_call('void', '', fn,
+                   [('MojoList *', t),
+                    ('const char *', gen._intern_string(row))])
 
 
 def _provably_int_word(gen, el, ev: str) -> bool:
@@ -15371,6 +15399,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                        [('MojoList *', t),
                         ('const char *', gen._intern_string(_prefix_tkinds))])
     _boxes_beside = _number_boxes_beside_others(gen, lowered)
+    _runtime_slots = []
     for _lwi in range(len(lowered)):
         _el = lowered[_lwi][0]
         et = _as_str(lowered[_lwi][1])
@@ -15401,6 +15430,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         # arithmetic added a box address (philox.mojo `_incrn`).
         if _is_container_word_elem(et):
             _append_container_word_element(gen, t, et, ev)
+            _runtime_slots.append(_lwi)
             continue
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, _el, ev, False):
             gen._emit_call('void', '', 'mojo_list_append_word',
@@ -15408,6 +15438,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
+            _runtime_slots.append(_lwi)
             continue
         # A literal `None` element is the shared None box under its own slot
         # kind, so `(None, 1)` prints `(None, 1)` and a destructured slot reads
@@ -15436,6 +15467,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
+            _runtime_slots.append(_lwi)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -15526,9 +15558,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                 _force_record_t = False
                 break
     if (not _has_spread) and (_literal_needs_kinds(gen, elem, _tkinds, lowered, is_tuple=True) or _force_record_t):
-        gen._emit_call('void', '', 'mojo_list_set_kinds',
-                       [('MojoList *', t),
-                        ('const char *', gen._intern_string(_tkinds))])
+        _emit_literal_kinds_row(gen, t, _tkinds, _runtime_slots)
     # The read-side marker is decided separately and stays as it was — a
     # heterogeneous tuple needs the runtime kind for an unindexed read, and a
     # homogeneous scalar one does not (its accessor is exact); see the list
