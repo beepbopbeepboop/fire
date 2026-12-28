@@ -22826,37 +22826,41 @@ def _gmp_harvest_module_type_aliases(self, stmts: list) -> None:
 def _gmp_record_threaded_comptime_params(self, stmts: list, _gsrc: str) -> None:
     """Record, per (struct, method), which function-typed comptime parameters the body threads.
 
-    One pass of gen_module_impl, which calls this once."""
-    if _gsrc:
-        for _s in stmts:
-            if not isinstance(_s, StructDef):
+    gen_module_impl calls this for this file's structs and again for the ones
+    elab_intu materialized, whose text is in `_intu_struct_src`."""
+    for _s in stmts:
+        if not isinstance(_s, StructDef):
+            continue
+        _struct_src = _as_str(self._intu_struct_src.get(_s.name) or '')
+        if not _struct_src:
+            if not _gsrc:
                 continue
             try:
                 import elaborate as _elaborate_mod
                 _struct_src = _elaborate_mod.extract_struct_source(_gsrc, _s.name) or _gsrc
             except Exception:
                 _struct_src = _gsrc
-            _moids_pre = self._struct_method_overload_ids(_s)
-            _name_occurrence: dict = {}  # method name -> next occurrence index to consume
-            for _zmi in range(len(_s.methods)):
-                _m = _as_funcdef_node(_s.methods[_zmi]); _oid = _as_str(_moids_pre[_zmi]) if _zmi < len(_moids_pre) else ""
-                _occ = _name_occurrence.get(_m.name, 0)
-                _name_occurrence[_m.name] = _occ + 1
-                if not _m.comptime_params:
-                    continue
-                _bp_types = _bracket_param_type_annotations(_struct_src, _m.name, occurrence=_occ)
-                _func_typed = {p for p in _m.comptime_params
-                               if _bp_types.get(p, '').startswith('def')}
-                if not _func_typed:
-                    continue
-                _used = set()
-                for _b in _m.body:
-                    _used |= _used_idents_deep(_b)
-                _threaded = [p for p in _m.comptime_params if p in _func_typed and p in _used]
-                if _threaded:
-                    _key = (_s.name, _m.name)
-                    self._method_threaded_comptime_params.setdefault(_key, {})[_oid] = _threaded
-                    self._method_comptime_param_order.setdefault(_key, {})[_oid] = list(_m.comptime_params)
+        _moids_pre = self._struct_method_overload_ids(_s)
+        _name_occurrence: dict = {}  # method name -> next occurrence index to consume
+        for _zmi in range(len(_s.methods)):
+            _m = _as_funcdef_node(_s.methods[_zmi]); _oid = _as_str(_moids_pre[_zmi]) if _zmi < len(_moids_pre) else ""
+            _occ = _name_occurrence.get(_m.name, 0)
+            _name_occurrence[_m.name] = _occ + 1
+            if not _m.comptime_params:
+                continue
+            _bp_types = _bracket_param_type_annotations(_struct_src, _m.name, occurrence=_occ)
+            _func_typed = {p for p in _m.comptime_params
+                           if _bp_types.get(p, '').startswith('def')}
+            if not _func_typed:
+                continue
+            _used = set()
+            for _b in _m.body:
+                _used |= _used_idents_deep(_b)
+            _threaded = [p for p in _m.comptime_params if p in _func_typed and p in _used]
+            if _threaded:
+                _key = (_s.name, _m.name)
+                self._method_threaded_comptime_params.setdefault(_key, {})[_oid] = _threaded
+                self._method_comptime_param_order.setdefault(_key, {})[_oid] = list(_m.comptime_params)
 
 
 def _gmp_register_global_literal_types(self, stmts: list, _mod_name: str) -> None:
@@ -27512,6 +27516,7 @@ def gen_module_impl(self, stmts: list):
     for _ie in range(len(_intu_extra)):
         _stmts_all.append(_intu_extra[_ie])
     stmts = _stmts_all
+    _gmp_record_threaded_comptime_params(self, _intu_extra, '')
     # The structs this call MATERIALIZED in this TU, by node identity. They
     # joined `stmts` AFTER `_local_struct_names` was captured (above) and
     # BEFORE `_own_struct_stmts`/`all_struct_defs` are computed (further

@@ -3316,7 +3316,19 @@ char *mojo_cstr_str_or_none(char *s);
    points escaped, ASCII bytes copied through. See fire_runtime.c. */
 char *mojo_ascii_escape(char *s);
 char *mojo_repr_obj(int64_t addr);
-char *mojo_repr_from_method(void (*fn)(void *, int64_t), void *obj);
+char *mojo_repr_from_method(void *method, void *obj);
+void mojo_write_sequence_to(int64_t writer, void *element_fn, char *start,
+                            char *end, char *sep);
+void mojo_fmt_str_int(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_repr_int(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_str_float(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_repr_float(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_str_uint(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_repr_uint(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_str_bool(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_str_str(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_repr_str(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_unsupported(char *tname, int64_t v, int64_t writer);
 char *mojo_repr_float(double v);
 char *mojo_repr_list_doubles(MojoList *l);
 char *mojo_repr_list_ints(MojoList *l);

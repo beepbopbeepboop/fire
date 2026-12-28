@@ -5102,6 +5102,7 @@ def run(gen, stmts: list) -> list:
         else:
             gen._intu_structs[rec['mangled']] = {'base': rec['base'], 'targs': rec['targs']}
             gen._intu_struct_args[(rec['base'], rec['args'])] = rec['mangled']
+            gen._intu_struct_src[rec['mangled']] = rec['src']
         _collect_inner(work, rec, queue)
         # Family A: the comptime aliases named nested instantiations that
         # NO mention walk can see — the spliced source spells them as bare
