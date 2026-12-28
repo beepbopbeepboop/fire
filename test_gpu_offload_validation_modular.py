@@ -127,6 +127,20 @@ def main():
           r.returncode == 0 and r.stdout.strip() == "False",
           f"rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:200]!r}")
 
+    # 4b. The new-modular spelling also exposes the offload query names under
+    #    `std.sys.compile` (`from std.sys.compile import compile_info`). That
+    #    name must be refused at first use, not stubbed to 0 — on master before
+    #    this fix the submodule-load path fell through to the catch-all std.*
+    #    stub and printed 0 / exited 0.
+    r = run_interpreter(
+        "from std.sys.compile import compile_info\n\n"
+        "def kernel(x: Float64) -> Float64:\n"
+        "    return x\n\n"
+        "def main() raises:\n"
+        "    print(compile_info[kernel]())\n")
+    check("std_sys_compile_compile_info_refused_not_stubbed", refused(r, '4b'),
+          f"rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:200]!r}")
+
     # 5. Boundary: the catch-all stub for OTHER un-shimmed std modules is
     #    untouched — the refusal must not widen to std.* in general.
     r = run_interpreter(

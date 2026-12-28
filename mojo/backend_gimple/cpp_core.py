@@ -6641,6 +6641,10 @@ def _cpx_call_member(gen, e) -> Ex:
         _sep_e = ('0' if e.args and isinstance(e.args[0], gimple_ctypes.NoneLiteral)
                   else gen._cpp_expr(e.args[0])) if e.args else '0'
         if e.func.member == 'splitlines':
+            if e.args:
+                return _cpp_as('MojoList *', _cpp_call_ex('mojo_str_splitlines_keep', [
+                    _cpp_cast_ex('char *', _paren_ex(_as_ex(_obj_expr))),
+                    _cpp_cast_ex('int', _paren_ex(_as_ex(_sep_e)))]))
             return _cpp_as('MojoList *', _cpp_call_ex('mojo_str_splitlines', [
                 _cpp_cast_ex('char *', _paren_ex(_as_ex(_obj_expr)))]))
         if e.func.member == 'split':

@@ -5841,6 +5841,19 @@ _TOPLEVEL_COMPTIME_RE = re.compile(
     r'^comptime\s+([A-Za-z_]\w*)\s*(?::[^=]*)?=(?!=)\s*(.*)$')
 
 
+def _toplevel_comptime_decls(module_src: str) -> list:
+    """`(name, source text)` of every top-level `comptime` declaration.
+
+    A function rather than an export of the pattern: the self-built compiler
+    reads another module's compiled-regex global as 0."""
+    decls = []
+    for text in _toplevel_statements(module_src):
+        m = _TOPLEVEL_COMPTIME_RE.match(text)
+        if m:
+            decls.append((m.group(1), text))
+    return decls
+
+
 def _module_comptime_lines(module_src: str, body_src: str) -> list:
     """The home module's top-level FOLDABLE `comptime NAME = <value>`
     declarations that `body_src` mentions, as source text.
@@ -5870,11 +5883,7 @@ def _module_comptime_lines(module_src: str, body_src: str) -> list:
     closure is computed textually first, so only declarations in it are
     parsed — the cost stays proportional to what the body uses.
     """
-    decls = []
-    for text in _toplevel_statements(module_src):
-        m = _TOPLEVEL_COMPTIME_RE.match(text)
-        if m:
-            decls.append((m.group(1), text))
+    decls = _toplevel_comptime_decls(module_src)
     if not decls:
         return []
     needed = set()

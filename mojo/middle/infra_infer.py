@@ -1396,9 +1396,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
     # the int64_t default already produced for every classmethod `cls` that
     # did not happen to call a string-named method — so this pins the one
     # shape that could disagree instead of inventing a new type.
+    # Element by element: compiled, `list(<untyped list>) == [<str>]` is False.
+    _decos = getattr(func, 'decorators', None) or []
     _is_classmethod = (
         owner_struct is not None
-        and list(getattr(func, 'decorators', None) or []) == ['classmethod'])
+        and len(_decos) == 1 and _as_str(_decos[0]) == 'classmethod')
     # For each parameter without a type annotation, infer from usage
     for pname, ptype in func.params:
         if _ann_absent(ptype):
@@ -2736,7 +2738,7 @@ def _plain_word_slot(gen, func, key, pname) -> bool:
     if gen._param_value_class(_as_str(key), _as_str(pname)) == 'mixed':
         return True
     _reg = getattr(gen, 'func_param_types', None)
-    _reg_sig = _reg.get(_as_str(key)) if _reg is not None and hasattr(_reg, 'get') else None
+    _reg_sig = _as_dict(_reg).get(_as_str(key)) if _reg is not None else None
     if _reg_sig is not None and func is not None:
         _fps: list = _as_list(getattr(func, 'params', None) or [])
         for _fi in range(len(_fps)):
@@ -2748,8 +2750,11 @@ def _plain_word_slot(gen, func, key, pname) -> bool:
                         return False
                 break
     _all = getattr(gen, '_inferred_param_types', None) or {}
-    _fn_types = _all.get(_as_str(key)) if hasattr(_all, 'get') else None
-    _ct = _fn_types.get(_as_str(pname)) if hasattr(_fn_types, 'get') else None
+    # No `hasattr(d, 'get')` guards here: the compiled compiler answers False
+    # for one on a dict it cannot type, which hid every inferred pointer type
+    # and boxed `ppid` in `for pid, parent in ppid.items()`.
+    _fn_types = _as_dict(_all).get(_as_str(key))
+    _ct = _as_dict(_fn_types).get(_as_str(pname)) if _fn_types is not None else None
     if isinstance(_ct, str) and not gimple_ctypes.TypeLattice.is_int_word(_ct):
         return False
     if not isinstance(_ct, str):

@@ -8710,13 +8710,17 @@ class Interpreter:
             # real module reads its flags from `get_defined_*`, which this
             # interpreter stubs to their declared defaults (`is_defined` is
             # always False, so SanitizeAddress is False; the source's default
-            # optimization level is 4 and its debug level "none"). This is a
-            # DIFFERENT module from the offload API in `std.compile`; the old
-            # stdlib layout made `std.sys.compile` resolve to
-            # `std/compile/__init__.mojo` through the leaf fallback, but the
-            # current layout has a real `sys/compile.mojo` and the compiled
-            # path resolves `std.sys.compile` there (test_formal_imports
-            # pins the three `SanitizeAddress` importers).
+            # optimization level is 4 and its debug level "none").
+            #
+            # This is a DIFFERENT module from the offload API in `std.compile`,
+            # but newer Modular stdlib spellings also expose the offload query
+            # names (`compile_info`, `compile_offload`) under `std.sys.compile`.
+            # Those names must NOT fall through to the catch-all std.* stub
+            # (which would fabricate a 0-valued proxy and let invalid offload
+            # code run to a silent wrong result: the GPU offload validation
+            # bug's category C). So the build-info namespace
+            # carries explicit refusers for the offload names while keeping the
+            # real build-info values intact.
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(
@@ -8729,11 +8733,18 @@ class Interpreter:
                 # makes the call sites in std/memory/memory.mojo a no-op
                 # instead of a crash.
                 codegen_unreachable=_AutoStubValue(_AUTO_STUB_VALUE),
+                # Offload-compilation query names surfaced under the new
+                # modular `std.sys.compile` spelling: refuse at first use
+                # (same as std.compile) rather than fabricating a 0.
+                compile_info=_OffloadCompileRefuser('compile_info'),
+                compile_offload=_OffloadCompileRefuser('compile_offload'),
             )
             cache[module_name] = namespace
             return namespace
 
-        if module_name in ('std.compile', 'std.compile.compile'):
+        if module_name in ('std.compile', 'std.compile.compile',
+                           'std.sys.compile.compile_info',
+                           'std.sys.compile.compile_offload'):
             # The offload-compilation query API. Unlike the catch-all std.*
             # auto-stub below, this one must NOT fabricate values: a program
             # that offload-compiles a kernel would otherwise run to a
@@ -8744,9 +8755,19 @@ class Interpreter:
             # would have nothing to bind"). This makes the interpreter answer
             # the same honest refusal at first use instead of a 0-valued
             # proxy.
+            #
+            # The std.sys.compile.compile_info / compile_offload module-name
+            # forms are the submodule-load path taken by
+            # `from std.sys.compile import compile_info` (newer modular
+            # spelling); without this, that import falls through to the
+            # catch-all std.* stub and returns a 0-valued AutoStubNamespace.
             if module_name in cache:
                 return cache[module_name]
-            namespace = _OffloadCompileNamespace()
+            if module_name in ('std.sys.compile.compile_info',
+                               'std.sys.compile.compile_offload'):
+                namespace = _OffloadCompileRefuser(module_name.rsplit('.', 1)[-1])
+            else:
+                namespace = _OffloadCompileNamespace()
             cache[module_name] = namespace
             return namespace
 

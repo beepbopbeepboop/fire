@@ -18439,8 +18439,10 @@ main()
 
     def test_re_sub_with_inline_lambda():
         """A re.sub() whose second argument is an INLINE lambda must be
-        dispatched down the callback path (mojo_regex_sub_fn with the lambda's
-        function pointer), never down the replacement-string path (mojo_regex_sub_str).
+        dispatched down the callback path (the run-time pattern handle:
+        mojo_re_compile + mojo_re_call, the `_re_sub` entry that passes the
+        callback a real match object), never down the replacement-string
+        path (mojo_regex_sub_str / mojo_re_sub_str).
 
         Before the fix, `_re_sub_repl_is_callback` only answered True for an
         IdentExpr (a closure or a bare top-level def name), so a LambdaExpr was
@@ -18460,10 +18462,12 @@ main()
 '''
         ok, c_src, stderr = gimple_body_compiles(src)
         if ok:
-            # The callback path means the generated call carries the
-            # mojo_regex_sub_fn shape (callback + env), not mojo_regex_sub_str.
-            if 'mojo_regex_sub_fn' not in c_src:
-                print(f"FAIL  {name}: re.sub with a lambda did not emit the callback call")
+            # The callback path means the generated call carries the handle
+            # shape (mojo_re_compile + mojo_re_call with the callback's word),
+            # not either replacement-string entry point.
+            if ('mojo_re_call' not in c_src or 'mojo_re_compile' not in c_src
+                    or 'mojo_regex_sub_str' in c_src or 'mojo_re_sub_str' in c_src):
+                print(f"FAIL  {name}: re.sub with a lambda did not emit the callback handle call")
                 _FAIL += 1
                 return
             print(f"PASS  {name}")
@@ -18486,12 +18490,14 @@ main()
     def test_re_sub_with_capturing_lambda():
         """A re.sub() whose second argument is a CAPTURING lambda (one that
         reads an enclosing local) must be dispatched down the callback path,
-        with the callback and its env unpacked from the lambda's
-        MojoBoundMethod (fn, self) and passed to mojo_regex_sub_fn. Before the
-        fix, `_re_sub_repl_is_callback` answered False for any capturing lambda,
-        so the lambda's value went to mojo_regex_sub_str as a replacement
-        string; a later fix refused it outright, which made `module_gen.py`
-        (its `@@CSYM:` resolution) uncompilable. That is the shape tested here.
+        with the lambda's MojoBoundMethod riding as the callback WORD the
+        run-time handle path calls (`mojo_re_compile` + `mojo_re_call`; the
+        runtime invokes the bound method with the match object through
+        `mojo_fnptr_call_1`). Before the fix, `_re_sub_repl_is_callback`
+        answered False for any capturing lambda, so the lambda's value went to
+        mojo_regex_sub_str as a replacement string; a later fix refused it
+        outright, which made `module_gen.py` (its `@@CSYM:` resolution)
+        uncompilable. That is the shape tested here.
         """
         global _PASS, _FAIL
         name = "re_sub_with_capturing_lambda"
@@ -18505,10 +18511,10 @@ main()
 '''
         ok, c_src, stderr = gimple_body_compiles(src)
         if ok:
-            if ('mojo_regex_sub_fn' not in c_src
-                    or 'mojo_bound_method_fn' not in c_src
-                    or 'mojo_bound_method_self' not in c_src):
-                print(f"FAIL  {name}: capturing lambda was not unpacked into (fn, env) for the callback")
+            if ('mojo_re_call' not in c_src or 'mojo_re_compile' not in c_src
+                    or 'mojo_bound_method_new' not in c_src
+                    or 'mojo_regex_sub_str' in c_src or 'mojo_re_sub_str' in c_src):
+                print(f"FAIL  {name}: capturing lambda was not passed as the bound-method callback word")
                 _FAIL += 1
                 return
             print(f"PASS  {name}")
@@ -18613,19 +18619,17 @@ main()
 
         A bare top-level `def` lowers to the file-scope
         `static void * _funcptr_<fn>` (calls_shared._callable_value_symbol),
-        so the old fallback in `_lower_re_sub_callback` emitted
-        `_t6 = (void *)_funcptr_repl_9f63a2;` — and a cast whose operand is a
-        GLOBAL DECL is not a legal raw-GIMPLE operand, so gcc rejected the
-        whole `.ci` with "invalid operand in unary operation". gcc only
-        enforces that under `-x c` (this test's `gimple_body_compiles`, the
-        same parse `fire.py build` uses); a `.c` suffix lowers from C and
-        tolerates it, which is why every pre-existing re.sub test stayed
-        green.
+        and a cast whose operand is a GLOBAL DECL is not a legal raw-GIMPLE
+        operand, so gcc rejects the whole `.ci` with "invalid operand in
+        unary operation". gcc only enforces that under `-x c` (this test's
+        `gimple_body_compiles`, the same parse `fire.py build` uses); a `.c`
+        suffix lowers from C and tolerates it, which is why every pre-existing
+        re.sub test stayed green.
 
-        Both lowering arms are covered because they share
-        `_lower_re_sub_callback`: a literal pattern folds into the codegen's
-        own regex engine (`mojo_regex_sub_fn`), while a pattern PARAMETER
-        falls back to the POSIX backend (`mojo_re_sub_fn`). The program is
+        Both re.sub shapes are covered — a literal pattern and a pattern
+        PARAMETER — and both ride the same run-time handle path now
+        (`mojo_re_compile` + `mojo_re_call`, the callback as its value word),
+        which is what passes the callback a real match object. The program is
         then compiled and RUN with CPython's own stdout as the expectation,
         so the callback has to be actually invoked and produce the right
         string, not merely parse.

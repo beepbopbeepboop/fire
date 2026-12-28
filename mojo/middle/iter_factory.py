@@ -393,11 +393,13 @@ def iter_type_rhs(container_src: str, tname: str, kind: str) -> str | None:
 
 def _downcast_sub(text: str) -> str:
     """`downcast[A, B]` -> A, iterated (a downcast may nest another)."""
-    prev = None
-    while prev != text:
-        prev = text
-        text = re.sub(r'downcast\[\s*([^,\]]+)\s*,[^,\]]*\]',
-                      lambda m: m.group(1).strip(), text)
+    # Search and splice, not `re.sub` with a callback: a compiled `re.sub` callback is
+    # handed the matched TEXT, so `m.group(1)` in it raised AttributeError.
+    pat = r'downcast\[\s*([^,\]]+)\s*,[^,\]]*\]'
+    m = re.search(pat, text)
+    while m:
+        text = text[:m.start()] + m.group(1).strip() + text[m.end():]
+        m = re.search(pat, text)
     return text
 
 

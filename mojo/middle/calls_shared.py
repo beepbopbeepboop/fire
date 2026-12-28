@@ -667,7 +667,16 @@ def _module_const_table(stmts) -> dict:
     return _vals
 
 
-def _folded_const_default_pair(gen, node):
+def _str_default_pair(gen, text: str, cxx: bool) -> tuple:
+    """The padded `str` default. C++ takes the quoted literal. C takes a loaded
+    string-pool temp: argument coercion reads a quoted rvalue as raw text and
+    escapes it again, which turned `(?:a)` into `(\\?:a)`."""
+    if cxx:
+        return ('char *', f'"{gimple_ctypes._c_escape(text)}"')
+    return ('char *', gen._new_val('char *', gen._emit_string_literal(text)))
+
+
+def _folded_const_default_pair(gen, node, cxx: bool):
     """`(ctype, rvalue)` when a default is a FOLDABLE module-level constant
     (`def scale(x, factor=BASE)`, `hi=BASE * 2`), else None.
 
@@ -693,12 +702,15 @@ def _folded_const_default_pair(gen, node):
         return None
     if isinstance(_v, bool):
         return ('_Bool', '1' if _v else '0')
-    if isinstance(_v, int):
-        return ('int', str(_v))
+    # `str` and `float` before `int`: compiled, `_v` is a bare word and
+    # `isinstance(word, int)` is answered True without asking the run time, so
+    # a str constant was spelled into the C as its own text.
+    if isinstance(_v, str):
+        return _str_default_pair(gen, _v, cxx)
     if isinstance(_v, float):
         return ('double', _float_c_literal(_v))
-    if isinstance(_v, str):
-        return ('char *', f'"{gimple_ctypes._c_escape(_v)}"')
+    if isinstance(_v, int):
+        return ('int', str(_v))
     return None
 
 
@@ -779,7 +791,7 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
             # the normal bytes-literal lowering (emits the octal-escaped
             # global loaded to a local + `mojo_bytes_new_lit`).
             return gen.lower_expr(_dflt)
-        return ('char *', f'"{gimple_ctypes._c_escape(_dflt.value)}"')
+        return _str_default_pair(gen, _dflt.value, cxx)
     if isinstance(_dflt, gimple_ctypes.FloatLiteral):
         # A float default is a `double` value — returning it typed `int`
         # made the call-site coercion emit `(double)(int)0.5`, invalid in a
@@ -842,7 +854,7 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
     # A default that is a FOLDABLE module-level constant (`factor=BASE`,
     # `hi=LIMIT`). Before this the fallthrough below turned it into 0 —
     # params/34 measured `scale(3)` printing 0 for CPython's 12.
-    _cp = _folded_const_default_pair(gen, _dflt)
+    _cp = _folded_const_default_pair(gen, _dflt, cxx)
     if _cp is not None:
         return _cp
     # A `module.attr` default (`def probe(x, *, g=os.walk)`) is a reference to

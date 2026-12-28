@@ -138,6 +138,24 @@ _IN_TU_ITER_BODIES = ('_ListIter', '_ListIterOwned', '_TakeIterator',
 
 # ── small AST helpers ──────────────────────────────────────────────────────
 
+# The seed/eval passes hand `monomorphize` down as `mm`. A module does not survive being a
+# VALUE in the compiled compiler (the callee received 0 and `mm.mangle` raised), so those
+# functions reach it through these.
+def _mm_mangle(name, args):
+    import monomorphize
+    return monomorphize.mangle(name, args)
+
+
+def _mm_head_match(src):
+    import monomorphize
+    return monomorphize.head_match(src)
+
+
+def _mm_monomorphize_source(src, args):
+    import monomorphize
+    return monomorphize.monomorphize_source(src, args)
+
+
 def _children(n) -> list:
     """Every AST value reachable from `n` one level down, without the Nones.
 
@@ -318,8 +336,12 @@ class _Work:
         self.fn_arg_count: dict = {}
 
     def enqueue(self, key, depth, queue):
-        if key not in self.alias:
-            self.alias[key] = None
+        # Spelled as a tuple literal here and at the other store: only then does a compiled
+        # dict keep the key OBJECT, which the `for (kind, base, args), m in alias.items()`
+        # readers unpack. An untyped `key` is stored as its repr text.
+        k3 = (key[0], key[1], key[2])
+        if k3 not in self.alias:
+            self.alias[k3] = None
             self.depth[key] = depth
             queue.append(key)
 
@@ -958,7 +980,7 @@ def _d2_elem_mangle(work, mm, node):
     factory seed derives and the name the D2 ctor subpath materializes from
     the same `CopyCounter(1)` site cannot disagree. The mangle is the
     `{param: arg}` dict form `_materialize`'s queue keys feed
-    `mm.mangle`. Every gate is a refusal, not a guess: only an imported
+    `_mm_mangle`. Every gate is a refusal, not a guess: only an imported
     generic struct with readable template parameters, and only the D2
     argument shapes (kwarg-bracket all-defaults / bare all-literal)
     answer a name; anything else returns None and the container refuses
@@ -980,7 +1002,7 @@ def _d2_elem_mangle(work, mm, node):
     tparams = elaborate.type_param_names(tmpl) if tmpl else None
     if not tparams or len(tparams) != len(args):
         return None
-    return mm.mangle(base, dict(zip(tparams, args)))
+    return _mm_mangle(base, dict(zip(tparams, args)))
 
 
 def _direct_ctor_arg_mention(node, struct_names, locs):
@@ -2029,7 +2051,7 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
                         f'for {cont["tname"]}')
             return None
         inner_mention = inner_base + '[' + ', '.join(inner['args']) + ']'
-        inner_mangled = mm.mangle(
+        inner_mangled = _mm_mangle(
             inner_base, dict(zip(inner['names'], inner['args'])))
         _register_named(gen, chome, [inner_base])
     elif cont['kind'] == 'struct-fn':
@@ -2072,9 +2094,9 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
                 f'{cont["sname"]}')
             return None
         inner_mention = inner_base + '[' + ', '.join(inner['args']) + ']'
-        inner_mangled = mm.mangle(
+        inner_mangled = _mm_mangle(
             inner_base, dict(zip(inner['names'], inner['args'])))
-        sname_mangled = mm.mangle(
+        sname_mangled = _mm_mangle(
             cont['sname'],
             iter_factory.struct_args_map(_mod_src, cont['sname'],
                                          cont['sargs']) or {})
@@ -2098,7 +2120,7 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
             _wtargs[fn_param] = fn_arg
         if derived_param is not None:
             _wtargs[derived_param] = derived_annot
-        wrapper_mangled = mm.mangle(wrapper, _wtargs)
+        wrapper_mangled = _mm_mangle(wrapper, _wtargs)
         _register_named(gen, home, [wrapper])
     rec = {'name': base, 'wrapper': wrapper, 'wrapper_param': wrapper_param,
            'wrapper_mangled': wrapper_mangled, 'inner_mangled': inner_mangled,
@@ -2265,7 +2287,7 @@ def _seed_multi_factory(gen, work, mm, base, node, scope, stmts: list, import_ma
                     f'for {c["tname"]}')
                 return None
             inner_mention = inner_base + '[' + ', '.join(inner['args']) + ']'
-            inner_mangled = mm.mangle(
+            inner_mangled = _mm_mangle(
                 inner_base, dict(zip(inner['names'], inner['args'])))
             _register_named(gen, chome, [inner_base])
         elif c['kind'] == 'factory':
@@ -2315,13 +2337,13 @@ def _seed_multi_factory(gen, work, mm, base, node, scope, stmts: list, import_ma
                     f'{c["sname"]}')
                 return None
             inner_mention = inner_base + '[' + ', '.join(inner['args']) + ']'
-            inner_mangled = mm.mangle(
+            inner_mangled = _mm_mangle(
                 inner_base, dict(zip(inner['names'], inner['args'])))
             work.enqueue(('struct', c['sname'], tuple(c['sargs'])), 0,
                          queue)
             work.enqueue(('struct', inner_base, tuple(inner['args'])), 0,
                          queue)
-            sname_mangled = mm.mangle(
+            sname_mangled = _mm_mangle(
                 c['sname'],
                 iter_factory.struct_args_map(_mod_src, c['sname'],
                                              c['sargs']) or {})
@@ -2333,7 +2355,7 @@ def _seed_multi_factory(gen, work, mm, base, node, scope, stmts: list, import_ma
         mentions.append(inner_mention)
         inner_mangleds.append(inner_mangled)
         sname_mangleds.append(sname_mangled)
-    wrapper_mangled = mm.mangle(
+    wrapper_mangled = _mm_mangle(
         wrapper, dict(zip(iter_params, mentions)))
     _register_named(gen, home, [wrapper])
     # The seed-only splice knowledge (part 4, product): the wrapper's own
@@ -2478,7 +2500,7 @@ def _seed_out_res_factory(gen, work, mm, base, node, scope, stmts: list, import_
                             f'not bind for {_ctname}')
                 return None
             inners.append((inner_base + '[' + ', '.join(inner['args']) + ']',
-                           mm.mangle(inner_base,
+                           _mm_mangle(inner_base,
                                      dict(zip(inner['names'], inner['args']))),
                            c['elem'], inner_base, tuple(inner['args'])))
             _register_named(gen, chome, [inner_base])
@@ -2551,7 +2573,7 @@ def _seed_out_res_factory(gen, work, mm, base, node, scope, stmts: list, import_
                     f'{pname!r} annotation {pann!r} is not a plain type')
                 return None
             _targs[pname] = _w
-    wrapper_mangled = mm.mangle(wrapper, _targs)
+    wrapper_mangled = _mm_mangle(wrapper, _targs)
     _register_named(gen, home, [wrapper])
     # The seed-only splice knowledge (part 4): each inner's ELEMENT mention
     # (`_sub_variadic`'s `<inner>.Element` -> element pass) and the wrapper's
@@ -2696,7 +2718,7 @@ def _seed_direct_factory(gen, work, mm, base, node, fsrc, home, queue, records):
                     'constructor mapping')
         return None
     rec = {'name': base, 'wrapper': wrapper, 'wrapper_param': None,
-           'wrapper_mangled': mm.mangle(wrapper, {}),
+           'wrapper_mangled': _mm_mangle(wrapper, {}),
            'inner_mangled': None, 'inner_mention': None,
            'kind': 'direct', 'elem': None, 'elem_ctype': 'int64_t',
            'moved': False, 'wrapper_kwarg': None,
@@ -2831,7 +2853,7 @@ def _seed_direct_ctor(gen, work, mm, base, node, fsrc, home, scope, stmts: list,
         pnames = None
     if pnames is None:
         pnames = [f'_direct_arg_{i}' for i in range(len(args_nodes))]
-    wrapper_mangled = mm.mangle(base, dict(zip(tparams, targs)))
+    wrapper_mangled = _mm_mangle(base, dict(zip(tparams, targs)))
     _register_named(gen, home, [base])
     rec = {
         'name': base, 'wrapper': base, 'wrapper_param': None,
@@ -3846,7 +3868,7 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
             continue
         # The alias's own `[...] = Struct[...]` text and every
         # `Self.<alias>[...]` mention name the instantiation.
-        name = mm.mangle(abase, targs)
+        name = _mm_mangle(abase, targs)
         key = ('struct', abase, tuple(
             targs[p] for p in elaborate.type_param_names(atmpl)))
         concrete = _replace_bracketed_mentions(
@@ -3932,7 +3954,7 @@ def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
             if pointee is None and _erased_pointee_is_self(resolved):
                 # `Optional[Pointer[Self, o]]` (a node's own link): the
                 # pointee is the struct being spliced; nothing to enqueue.
-                aliases[aname] = mm.mangle(base, targs)
+                aliases[aname] = _mm_mangle(base, targs)
                 erased_ptr.add(aname)
                 continue
             if pointee is not None:
@@ -3948,7 +3970,7 @@ def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
                          if psrc else None)
                 pn = elaborate.type_param_names(ptmpl) if ptmpl else None
                 if pn and len(pn) == len(pargs):
-                    aliases[aname] = mm.mangle(pbase, dict(zip(pn, pargs)))
+                    aliases[aname] = _mm_mangle(pbase, dict(zip(pn, pargs)))
                     paired.append((aname, ('struct', pbase, tuple(pargs))))
                     erased_ptr.add(aname)
                     continue
@@ -3961,7 +3983,7 @@ def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
             work.refuse(f'{base}: comptime alias {aname} names {abase}[...] '
                         'whose template does not bind positionally')
             return None
-        aliases[aname] = mm.mangle(abase, dict(zip(pnames, resolved)))
+        aliases[aname] = _mm_mangle(abase, dict(zip(pnames, resolved)))
         paired.append((aname, ('struct', abase, tuple(resolved))))
     return aliases, paired, erased_ptr
 
@@ -4008,7 +4030,7 @@ def _eval_foreign_alias_mentions(work, mm, base, concrete):
         _register_named(work.gen, work.gen._imported_generic_structs.get(base),
                         [name])
         try:
-            _mangled, fcon = mm.monomorphize_source(atmpl, targs)
+            _mangled, fcon = _mm_monomorphize_source(atmpl, targs)
         except Exception as e:
             work.refuse(f'{base}: {name}[...].{aname} did not monomorphize: '
                         f'{type(e).__name__}: {e}')
@@ -4065,7 +4087,7 @@ def _eval_pointer_fields(work, mm, base, concrete):
         if not pn or len(pn) != len(pargs):
             continue
         out.append(concrete[i:m.start(2)])
-        out.append(mm.mangle(pbase, dict(zip(pn, pargs))))
+        out.append(_mm_mangle(pbase, dict(zip(pn, pargs))))
         i = end
         keys.append(('struct', pbase, tuple(pargs)))
     out.append(concrete[i:])
@@ -4183,7 +4205,7 @@ def _eval_direct_annotation_mentions(work, mm, base, concrete):
             # does); a gap before a named parameter means some earlier
             # parameter has neither a written nor a defaulted value the
             # positional prefix can supply, so decline.
-            hm = mm.head_match(atmpl)
+            hm = _mm_head_match(atmpl)
             if not hm:
                 return None
             plist = [p.strip() for p in
@@ -4213,7 +4235,7 @@ def _eval_direct_annotation_mentions(work, mm, base, concrete):
             return None
         if not all(_is_concrete(v) for v in targs.values()):
             return None
-        return (mm.mangle(mbase, targs),
+        return (_mm_mangle(mbase, targs),
                 ('struct', mbase, tuple(targs[p] for p in params)))
 
     edits, keys = [], []
@@ -4310,7 +4332,7 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
             if pointee is None and _erased_pointee_is_self(resolved):
                 # `Optional[Pointer[Self, o]]` (a node's own link): the
                 # pointee is the struct being spliced; nothing to enqueue.
-                aliases[aname] = mm.mangle(base, targs)
+                aliases[aname] = _mm_mangle(base, targs)
                 erased_ptr.add(aname)
                 continue
             if pointee is not None:
@@ -4326,7 +4348,7 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
                          if psrc else None)
                 pn = elaborate.type_param_names(ptmpl) if ptmpl else None
                 if pn and len(pn) == len(pargs):
-                    aliases[aname] = mm.mangle(pbase, dict(zip(pn, pargs)))
+                    aliases[aname] = _mm_mangle(pbase, dict(zip(pn, pargs)))
                     paired.append((aname, ('struct', pbase, tuple(pargs))))
                     erased_ptr.add(aname)
                     continue
@@ -4339,7 +4361,7 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
             work.refuse(f'{base}: comptime alias {aname} names {abase}[...] '
                         'whose template does not bind positionally')
             return concrete, None
-        aliases[aname] = mm.mangle(abase, dict(zip(pnames, resolved)))
+        aliases[aname] = _mm_mangle(abase, dict(zip(pnames, resolved)))
         paired.append((aname, ('struct', abase, tuple(resolved))))
     used = [n for n in aliases
             if re.search(r'Self\.' + re.escape(n) + r'\b', concrete)]
@@ -4620,12 +4642,7 @@ def _seed_home_comptime_values(gen, module_src, src_path, concrete):
             _sources.append((_text, _mapping))
     _decls_by_src = []
     for _text, _mapping in _sources:
-        _decls = []
-        for _txt in elaborate._toplevel_statements(_text):
-            _m = elaborate._TOPLEVEL_COMPTIME_RE.match(_txt)
-            if _m:
-                _decls.append((_m.group(1), _txt))
-        _decls_by_src.append((_decls, _mapping))
+        _decls_by_src.append((elaborate._toplevel_comptime_decls(_text), _mapping))
     _cands = {}
     for _round in range(3):
         _added = False
@@ -5063,7 +5080,7 @@ def run(gen, stmts: list) -> list:
         rec = _materialize(work, key)
         if rec is None:
             continue
-        work.alias[key] = rec['mangled']
+        work.alias[(key[0], key[1], key[2])] = rec['mangled']
         existing = work.records.get(rec['mangled'])
         if existing is not None:
             # Two different SPELLINGS of one instantiation — `Coord[

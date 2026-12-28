@@ -41,6 +41,7 @@ import mlir
 import regex_compile
 import mojo.middle.types as gimple_ctypes
 from mojo.tsolve.sty import _str_eq
+from mojo.middle.types import _is_scalar_return_ann
 from mojo.middle.types import _elem_name
 from mojo.middle.types import _var_put, _var_update, _var_setdefault
 from mojo.middle.types import _elem_put
@@ -6213,19 +6214,22 @@ def _gmi_record_class_value_aliases(self, stmts) -> None:
     aliases = self._struct_import_aliases
     _imported = getattr(self, 'imported_symbols', None) or {}
 
-    def _class_of(val):
+    # `''` for "not a class", not None: the self-hosted compiler answered
+    # `c is not None` true for this closure's None, and recorded every plain
+    # assigned name in the program as a class alias with no class.
+    def _class_of(val) -> str:
         if isinstance(val, IdentExpr):
             n = _as_str(val.name)
             if n in self.var_types:
-                return None
-            c = aliases.get(n, n)
-            return c if c in bases else None
+                return ''
+            c = _as_str(aliases.get(n, n))
+            return c if c in bases else ''
         if isinstance(val, MemberExpr) and isinstance(val.obj, IdentExpr):
             mod_name = _as_str(val.obj.name)
             m = _as_str(val.member)
             if m in bases and mod_name in _imported and mod_name not in bases:
                 return m
-        return None
+        return ''
 
     def _walk(body) -> None:
         for st in (body or []):
@@ -6233,7 +6237,10 @@ def _gmi_record_class_value_aliases(self, stmts) -> None:
                 continue
             if isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr):
                 c = _class_of(getattr(st, 'value', None))
-                if c is not None:
+                # Truth, not `is not None`: the self-built compiler's `None` here is a
+                # box, which would be recorded as the class of every local assigned
+                # at the top level of a function.
+                if c:
                     aliases.setdefault(_as_str(st.target.name), c)
             for attr in ('body', 'orelse', 'then_body', 'else_body'):
                 v = getattr(st, attr, None)
@@ -18382,7 +18389,10 @@ def _gmp_emit_closure_env_helpers(self, parts: list[str]) -> None:
                 pn = _lp2_params[i][0]
                 pt = _lp2_params[i][1]
                 if ci.is_re_sub_callback and i == 0:
-                    ptypes_list.append('char *')
+                    # The match-handle WORD, matching the definition's
+                    # forcing in emit_loops (the callback's `m.group(...)`
+                    # dispatches on it dynamically).
+                    ptypes_list.append('int64_t')
                 elif pn in ci.inferred_params:
                     ptypes_list.append(ci.inferred_params[pn])
                 else:
@@ -18409,9 +18419,6 @@ def _gmp_emit_closure_env_helpers(self, parts: list[str]) -> None:
                     _rec_sigs[_as_str(ci.lifted_name)] = (ret, list(ptypes_list))
             ptypes = ', '.join(ptypes_list) if ptypes_list else 'void'
             parts.append(f"{ret} {ci.lifted_name} ({ptypes});")
-            if ci.is_re_sub_callback:
-                static_name = f"_mojo_cb_{ci.lifted_name}"
-                parts.append(f"static void * {static_name} = (void *){ci.lifted_name};")
 
 
 # The substrings that mark `ret_type` text as already a C type (or a system
@@ -21216,7 +21223,8 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                 _ret_elem = self._infer_return_elem_type(
                     s.body, func_def=s, _base_var_types=_p2c_base_var_types,
                     rows_out=_row_out)
-            if _ret_elem is not None and self._return_elem_types.get(s.name) != _ret_elem:
+            if (_ret_elem is not None and not _is_scalar_return_ann(s.return_type)
+                    and self._return_elem_types.get(s.name) != _ret_elem):
                 self._return_elem_types[s.name] = _ret_elem
                 _c_changed = True
             _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
@@ -21245,7 +21253,8 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                         _ret_elem = self._infer_return_elem_type(
                             m.body, _base_var_types=_p2c_base_var_types,
                             rows_out=_row_out)
-                    if _ret_elem is not None and self._return_elem_types.get(_key) != _ret_elem:
+                    if (_ret_elem is not None and not _is_scalar_return_ann(m.return_type)
+                            and self._return_elem_types.get(_key) != _ret_elem):
                         self._return_elem_types[_key] = _ret_elem
                         _c_changed = True
                     _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
@@ -31548,7 +31557,11 @@ def gen_module_impl(self, stmts: list):
             # the compiled compiler, and `pname in <that dict>` was true for every parameter of a
             # constructor that declared ANY default (so `Node(value, next=None)` lost `value`'s evidence).
             _init_defaults: dict = _as_funcdef_node(_init).param_defaults
-            for pname in _ctor_init_params[_csn]:
+            for _pname0 in _ctor_init_params[_csn]:
+                # `_as_str`: the unviewed element is a boxed word in the self-built
+                # compiler, so `_skey2` spelled its bytes, missed every observation
+                # and left `Node.value` `int64_t` (classes/12).
+                pname: str = _as_str(_pname0)
                 _skey2 = _csn + '::' + pname
                 # VETO: this observer only ever produces `char *` / `double`
                 # / a `<Struct> *`, so it cannot see the container-literal

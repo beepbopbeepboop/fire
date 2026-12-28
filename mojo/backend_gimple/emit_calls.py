@@ -64,7 +64,8 @@ from mojo.middle.calls_shared import *  # noqa: F401,F403
 from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # underscore: `import *` won't carry them
 from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
 import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-qualified class identity
-from fire_compiler import _as_dict, _as_set
+from mojo.middle.module_shared import imported_callee_none_return, _gmi_collect_return_values
+from fire_compiler import _as_dict, _as_set, _as_funcdef_node
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
     _as_str, _build_call_args_for_candidate, _callable_default_generator,
@@ -4628,6 +4629,8 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 # The default, or the field's `None`, can be a boxed None: a
                 # non-zero word that `!= 0` would call true.
                 gen._word_mark_dyn(t)
+                if _is_none_default(node.args[2]):
+                    _note_none_either_way(gen, t)
             return _boxed_ft, t
     pairs = [gen.lower_expr(a) for a in node.args[:2]]
     if len(node.args) >= 3:
@@ -4666,6 +4669,8 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             # An untyped attribute read: a word of unknown kind (see
             # `_dyn_word_vals`), exactly like `obj.<untyped member>`.
             gen._word_mark_dyn(_gres)
+            if _is_none_default(node.args[2]):
+                _note_none_either_way(gen, _gres)
             return 'int64_t', _gres
         # `raw` is the dispatch's own int64_t word; in a `char *` result it
         # is either a borrowed string pointer (a hit) or 0 (the miss, which
@@ -4675,6 +4680,19 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _gw = gen._call_expr('int64_t', '_mojo_dispatch_getattr', pairs)
     gen._word_mark_dyn(_gw)   # see the identical note above
     return 'int64_t', _gw
+
+
+def _is_none_default(node) -> bool:
+    """Is the third argument of a `getattr` the literal `None`?"""
+    if isinstance(node, gimple_ctypes.NoneLiteral):
+        return True
+    return isinstance(node, gimple_ctypes.IdentExpr) and _as_str(node.name) == 'None'
+
+
+def _note_none_either_way(gen, word: str) -> None:
+    """`getattr(o, n, None)`: the word's None is the shared box (the default, or a stored
+    box) or the bare 0 (a reference field), so `is None` has to ask both."""
+    gen._none_either_words.add(_as_str(word))
 
 
 def _lc_sum(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -6874,13 +6892,59 @@ def _lcx_subscript_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] 
     return None
 
 
+def _enclosing_outer_name(gen) -> str:
+    _cn = _as_str(getattr(gen, 'current_func_name', '') or '')
+    _all = getattr(gen, '_all_closures', None) or {}
+    if _cn in _all:
+        return _cn
+    for _outer, _inner in _all.items():
+        for _ci in (_inner.values() if hasattr(_inner, 'values') else []):
+            if _as_str(getattr(_ci, 'lifted_name', None)) == _cn:
+                return _as_str(_outer)
+    return _cn
+
+
+def _nested_function_def(gen, name: str):
+    _all = getattr(gen, '_all_closures', None) or {}
+    _outer = _enclosing_outer_name(gen)
+    _ci = (_all.get(_outer) or {}).get(name)
+    if _ci is None:
+        for _om, _im in _all.items():
+            if name in (_im or {}):
+                _ci = _im[name]
+                break
+    if _ci is None:
+        # `name` may be the LIFTED symbol rather than the local source name.
+        for _om, _im in _all.items():
+            for _c in (_im or {}).values():
+                if _as_str(getattr(_c, 'lifted_name', None)) == name:
+                    _ci = _c
+                    break
+            if _ci is not None:
+                break
+    if _ci is None:
+        return None
+    return getattr(_ci, 'inner_def', None)
+
+
+def _is_local_nested_def(gen, name: str) -> bool:
+    """Is `name` a def nested in the function being generated? It shadows any
+    module-level or imported function of that name, and the closure path binds
+    its arguments."""
+    _all: dict = getattr(gen, '_all_closures', None) or {}
+    _outer: str = _enclosing_outer_name(gen)
+    return _outer in _all and name in (_all[_outer] or {})
+
+
 def _root_function_def(gen, name: str) -> FunctionDef:
     """The one top-level FunctionDef a call to NAME reaches, or None.
 
     A name this module defines is read from its own top-level statements; an
     imported name from its home module's parsed statements (under the name it
-    has THERE). Only a plain (non-generic, non-overloaded) free function
-    qualifies: an overload set or a generic is resolved by the normal path."""
+    has THERE). A nested (lifted) def is found through the enclosing
+    function's closure map. Only a plain (non-generic, non-overloaded) free
+    function qualifies: an overload set or a generic is resolved by the normal
+    path."""
     def _scan(stmts, want):
         hits = []
         for st in stmts or []:
@@ -6888,6 +6952,8 @@ def _root_function_def(gen, name: str) -> FunctionDef:
                     and not getattr(st, 'comptime_params', None)):
                 hits.append(st)
         return hits
+    if _is_local_nested_def(gen, name):
+        return _nested_function_def(gen, name)
     found = _scan(getattr(gen, '_current_module_stmts', None) or [], name)
     if not found:
         _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}
@@ -6897,7 +6963,119 @@ def _root_function_def(gen, name: str) -> FunctionDef:
         _orig = (_as_str(_info.get('original_name')) if _info else '') or name
         if _mod and _orig:
             found = _scan(gen._parsed_import(_mod)[2] or [], _orig)
+    if not found:
+        _nd = _nested_function_def(gen, name)
+        if _nd is not None:
+            return _nd
     return found[0] if len(found) == 1 else None
+
+
+def _stmt_always_returns(st) -> bool:
+    """Does this ONE statement end its path with a `return`/`raise`, so control
+    flow can never fall off the end of the enclosing body here? A bare
+    `return` counts (the path ends — WHAT it returns is the caller's question,
+    answered by the bare-return census beside `_gmi_collect_return_values`).
+    An `if` only when EVERY branch ends that way; anything else (a loop that
+    may run zero times, a `try`, a match, a plain statement) does not."""
+    if isinstance(st, ReturnStmt) or isinstance(st, RaiseStmt):
+        return True
+    if isinstance(st, IfStmt):
+        if not isinstance(st.else_body, list) or not st.else_body:
+            return False
+        if not _body_always_returns(st.then_body):
+            return False
+        for _eb in st.elifs:
+            if not _body_always_returns(_eb[1]):
+                return False
+        return _body_always_returns(st.else_body)
+    return False
+
+
+def _body_always_returns(stmts) -> bool:
+    """Can control flow reach the END of these statements — and so return
+    None however every written arm reads? Only a body whose LAST statement
+    always returns rules the fall-through out (a branch rules it out only
+    when every branch returns)."""
+    if not stmts:
+        return False
+    return _stmt_always_returns(stmts[-1])
+
+
+def _is_plain_int_expr(gen, node) -> bool:
+    """A return-arm EXPRESSION that is PROVABLY a plain integer: an integer
+    literal (a signed one included), a ternary whose both sides are, or a
+    free-function call to another proven callee (the memo carries the cycle
+    guard — a recursive `def f(): return f()` reads the unknown, False).
+    Everything else answers False: the proof is additive evidence, and the
+    no-answer keeps today's comparison exactly."""
+    if isinstance(node, IntLiteral):
+        return True
+    if isinstance(node, UnaryOp) and _as_str(node.op) in ('-', '+') \
+            and isinstance(node.operand, IntLiteral):
+        return True
+    if isinstance(node, TernaryExpr):
+        return (_is_plain_int_expr(gen, node.then_val)
+                and _is_plain_int_expr(gen, node.else_val))
+    if isinstance(node, CallExpr) and isinstance(node.func, IdentExpr):
+        return _callee_returns_plain_int(gen, _as_str(node.func.name))
+    return False
+
+
+def _callee_returns_plain_int(gen, name: str) -> bool:
+    """Is NAME a known plain free function whose result is PROVABLY a plain
+    integer — never None, never a box, never a pointer?
+
+    The `is None` fold (`_lbt_proven_int_is_none`) answers a constant only
+    for a word with POSITIVE plain-integer evidence, and the evidence a call
+    result used to have was the callee's `-> int`-family annotation read AT
+    THE COMPARISON — which a local bound from the call (`v = f(1);
+    if v is None:`) never reaches. The unmarked word fell to the generic
+    identity arm, `v == mojo_box_word(mojo_box_none())` — i.e. `== 0` — so a
+    returned integer 0 answered None (CPython 2, compiled 3; the
+    None-or-int-return gap of the self-host dump-match work).
+
+    Two sound proofs, strongest first:
+      * the BODY: every collected return arm a plain-int expression
+        (`_is_plain_int_expr`), no bare `return`, and no path that falls off
+        the end (a fall-through returns None however the arms read);
+      * the DECLARED annotation: a scalar-int return family (`-> Int`, the
+        same evidence the comparison-site fold takes), with a body that
+        never says None and never falls through — a `return None` arm takes
+        the maybe-none channel instead, and the fold's own guards respect
+        that mark.
+    An overload set, a generic, an unknown name: False (the comparison keeps
+    its existing answer).
+    """
+    memo = getattr(gen, '_plain_int_callees', None)
+    if memo is None:
+        memo = {}
+        gen._plain_int_callees = memo
+    if name in memo:
+        return memo[name]
+    # Written before the compute: a recursive `def f(): return f()` reads the
+    # unknown (False), never re-enters.
+    memo[name] = False
+    out = False
+    fd = _root_function_def(gen, name)
+    if fd is not None:
+        _fd_t: FunctionDef = _as_funcdef_node(fd)
+        arms: list = []
+        bare: list = []
+        _gmi_collect_return_values(arms, _fd_t.body, bare)
+        if (arms and not bare and _body_always_returns(_fd_t.body)
+                and all(_is_plain_int_expr(gen, a) for a in arms)):
+            out = True
+        elif (not bare and _body_always_returns(_fd_t.body)
+                and not any(gimple_exprtypes.is_none_literal_expr(a) for a in arms)):
+            _ann = ''
+            if _fd_t.return_type:
+                _ann = _as_str(_fd_t.return_type)
+            from mojo.backend_gimple.emit_stmts import _annotation_scalar_family
+            if _ann and not _ann_absent(_fd_t.return_type) \
+                    and _annotation_scalar_family(_ann):
+                out = True
+    memo[name] = out
+    return out
 
 
 def _lower_out_param_call(gen, node):
@@ -7518,15 +7696,15 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             return _kcls
     # `functools.lru_cache(maxsize=N)(f)` / `functools.cache(f)`: memoization is an
     # optimization with no observable effect here, so the decorated value IS `f`.
-    _lc = node.func
-    if (isinstance(_lc, gimple_ctypes.CallExpr) and len(node.args) == 1
-            and ((isinstance(_lc.func, gimple_ctypes.MemberExpr)
-                  and _as_str(_lc.func.member) in ('lru_cache', 'cache')
-                  and isinstance(_lc.func.obj, gimple_ctypes.IdentExpr)
-                  and _as_str(gen.imported_symbols.get(_lc.func.obj.name, {}).get('module')
-                              or _lc.func.obj.name) == 'functools')
-                 or (isinstance(_lc.func, gimple_ctypes.IdentExpr)
-                     and _as_str(_lc.func.name) in ('lru_cache', 'cache')))):
+    _memo_call = node.func
+    if (isinstance(_memo_call, gimple_ctypes.CallExpr) and len(node.args) == 1
+            and ((isinstance(_memo_call.func, gimple_ctypes.MemberExpr)
+                  and _as_str(_memo_call.func.member) in ('lru_cache', 'cache')
+                  and isinstance(_memo_call.func.obj, gimple_ctypes.IdentExpr)
+                  and _as_str(gen.imported_symbols.get(_memo_call.func.obj.name, {}).get('module')
+                              or _memo_call.func.obj.name) == 'functools')
+                 or (isinstance(_memo_call.func, gimple_ctypes.IdentExpr)
+                     and _as_str(_memo_call.func.name) in ('lru_cache', 'cache')))):
         return gen.lower_expr(node.args[0])
     # `sys.audit(event, *args)`: the no-op rule (and the callee test) is shared
     # with the C++ generator-body path via calls_shared.is_sys_audit_call. Its
@@ -7897,11 +8075,14 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # the call would reach an undefined symbol. Refuse then. An elaborated
         # instantiation keeps elaborating its module's sibling generics
         # (`_sibling_generic_paths`): that is its own instance chain.
-        res = gen._elaborate_generic_call(node)
-        if res is not None:
+        # Its own local, tested for truth: compiled, the reused `res` holds a
+        # boxed word, a declined call's NULL was stored as the integer 0, and
+        # `is not None` then answered True ("not enough values to unpack").
+        _elab_res = gen._elaborate_generic_call(node)
+        if _elab_res:
             if not getattr(gen, '_is_elaborated_instantiation', False):
                 _refuse_in_process_bracket_call(gen, node)
-            return res
+            return _elab_res
     # Bracket call to a nested async function/closure with its OWN
     # comptime bracket parameter(s), e.g. test_asyncrt.mojo's
     # `test_asyncrt_add[1](rhs)` (`test_asyncrt_add` is a sibling
@@ -9077,14 +9258,28 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         ot, ov = gen.lower_expr(node.args[0])
         at, av = gen.lower_expr(node.args[1])
         vp = gen._new_val('void *', ov if gimple_ctypes.TypeLattice.is_voidp(ot) else f'(void *){ov}')
-        ap = av if gimple_ctypes.TypeLattice.is_cstr(at) else gen._cast('char *', f"{av}")
+        # Item 3: a word of unknown kind may be a container even though its
+        # C type is not a container pointer. Ask the runtime whether it is a
+        # container with this method; -1 means "not a container" and the
+        # generic dispatch below decides.
+        _wh = None
+        if isinstance(node.args[1], gimple_ctypes.StringLiteral):
+            _attr_name = _as_str(node.args[1].value)
+            _wh = gen._rt_call('int', 'mojo_word_container_hasattr',
+                               [ov, av])
         build.assign(gen, f'_mojo_getattr_missed', f'0')
         build.assign(gen, f'_mojo_getattr_nothrow', f'1')
+        # The name goes through the call's own argument coercion, as in
+        # `getattr(x, name)`: a tagged word is not the address of its text, and
+        # casting it to `char *` made every such probe miss.
         gen._call_expr('int64_t', '_mojo_dispatch_getattr',
-                       [('void *', vp), ('char *', ap)])
+                       [('void *', vp), (at, av)])
         build.assign(gen, f'_mojo_getattr_nothrow', f'0')
         _missed = gen._new_val('int', '_mojo_getattr_missed')
-        return '_Bool', gen._cmp(_missed, '==', '0')
+        _generic = gen._cmp(_missed, '==', '0')
+        if _wh is not None:
+            return '_Bool', gen._new_val('_Bool', f'({_wh} >= 0) ? ({_wh} != 0) : {_generic}')
+        return '_Bool', _generic
 
     # `enumerate(x)` in VALUE position — the runtime's identity-passthrough
     # helper cannot answer this (see _lower_builtin_enumerate_value). The
@@ -10075,7 +10270,9 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
     _unknown_word = (gimple_ctypes.TypeLattice.is_c_int(type_name) and gimple_ctypes.TypeLattice.is_word(obj_type)
                      and (gen._word_is_dyn(_ov_name)
                           or _ov_name in gen._dyn_word_locals
-                          or _ov_name in gen._cur_untyped_params))
+                          or _ov_name in gen._cur_untyped_params
+                          or gen._word_may_be_box(_ov_name)
+                          or gen._word_is_tagged(_ov_name)))
     # `isinstance(True, bool)`: a BoolLiteral lowers to a plain C `int` (the
     # same word an integer literal takes), so the C-type table cannot tell
     # the two apart and the runtime stub answered False -- where CPython says
@@ -13097,6 +13294,13 @@ def _lower_builtin_dict(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                                       _kw_val)
         return 'MojoDict *', t
     at, av = gen.lower_expr(node.args[0])
+    # `zip(...)` answers its list of pairs as a `void *`, which is not a dict to copy.
+    if (isinstance(node.args[0], gimple_ctypes.CallExpr)
+            and isinstance(node.args[0].func, gimple_ctypes.IdentExpr)
+            and node.args[0].func.name == 'zip'
+            and not gen._locally_binds_name('zip')
+            and gimple_ctypes.TypeLattice.is_voidp(at)):
+        at, av = 'MojoList *', gen._cast('MojoList *', av)
     t = gen._new_temp('MojoDict *')
     if gimple_ctypes.TypeLattice.is_list(at):
         gen._emit_call('MojoDict *', t, 'mojo_dict_from_pairs', [('MojoList *', av)])
@@ -14515,6 +14719,81 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     # `_lower_named_call` declines to record one on this arm either.
     if gimple_ctypes.TypeLattice.is_int_word(ret_type) and lifted in gen._multi_kind_return_funcs:
         gen._word_mark_boxed_container(t)
+    # Mixed-return callee (None beside a scalar): the result is the TAGGED word.
+    # `_ret_may_hold_mixed` is recorded under the lifted name (see
+    # `_gmp_collect_boxed_return_names`'s `lifted_pairs` arm).
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and lifted in getattr(gen, '_ret_may_hold_mixed', ())):
+        gen._word_mark_boxed(t)
+        gen._word_mark_tagged(t)
+        if gen._multi_kind_return_funcs.get(lifted):
+            gen._word_mark_boxed_container(t)
+        return ret_type, t
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and lifted in getattr(gen, '_ret_struct_union', ())):
+        gen._word_mark_struct_union(t)
+    # Plain-integer proof (the callee's own body or declared annotation).
+    _lnc_plain_int = (gimple_ctypes.TypeLattice.is_word(ret_type)
+                      and isinstance(t, str)
+                      and lifted not in getattr(gen, '_ret_refs_names', ())
+                      and _callee_returns_plain_int(gen, _as_str(lifted)))
+    if _lnc_plain_int:
+        gen._word_mark_int_word(t)
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and not _lnc_plain_int):
+        _none_how = imported_callee_none_return(gen, _as_str(lifted))
+        if _none_how != 0:
+            gen._word_mark_maybe_none(t)
+        if _none_how == 2:
+            gen._word_mark_refs_none(t)
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and not _lnc_plain_int
+            and callee_return_slot_unknown(gen, _as_str(lifted))):
+        gen._word_mark_dyn(t)
+    if (gimple_ctypes.TypeLattice.is_int_word(_as_str(ret_type))
+            and lifted in getattr(gen, '_ret_refs_names', ())):
+        gen._word_mark_refs_none(t)
+        return ret_type, t
+    # Boxed-word return (unknown kind): mark kind only, not bind.
+    if (lifted in getattr(gen, '_ret_boxed_word_funcs', ())
+            and not (isinstance(t, str) and gen._word_is_struct_union(t))):
+        _arm_r = _lnc_boxed_word_ret(gen, t)
+        if _arm_r is not None:
+            return _arm_r
+    # Maybe-none-flagged channel (non-boxed word that may carry None).
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and lifted in getattr(gen, '_ret_maybe_none_flagged_word_funcs', ())):
+        gen._word_mark_maybe_none(t)
+    # Per-slot / element / bool facts.
+    if lifted in getattr(gen, '_return_slot_types', {}):
+        gen._tuple_slot_types[t] = gen._return_slot_types[lifted]
+    if lifted in getattr(gen, '_return_bool_slots', {}):
+        gen._tuple_bool_slots[t] = gen._return_bool_slots[lifted]
+    if lifted in getattr(gen, '_return_runtime_kinded', ()):
+        ginf.mark_runtime_kinded_container(gen, t)
+    if lifted in getattr(gen, '_return_elem_types', {}):
+        _pt_idx = getattr(gen, '_passthrough_param_idx', {}).get(lifted)
+        _pt_arg = None
+        if _pt_idx is not None and _pt_idx < len(arg_pairs):
+            _ap__pt_at = arg_pairs[_pt_idx]
+            _pt_at = _ap__pt_at[0]
+            _pt_av = _ap__pt_at[1]
+            if (gimple_ctypes.TypeLattice.is_set(_pt_at) or gimple_ctypes.TypeLattice.is_dict(_pt_at)
+                    or gimple_ctypes.TypeLattice.is_list(_pt_at)) \
+                    and _pt_av in gen._elem_types:
+                _pt_arg = gen._elem_types[_pt_av]
+        if _pt_arg is not None:
+            _elem_put(gen, t, _pt_arg)
+        else:
+            _elem_put(gen, t, gen._return_elem_types[lifted])
+            if lifted in getattr(gen, '_return_nested_elem_types', {}):
+                gen._nested_elem_types[t] = gen._return_nested_elem_types[lifted]
+        if gimple_ctypes.TypeLattice.is_list(ret_type):
+            gen._actual_types[t] = ret_type
+        elif (gimple_ctypes.TypeLattice.is_int_word(ret_type)
+              and not gen._multi_kind_return_funcs.get(lifted)
+              and lifted not in getattr(gen, '_ret_boxed_word_funcs', ())):
+            gen._actual_types[t] = 'MojoList *'
     return ret_type, t
 
 
@@ -18123,6 +18402,18 @@ def _kwarg_param_names(gen, fname_raw: str, fname: str, n_expected: int, kwarg_d
     if not kwarg_dict:
         return None
     names = gen._func_param_names.get(fname_raw) or gen._func_param_names.get(fname) or []
+    if not names:
+        # A callee of another module has no row here. Binding its keywords by
+        # order put `param_ctype=` into `cxx` in the self-built compiler
+        # (`ggc._default_expr_to_pair(gen, _dv, param_ctype=_pct)`).
+        _def = _imported_function_def(gen, fname_raw)
+        if isinstance(_def, gimple_ctypes.FunctionDef):
+            _params = _as_funcdef_node(_def).params or []
+            names = []
+            for _i in range(len(_params)):
+                _pn: str = _ggc_as_str(_params[_i][0])
+                if not _pn.startswith('*'):
+                    names.append(_pn)
     if len(names) == n_expected:
         return names
     return None
@@ -19284,22 +19575,16 @@ def _lnc_abs(gen, arg_pairs: list) -> tuple[str, str] | None:
 
 
 
-def _imported_function_param_defaults(gen, bare_name: str) -> list:
-    """`[(name, default_node), ...]` of the free function `bare_name` as the
-    module this compile pinned for it defines it; `[]` for no pin, an ambiguous
-    one, a function with no defaults, or an overload set.
+def _imported_function_def(gen, bare_name: str):
+    """The one `FunctionDef` of the free function `bare_name` in the module this
+    compile pinned for it; None for no pin, an ambiguous one, or an overload set.
 
-    `_func_param_defaults` is keyed by the C symbol (`<qualifier>_<name><hash>`)
-    and filled while the definer compiles, so a call site whose hash was taken
-    earlier, or whose module compiled first in an import cycle, found nothing
-    and padded `0`/NULL: the self-hosted compiler lost `indent: int = 2` of
-    `build.assign(...)` and wrote every statement at column 0. The pin
-    (`_note_own_func_home`) is made by the call's own `<alias>.<fn>` or
+    The pin (`_note_own_func_home`) is made by the call's own `<alias>.<fn>` or
     `from M import fn` resolution, before the call lowers."""
     if bare_name in gen._local_top_level_func_names:
         # A def of this module's own answers the bare name (its defaults are
         # registered by its own pass); the pin below may name a homonym.
-        return []
+        return None
     _ref = None
     _stack = gen._import_scope_stack
     for _si in range(len(_stack) - 1, -1, -1):
@@ -19312,13 +19597,38 @@ def _imported_function_param_defaults(gen, bare_name: str) -> list:
         if bare_name in _own:
             _ref = _as_str(_own[bare_name])
     if not _ref or _ref == gimple_codegen._AMBIGUOUS_FUNC_HOME:
-        return []
+        return None
+    # `_own_imported_func_home` records the C-symbol QUALIFIER (`pkg_mod`),
+    # which `_parsed_import` cannot open for a dotted module: take the
+    # module's own spelling from the import entry when it is the same module.
+    _syms: dict = _as_dict(getattr(gen, 'imported_symbols', None) or {})
+    if bare_name in _syms:
+        _entry: dict = _as_dict(_syms[bare_name])
+        if 'module' in _entry:
+            _mod: str = _as_str(_entry['module'])
+            if _mod.replace('.', '_') == _ref:
+                _ref = _mod
     _stmts = gen._parsed_import(_ref)[2] or []
     _defs = [s for s in _stmts
              if isinstance(s, gimple_ctypes.FunctionDef) and _as_str(s.name) == bare_name]
     if len(_defs) != 1:
+        return None
+    return _defs[0]
+
+
+def _imported_function_param_defaults(gen, bare_name: str) -> list:
+    """`[(name, default_node), ...]` of the imported free function `bare_name`
+    (`_imported_function_def`); `[]` for none, or one with no defaults.
+
+    `_func_param_defaults` is keyed by the C symbol (`<qualifier>_<name><hash>`)
+    and filled while the definer compiles, so a call site whose hash was taken
+    earlier, or whose module compiled first in an import cycle, found nothing
+    and padded `0`/NULL: the self-hosted compiler lost `indent: int = 2` of
+    `build.assign(...)` and wrote every statement at column 0."""
+    _def = _imported_function_def(gen, bare_name)
+    if not isinstance(_def, gimple_ctypes.FunctionDef):
         return []
-    return param_default_pairs(getattr(_defs[0], 'param_defaults', None) or {})
+    return param_default_pairs(getattr(_def, 'param_defaults', None) or {})
 
 
 def _lnc_keyword_only_check(gen, fname_raw: str, node) -> tuple[str, str] | None:
@@ -20099,6 +20409,10 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     # `len(_names)` below dereferenced it (SIGSEGV on the first bare call to a
     # builtin such as `print`).
     if fname_raw not in gen._func_param_names:
+        return ''
+    # `_func_param_names` is keyed by the bare name, so for a shadowing nested
+    # def it holds the OTHER function's parameters.
+    if _is_local_nested_def(gen, fname_raw):
         return ''
     _names: list = gen._func_param_names[fname_raw]
     # `_func_param_names` is built from THIS module's `all_functions`, so a
@@ -21530,7 +21844,32 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # pointer, which is neither an integer nor a box. `append` and
         # `repr` must dispatch on the object's own type tag.
         gen._word_mark_struct_union(t)
+    # Positive plain-integer evidence for a call result (the callee's own
+    # body or declared annotation proves it — see `_callee_returns_plain_int`):
+    # the `is None` fold answers a constant for a word carrying the mark, and
+    # the fold's guards (no dyn / refs-none / maybe-none / struct-union mark)
+    # keep every stronger fact's comparison the one it already had. A proven
+    # plain-int callee's result is NOT an erased-pointer word, so the mark
+    # also supersedes the unknown-slot dyn guess below — the body is the
+    # stronger evidence, and without the supersession the dyn mark would
+    # disable the fold for exactly the imported int-only callee the mark
+    # exists for.
+    _lnc_plain_int = (gimple_ctypes.TypeLattice.is_word(ret_type)
+                      and isinstance(t, str)
+                      and fname_raw not in getattr(gen, '_ret_refs_names', ())
+                      and _callee_returns_plain_int(gen, _as_str(fname_raw)))
+    if _lnc_plain_int:
+        gen._word_mark_int_word(t)
     if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and not _lnc_plain_int):
+        # Only the `is None` question asks the box; the word is otherwise unchanged.
+        _none_how: int = imported_callee_none_return(gen, _as_str(fname_raw))
+        if _none_how != 0:
+            gen._word_mark_maybe_none(t)
+        if _none_how == 2:
+            gen._word_mark_refs_none(t)
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and not _lnc_plain_int
             and callee_return_slot_unknown(gen, _as_str(fname_raw))):
         # A callee of another module whose return slot this compile cannot
         # vouch for (see `callee_return_slot_unknown`): a word of unknown kind.
@@ -21603,7 +21942,10 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if gimple_ctypes.TypeLattice.is_list(ret_type):
             gen._actual_types[t] = ret_type
         elif gimple_ctypes.TypeLattice.is_int_word(ret_type) \
-                and not gen._multi_kind_return_funcs.get(fname_raw):
+                and not gen._multi_kind_return_funcs.get(fname_raw) \
+                and fname_raw not in getattr(gen, '_ret_boxed_word_funcs', ()):
+            # A boxed-word callee's result is of unknown kind until run time:
+            # claiming a list here made `if r:` read an int's length.
             gen._actual_types[t] = 'MojoList *'
     # The `MojoList *` default just above is only correct for a callee that
     # returns containers of ONE kind, and the statement "this callee's
@@ -22775,7 +23117,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     # raises TypeError for a scalar receiver instead of reading its heap
     # cell as a container. Checked FIRST because unlike the tagged arm below
     # there is no box to read a kind from: the name is the only evidence.
-    if not _known_container and obj_node is not None and _is_dyn_word_operand(gen, obj_node, ov):
+    if not _known_container and (gen._word_is_dyn(ov) or not gen._word_is_int_word(ov)):
         _wi = gen._to_int64(idx_type, iv)
         _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
                              [('int64_t', ov), ('int64_t', _wi)])
@@ -23056,6 +23398,10 @@ def _ls_dict(gen, idx_type, iv, ov, key_node=None) -> tuple[str, str]:
     _word_key = gen._kw_key_src.get(_as_str(iv))
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', ov), (idx_type, iv)])
     if _word_key is not None:
+        # The value's kind is as unknown as on the other arms: without the dyn
+        # mark a later `v[k]` guessed a list and indexed with the boxed key
+        # (SIGSEGV). No `_dsr` record here, per the note above.
+        _mark_unknown_dict_value(gen, ov, t)
         _record_dict_read_src(gen, t, ov, _word_key, 'int64_t')
     elif key_node is not None and gimple_ctypes.TypeLattice.is_cstr(idx_type) \
             and ginf.is_fresh_container_operand(gen, key_node, iv):

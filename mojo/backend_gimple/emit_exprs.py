@@ -376,6 +376,76 @@ def _mark_known_int(gen, operand_vals: list, res_type: str,
     gen._word_mark_int_word(res_val)
 
 
+def _host_os_constant(name: str) -> int:
+    """The value of the integer constant `os.<name>` on this host, -1 for any
+    other name. Each is read as a literal attribute on purpose: the compiled
+    compiler has no `os` module object to look a computed name up on, only the
+    constants folded into it when it was built."""
+    if name == 'F_OK':
+        return os.F_OK
+    if name == 'R_OK':
+        return os.R_OK
+    if name == 'W_OK':
+        return os.W_OK
+    if name == 'X_OK':
+        return os.X_OK
+    if name == 'SEEK_SET':
+        return os.SEEK_SET
+    if name == 'SEEK_CUR':
+        return os.SEEK_CUR
+    if name == 'SEEK_END':
+        return os.SEEK_END
+    if name == 'O_RDONLY':
+        return os.O_RDONLY
+    if name == 'O_WRONLY':
+        return os.O_WRONLY
+    if name == 'O_RDWR':
+        return os.O_RDWR
+    if name == 'O_ACCMODE':
+        return os.O_ACCMODE
+    if name == 'O_APPEND':
+        return os.O_APPEND
+    if name == 'O_CREAT':
+        return os.O_CREAT
+    if name == 'O_EXCL':
+        return os.O_EXCL
+    if name == 'O_TRUNC':
+        return os.O_TRUNC
+    if name == 'O_NONBLOCK':
+        return os.O_NONBLOCK
+    if name == 'O_NDELAY':
+        return os.O_NDELAY
+    if name == 'O_NOCTTY':
+        return os.O_NOCTTY
+    if name == 'O_SYNC':
+        return os.O_SYNC
+    if name == 'O_DSYNC':
+        return os.O_DSYNC
+    if name == 'O_CLOEXEC':
+        return os.O_CLOEXEC
+    if name == 'O_DIRECTORY':
+        return os.O_DIRECTORY
+    if name == 'O_NOFOLLOW':
+        return os.O_NOFOLLOW
+    return -1
+
+
+def _literal_exceeds_int64(digits: str, base: int) -> bool:
+    """Whether the unsigned literal digits `digits` (no prefix, no `_`) denote
+    a value above INT64_MAX. Decided on the text: the compiled compiler's
+    `int()` answers a boxed big integer there, which a fixed-width comparison
+    reads as a small one."""
+    d = digits.lstrip('0')
+    n = len(d)
+    if base == 16:
+        return n > 16 or (n == 16 and d[:1] >= '8')
+    if base == 8:
+        return n > 21
+    if base == 2:
+        return n > 63
+    return n > 19 or (n == 19 and d > '9223372036854775807')
+
+
 def _lower_IntLiteral(gen, node) -> tuple[str, str]:
     value = _signed_int64(_as_intlit_node(node).value)
     # Check if the literal has raw source text that represents a value
@@ -396,19 +466,14 @@ def _lower_IntLiteral(gen, node) -> tuple[str, str]:
                 _base = 8
             elif _p in ('b', 'B'):
                 _base = 2
-        try:
-            _exact = int(_body, _base)
-            # Check if the exact value is outside int64 range
-            if _exact > 0x7FFFFFFFFFFFFFFF or _exact < -0x8000000000000000:
-                # Emit a call to mojo_make_int_base with the raw text
-                _cstr = gen._intern_string(raw)
-                _base_val = gen._new_val('int64_t', str(_base))
-                _t = gen._call_expr('int64_t', 'mojo_make_int_base',
-                                    [('char *', _cstr), ('int64_t', _base_val)])
-                gen._word_mark_boxed(_t)  # mark as boxed (bignum)
-                return 'int64_t', _t
-        except ValueError:
-            pass
+        if _literal_exceeds_int64(_body[2:] if _base != 10 else _body, _base):
+            # Emit a call to mojo_make_int_base with the raw text
+            _cstr = gen._intern_string(raw)
+            _base_val = gen._new_val('int64_t', str(_base))
+            _t = gen._call_expr('int64_t', 'mojo_make_int_base',
+                                [('char *', _cstr), ('int64_t', _base_val)])
+            gen._word_mark_boxed(_t)  # mark as boxed (bignum)
+            return 'int64_t', _t
     if -0x80000000 <= value <= 0x7FFFFFFF:
         # `'%d'`, not `str(value)`: compiled, `str` of a word that equals a class
         # tag spells the class, and this value is any int the user wrote.
@@ -550,10 +615,10 @@ def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
     # F-string: for now, just extract literal parts and return as plain string
     # Full f-string formatting with snprintf requires static buffers, which aren't allowed in __GIMPLE
     parts = gen._parse_fstring_parts(val)
-    return _lower_fstring_parts(gen, parts)
+    return _lower_fstring_parts(gen, parts, getattr(node, 'is_raw', False))
 
 
-def _lower_fstring_parts(gen, parts) -> tuple[str, str]:
+def _lower_fstring_parts(gen, parts, raw: bool = False) -> tuple[str, str]:
     """Lower parsed f-string parts to a rendered `char *`.
 
     Shared by `StringLiteral` f-strings and Mojo-source t-strings (which render
@@ -581,6 +646,8 @@ def _lower_fstring_parts(gen, parts) -> tuple[str, str]:
             # no-interpolation f-string (repro: test_dispatch_promotions.py's
             # `f"  Functions that can be promoted (def→fn):"`).
             plain += _as_str(_pv2)
+        if raw:
+            plain = plain.replace('\\', '\\\\')
         escaped = gimple_ctypes._c_escape(plain)
         temp = gen._new_val('char *', f'{gen._intern_string(escaped)}')
         return 'char *', temp
@@ -603,7 +670,12 @@ def _lower_fstring_parts(gen, parts) -> tuple[str, str]:
         if kind == 'lit':
             if not text:
                 continue
-            esc = gimple_ctypes._c_escape(text)
+            _lit = _as_str(text)
+            # An `rf` literal's backslashes are characters, exactly as in
+            # the plain raw literal above.
+            if raw:
+                _lit = _lit.replace('\\', '\\\\')
+            esc = gimple_ctypes._c_escape(_lit)
             part_t = gen._new_val('char *', f'{gen._intern_string(esc)}')
             part_val = part_t
         else:
@@ -2025,6 +2097,39 @@ def _lie_class_as_value(gen, _class_as_value: str, name: str) -> tuple[str, str]
     return 'int64_t', t
 
 
+def _lie_module_alias_as_value(gen, name: str) -> tuple[str, str]:
+    """A module namespace alias read as a value: answer the module registered handle (mojo_module_object), mapping a user-facing import name to the stdlib tree registered spelling when the resolved source lives there.
+
+    One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
+    _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}
+    _real = _as_str(_info.get('module')) if isinstance(_info, dict) and _info else ''
+    _lookup = _real or name
+    # Stdlib modules register under their path-derived internal spelling
+    # (e.g. `os` -> `std_os___init__`), so a bare `mojo_module_object("os")`
+    # misses and answers 0. Map the user-facing import name to that registered
+    # spelling when the resolved source lives under the Mojo stdlib tree.
+    # Non-stdlib modules register under their dotted import name, so leave
+    # those (and any unresolvable name) untouched.
+    try:
+        import module_loader as _ml
+        _sp = _as_str(getattr(_ml, 'STDLIB_PATH', '')).rstrip('/')
+        if _sp:
+            _std_root = os.path.join(_sp, 'std') if os.path.isdir(os.path.join(_sp, 'std')) else _sp
+            _rel = _lookup.replace('.', os.sep)
+            for _cand in (os.path.join(_std_root, _rel + '.mojo'),
+                          os.path.join(_std_root, _rel, '__init__.mojo'),
+                          os.path.join(_std_root, _rel + '.py'),
+                          os.path.join(_std_root, _rel, '__init__.py')):
+                if os.path.exists(_cand):
+                    _lookup = _ml.module_name_for_path(_cand)
+                    break
+    except Exception:
+        pass
+    t = gen._call_expr('int64_t', 'mojo_module_object',
+                       [('char *', gen._intern_string(_lookup))])
+    return 'int64_t', t
+
+
 def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `node: IdentExpr` (not the bare-boxed-int64 default): once self-hosted,
     # an unannotated `node` compiled to `int64_t`, so `node.name` went
@@ -2103,10 +2208,17 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # function-body import recorded only when that body runs is absent from
     # the closure's var_types; answer the marker value so member access and
     # module-qualified calls resolve (see CODEGEN_selfhost_link_two_unqualified_calls).
+    # Read AS A VALUE the marker is the module's registered handle — the word
+    # `sys.modules[M]` holds — not the integer 0 it used to be: member access
+    # and module-qualified calls resolve by NAME (module_receiver_ref /
+    # _callable_value_symbol) before any value matters, but a module PASSED
+    # as a value arrived as 0, so `type(v)` said `int` and `v is os` was true
+    # by the 0==0 accident (the module-as-value gap of the self-host
+    # dump-match work's compiled-path gaps). A name no compiled module
+    # registered still answers 0 —
+    # the marker, unchanged.
     if name in getattr(gen, '_module_alias_names', ()) and name not in gen.var_types:
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}', '(int64_t)0', f'  /* module marker: {name} */')
-        return 'int64_t', t
+        return _lie_module_alias_as_value(gen, name)
     # Bare-imported module-scope `var` global (BUG-2026-009) — read it
     # via a real cross-translation-unit call into the DEFINING module's
     # own synthesized accessor, instead of falling through to the
@@ -4540,12 +4652,9 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # the literals they are (otherwise a dynamic getattr on the `os` module
         # marker, a fatal runtime AttributeError).
         if _canon == 'os':
-            import os as _host_os
-            _mem = _as_str(node.member)
-            if ((_mem.startswith('O_') or _mem.startswith('SEEK_')
-                    or _mem in ('F_OK', 'R_OK', 'W_OK', 'X_OK'))
-                    and isinstance(getattr(_host_os, _mem, None), int)):
-                return 'int64_t', gen._new_val('int64_t', str(getattr(_host_os, _mem)))
+            _os_const = _host_os_constant(_as_str(node.member))
+            if _os_const >= 0:
+                return 'int64_t', gen._new_val('int64_t', str(_os_const))
 
         # `re.IGNORECASE` & co.: the flag values the run-time regex engine reads.
         if _canon == 're':
@@ -8025,6 +8134,19 @@ def _fwg_target_names(target, out) -> None:
             _fwg_target_names(_elt, out)
 
 
+def _fwg_has_name(names: list, cand) -> bool:
+    """`cand in names` for a list of bare names, comparing text.
+
+    Both sides are untyped here, so compiled the `in` compared the two words
+    (`mojo_list_contains_int`): no write of `cand` was ever found, every candidate
+    was census-proven fixed-width, and `n = int(text); n * 2` went native (flow_14)."""
+    _c: str = _as_str(cand)
+    for _i in range(len(names)):
+        if _as_str(names[_i]) == _c:
+            return True
+    return False
+
+
 def _fwg_contract(node, cand, params, bindings, lists=()) -> bool:
     """Is this expression fw-evidenced by CONTRACT (under the scan's
     hypothesis: `cand` itself fw, `params` the enclosing function's
@@ -8190,7 +8312,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
     if isinstance(node, AssignStmt):
         _tnames = []
         _fwg_target_names(node.target, _tnames)
-        if cand in _tnames and not (
+        if _fwg_has_name(_tnames, cand) and not (
                 len(_tnames) == 1
                 and (_fwg_plain_value(gen, node.value, cand, params, bindings, lists)
                      or (local_mode
@@ -8212,7 +8334,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
         _tnames = []
         for _t in (node.targets or []):
             _fwg_target_names(_t, _tnames)
-        if cand in _tnames:
+        if _fwg_has_name(_tnames, cand):
             bad[0] = True
             return
     elif isinstance(node, VarDecl):
@@ -8230,7 +8352,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
         # (The generic descent below still walks iterable/body/else.)
         _tnames = []
         _fwg_target_names(getattr(node, 'target', None), _tnames)
-        if _as_str(getattr(node, 'target', '')) == cand or cand in _tnames:
+        if _as_str(getattr(node, 'target', '')) == cand or _fwg_has_name(_tnames, cand):
             bad[0] = True
             return
     elif isinstance(node, Comprehension):
@@ -8258,7 +8380,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
     elif isinstance(node, WithItem):
         _tnames = []
         _fwg_target_names(node.alias, _tnames)
-        if _as_str(node.alias) == cand or cand in _tnames:
+        if _as_str(node.alias) == cand or _fwg_has_name(_tnames, cand):
             bad[0] = True
             return
     elif isinstance(node, MatchCase):
@@ -8269,7 +8391,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
         _tnames = []
         for _p in (node.patterns or []):
             _fwg_pattern_names(_p, _tnames)
-        if cand in _tnames:
+        if _fwg_has_name(_tnames, cand):
             bad[0] = True
             return
     elif isinstance(node, ImportStmt):
@@ -8589,7 +8711,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
         elif isinstance(node, AssignStmt):
             _tnames = []
             _fwg_target_names(node.target, _tnames)
-            if cand in _tnames and not (
+            if _fwg_has_name(_tnames, cand) and not (
                     isinstance(node.target, IdentExpr)
                     and plain_elems(node.value)):
                 _bad[0] = True
@@ -8626,7 +8748,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
             _tnames = []
             for _t in (node.targets or []):
                 _fwg_target_names(_t, _tnames)
-            if cand in _tnames or _fwl_cand_escape(node.value, cand):
+            if _fwg_has_name(_tnames, cand) or _fwl_cand_escape(node.value, cand):
                 _bad[0] = True
                 return
         elif isinstance(node, WalrusExpr):
@@ -8636,7 +8758,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
         elif isinstance(node, (ForStmt, Generator)):
             _tnames = []
             _fwg_target_names(getattr(node, 'target', None), _tnames)
-            if _as_str(getattr(node, 'target', '')) == cand or cand in _tnames:
+            if _as_str(getattr(node, 'target', '')) == cand or _fwg_has_name(_tnames, cand):
                 _bad[0] = True
                 return
         elif isinstance(node, Comprehension):
@@ -8660,7 +8782,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
         elif isinstance(node, WithItem):
             _tnames = []
             _fwg_target_names(getattr(node, 'alias', None), _tnames)
-            if _as_str(getattr(node, 'alias', '')) == cand or cand in _tnames:
+            if _as_str(getattr(node, 'alias', '')) == cand or _fwg_has_name(_tnames, cand):
                 _bad[0] = True
                 return
             if _fwl_cand_escape(node.expr, cand):
@@ -8670,7 +8792,7 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
             _tnames = []
             for _p in (getattr(node, 'patterns', None) or []):
                 _fwg_pattern_names(_p, _tnames)
-            if cand in _tnames:
+            if _fwg_has_name(_tnames, cand):
                 _bad[0] = True
                 return
         elif isinstance(node, ImportStmt):
@@ -9218,6 +9340,15 @@ def _lbt_identity(gen, op: str, lt: str, lv: str, rt: str, rv: str,
         lv = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', lv)])
     if gimple_ctypes.TypeLattice.is_word(rt) and gen._word_may_be_box(rv):
         rv = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', rv)])
+    # `word is None` where nothing is known about the word: it may still be the
+    # shared None box (a method of a class this unit never imports, returning
+    # `None` through `int | None`), while the None side here is the bare 0.
+    # Only the None box is rewritten, so every other word compares as before.
+    if left_node is not None and right_node is not None:
+        if _is_none_literal(right_node) and gimple_ctypes.TypeLattice.is_int_word(lt):
+            lv = gen._call_expr('int64_t', 'mojo_none_box_to_null', [('int64_t', lv)])
+        elif _is_none_literal(left_node) and gimple_ctypes.TypeLattice.is_int_word(rt):
+            rv = gen._call_expr('int64_t', 'mojo_none_box_to_null', [('int64_t', rv)])
     t = gen._new_temp('_Bool')
     if '*' in lt or '*' in rt:
         p1 = gen._new_temp('int64_t')
@@ -9992,7 +10123,8 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _both_conventions = (gimple_ctypes.TypeLattice.is_int_word(_other_t)
                          and ((gen._word_is_refs_none(_other)
                                and gen._word_is_maybe_none(_other))
-                              or _untyped_ref_both))
+                              or _untyped_ref_both
+                              or _as_str(_other) in gen._none_either_words))
     if (gimple_ctypes.TypeLattice.ends_in_star(_other_t)
             or gimple_ctypes.TypeLattice.is_cstr(_other_t)
             or _both_conventions
@@ -10848,6 +10980,33 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         lt2, lv2 = _as_charptr(lt, lv, is_string_literal=right_is_lit)
         rt2, rv2 = _as_charptr(rt, rv, is_string_literal=left_is_lit)
         if gimple_ctypes.TypeLattice.is_cstr(lt2) and gimple_ctypes.TypeLattice.is_cstr(rt2):
+            # A NULL char * here is a forwarded None (mojo_word_cstr_value
+            # returns NULL for the None box). Python raises TypeError on
+            # `None + str` / `str + None`, it does not treat None as "".
+            # Literals and fresh str temps are provably non-null; a plain
+            # IdentExpr param/local may carry a forwarded None.
+            for _n, _v, _side in ((left_node, lv2, 'left'), (right_node, rv2, 'right')):
+                if isinstance(_n, gimple_ctypes.StringLiteral):
+                    continue
+                if _v in gen._fresh_str_tmps or (isinstance(_v, str) and _v.startswith('_slit_')):
+                    continue
+                if not isinstance(_n, gimple_ctypes.IdentExpr):
+                    continue
+                _bb_null = gen._new_bb()
+                _bb_ok = gen._new_bb()
+                # Bare operands: `__GIMPLE` rejects `(s) == ((char *)0)`.
+                _vl: str = gen._ensure_local('char *', _v)
+                _nul: str = gen._new_val('char *', '(char *)0')
+                _isnull = gen._cmp(_vl, '==', _nul)
+                gen._cond_goto(_isnull, _bb_null, _bb_ok)
+                gen._emit_label(_bb_null)
+                if _side == 'left':
+                    _msg = "unsupported operand type(s) for +: 'NoneType' and 'str'"
+                else:
+                    _msg = "can only concatenate str (not \"NoneType\") to str"
+                gen._emit_call('void', '', 'mojo_raise_type_error',
+                               [('char *', gen._intern_string(gimple_ctypes._c_escape(_msg)))])
+                gen._emit_label(_bb_ok)
             t = gen._emit_str_cat(lv2, rv2,
                                   gen._is_fresh_operand(left_node, lv2),
                                   gen._is_fresh_operand(right_node, rv2))
@@ -13837,7 +13996,10 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                         ('const char *', gen._intern_string(_prefix_kinds))])
     _nested_invalid = False
     _boxes_beside = _number_boxes_beside_others(gen, lowered)
+    _runtime_slots = []
+    _slot_no = -1
     for el, et, ev in lowered:
+        _slot_no += 1
         if _boxes_beside and _append_kinded_slot(gen, t, el, _as_str(et), _as_str(ev)):
             ginf.mark_runtime_kinded_container(gen, t)
             continue
@@ -13864,11 +14026,13 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
         # not the address.
         if _is_container_word_elem(et):
             _append_container_word_element(gen, t, et, ev)
+            _runtime_slots.append(_slot_no)
             continue
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, el, ev):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
             ginf.mark_runtime_kinded_container(gen, t)
+            _runtime_slots.append(_slot_no)
             continue
         # A WORD whose kind is not provable (not a box word, not a None): append
         # it under the kind the RUNTIME sees, exactly as the two arms above do.
@@ -13884,6 +14048,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
             ginf.mark_runtime_kinded_container(gen, t)
+            _runtime_slots.append(_slot_no)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -14000,9 +14165,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 _force_record = False
                 break
     if (not _has_spread) and (_literal_needs_kinds(gen, elem, _kinds, lowered) or _force_record):
-        gen._emit_call('void', '', 'mojo_list_set_kinds',
-                       [('MojoList *', t),
-                        ('const char *', gen._intern_string(_kinds))])
+        _emit_literal_kinds_row(gen, t, _kinds, _runtime_slots)
     # The `_maybe_kinds_vals` marker is a SEPARATE decision from the kinds row,
     # and it must stay that way: it tells readers that this value's slots
     # really differ, so a read with no compile-time index has to ask the
@@ -14452,6 +14615,30 @@ def _append_container_word_element(gen, t: str, et: str, ev: str) -> None:
     ginf.mark_runtime_kinded_container(gen, t)
 
 
+def _emit_literal_kinds_row(gen, t: str, kinds: str, runtime_slots: list) -> None:
+    """Record a finished literal's per-slot kinds row on its value.
+
+    `runtime_slots` are the positions appended through
+    `mojo_list_append_word`, whose kind the runtime has already classified from
+    the word itself. A static 'i' there is only the C storage type of an
+    unproven word, so it must not overwrite that answer: a string held in such
+    a word was described as an int, and a tuple key holding it then matched no
+    equal key. Those positions are written '?' and the runtime keeps them.
+    """
+    row = ''
+    keep = False
+    for i in range(len(kinds)):
+        c = kinds[i]
+        if c == 'i' and i in runtime_slots:
+            c = '?'
+            keep = True
+        row += c
+    fn = 'mojo_list_set_kinds_keep' if keep else 'mojo_list_set_kinds'
+    gen._emit_call('void', '', fn,
+                   [('MojoList *', t),
+                    ('const char *', gen._intern_string(row))])
+
+
 def _provably_int_word(gen, el, ev: str) -> bool:
     """Is this `int64_t`-typed literal ELEMENT provably an integer, rather than
     a word whose kind is unknown? An `int64_t` element is both in this value
@@ -14718,6 +14905,8 @@ def _number_boxes_beside_others(gen, lowered) -> bool:
     """Does a list/tuple literal hold a number word (an int or a float's box) beside a value
     whose kind is known and is not int: a float, a bool, None or a string? No static kinds
     row describes such a literal, so each slot is appended with its own kind."""
+    if _box_word_beside_str(gen, lowered):
+        return True
     if not gen._number_words:
         return False
     has_box = False
@@ -14735,11 +14924,33 @@ def _number_boxes_beside_others(gen, lowered) -> bool:
     return has_box and has_other
 
 
+def _box_word_beside_str(gen, lowered) -> bool:
+    """A box-holding word (a `str | None` local) beside a string. A static kinds row would say
+    'i' for the word and overwrite the kind the runtime recorded for it, so as a dict key
+    `(name, method)` never matched; each slot is appended with its own kind instead."""
+    has_box = False
+    has_str = False
+    for el, et, ev in lowered:
+        if _is_star_spread(el):
+            return False
+        if (gimple_ctypes.TypeLattice.is_word(et)
+                and ginf.is_box_word_expr(gen, el, _as_str(ev), False)):
+            has_box = True
+        elif gimple_ctypes.TypeLattice.is_cstr(et):
+            has_str = True
+        else:
+            return False
+    return has_box and has_str
+
+
 def _append_kinded_slot(gen, t: str, el, et: str, ev: str) -> bool:
     """Append `ev` to the literal `t` under its kind; False for an int or a number word, which
     the ordinary appends handle."""
     kind = _list_literal_slot_kind(gen, el, et)
     lst = ('MojoList *', t)
+    if (gimple_ctypes.TypeLattice.is_word(et)
+            and ginf.is_box_word_expr(gen, el, ev, False)):
+        return False
     if kind == 'd':
         gen._emit_call('void', '', 'mojo_list_append_double_kinded',
                        [lst, ('double', gen._ensure_local('double', ev)), ('char', "'i'")])
@@ -15256,6 +15467,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                        [('MojoList *', t),
                         ('const char *', gen._intern_string(_prefix_tkinds))])
     _boxes_beside = _number_boxes_beside_others(gen, lowered)
+    _runtime_slots = []
     for _lwi in range(len(lowered)):
         _el = lowered[_lwi][0]
         et = _as_str(lowered[_lwi][1])
@@ -15286,6 +15498,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         # arithmetic added a box address (philox.mojo `_incrn`).
         if _is_container_word_elem(et):
             _append_container_word_element(gen, t, et, ev)
+            _runtime_slots.append(_lwi)
             continue
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, _el, ev, False):
             gen._emit_call('void', '', 'mojo_list_append_word',
@@ -15293,6 +15506,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
+            _runtime_slots.append(_lwi)
             continue
         # A literal `None` element is the shared None box under its own slot
         # kind, so `(None, 1)` prints `(None, 1)` and a destructured slot reads
@@ -15321,6 +15535,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
+            _runtime_slots.append(_lwi)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -15411,9 +15626,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                 _force_record_t = False
                 break
     if (not _has_spread) and (_literal_needs_kinds(gen, elem, _tkinds, lowered, is_tuple=True) or _force_record_t):
-        gen._emit_call('void', '', 'mojo_list_set_kinds',
-                       [('MojoList *', t),
-                        ('const char *', gen._intern_string(_tkinds))])
+        _emit_literal_kinds_row(gen, t, _tkinds, _runtime_slots)
     # The read-side marker is decided separately and stays as it was — a
     # heterogeneous tuple needs the runtime kind for an unindexed read, and a
     # homogeneous scalar one does not (its accessor is exact); see the list
@@ -15532,13 +15745,20 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             # enumerate(params))` declared every coroutine start function
             # `(void)`.
             _inner_it_val = gen._materialize_as_list(_inner_it_type, _inner_it_val)
-        # This arm parks no remainder (see the zip arm's note), but `_gen_compr_append` READS
-        # `gen._compr_pending_inner` for every element it appends. Nothing before this point
-        # may have assigned it, and a `getattr(gen, '_compr_pending_inner', None)` MISS is a
-        # truthy box in the compiled compiler: `_inner is not None` then held, the element was
-        # replaced by a `mojo_list_extend` of an unknown-expr `NoneType` (min_ptr_print
-        # `[(i, c) for i, c in enumerate("hi")]`). Assign the absent value explicitly.
-        gen._compr_pending_inner = None
+        # Park the remaining clauses exactly as the zip/generic path does, so a
+        # chained comprehension whose first clause is enumerate (`[... for i, x
+        # in enumerate(xs) for y in x.ys]`) nests through `_gen_compr_append`
+        # instead of dropping its second clause. The zip arm already parks;
+        # this enumerate arm used to hardcode None and silently drop the rest.
+        # `_gen_compr_append` READS `gen._compr_pending_inner` for every element
+        # it appends, so the absent-remainder case must still assign None
+        # explicitly (a `getattr` miss is a truthy box in the compiled compiler).
+        if len(node.generators) > 1:
+            gen._compr_pending_inner = gimple_ctypes.Comprehension(
+                kind=node.kind, element=node.element, value=node.value,
+                generators=list(node.generators[1:]))
+        else:
+            gen._compr_pending_inner = None
         gen._compr_enumerate_loop(node, gen0, res, res_type, _inner_it_val, _start_val)
         gen._compr_pending_inner = None
         return res_type, res
@@ -15623,7 +15843,17 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             and itc.has_cursor(gen, gen._cname(gen0.iterable.name))):
         _cur = itc.cursor_for(gen, gen._cname(gen0.iterable.name))
     if _cur is not None:
+        # Park remaining clauses like the other multi-generator paths, so a
+        # chained comprehension whose first clause walks a resumable iterator
+        # does not drop its later clauses.
+        if len(node.generators) > 1:
+            gen._compr_pending_inner = gimple_ctypes.Comprehension(
+                kind=node.kind, element=node.element, value=node.value,
+                generators=list(node.generators[1:]))
+        else:
+            gen._compr_pending_inner = None
         gen._compr_cursor_loop(node, gen0, res, res_type, _cur)
+        gen._compr_pending_inner = None
         return res_type, res
 
     it_type = ''
@@ -15663,6 +15893,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
                 _elem_put(gen, it_val, gen._elem_types[_old_it_val])
             if _old_it_val in gen._nested_elem_types:
                 gen._nested_elem_types[it_val] = gen._nested_elem_types[_old_it_val]
+            ginf.carry_slot_kinds(gen, it_val, _old_it_val)
             # ...and the per-slot tuple types: a list of tuple literals
             # records them on the RHS temp, the assign carries them onto
             # the variable name, and WITHOUT this hop the cast temp loses

@@ -1374,6 +1374,7 @@ int mojo_is_tuple(MojoList *l);
  * `list(t)` / `t[:]` / `t + t` of a heterogeneous list stay describable. */
 void        mojo_list_set_kinds(MojoList *l, const char *kinds);
 void        mojo_list_set_kinds_uniform(MojoList *l, char kind);
+void        mojo_list_set_kinds_keep(MojoList *l, const char *kinds);
 const char *mojo_list_get_kinds(MojoList *l);
 char        mojo_list_slot_kind(MojoList *l, int64_t i);
 void        mojo_list_inherit_kinds(MojoList *dst, MojoList *src);
@@ -1887,6 +1888,7 @@ int mojo_cstr_cmp_word(char *s, int64_t w);
 int mojo_str_contains(char *haystack, char *needle);
 MojoList *mojo_str_split(char *s, char *sep);
 MojoList *mojo_str_splitlines(char *s);
+MojoList *mojo_str_splitlines_keep(char *s, int keepends);
 MojoList *mojo_str_rsplit(char *s, char *sep, int64_t maxsplit);
 MojoList *mojo_str_partition(char *s, char *sep);
 MojoList *mojo_str_rpartition(char *s, char *sep);
@@ -2414,6 +2416,13 @@ void        mojo_register_module_object(const char *name,
                                         int (*get)(char *, int64_t *),
                                         int (*set)(char *, int64_t));
 int         mojo_is_module_object(int64_t w);
+/* A module NAME read as a value: its registered handle (the word
+ * `sys.modules[name]` holds), or 0 for a name no compiled module registered
+ * — the marker word the codegen used to emit unconditionally. A module
+ * passed to a function, compared (`v is os`) or typed (`type(v)`) is the
+ * object, not the integer 0 (the module-as-value gap of the self-host
+ * dump-match work's compiled-path gaps). */
+int64_t     mojo_module_object(const char *name);
 int         _mojo_moduleobj_getattr(void *obj, char *attr, int64_t *out);
 int         _mojo_moduleobj_setattr(void *obj, char *attr, int64_t val);
 /* `_thread` locks (see mojo_lock_new in fire_runtime.c): the
@@ -3299,6 +3308,10 @@ char *mojo_str_word(void *obj);
 char *mojo_repr_int(int64_t obj);
 char *mojo_repr_str(char *s);
 char *mojo_repr_str_or_none(char *s);
+/* str() of a statically `char *` value that may be None: NULL is "None",
+ * anything else is the string itself (borrowed, as the identity fold it
+ * replaces). See fire_runtime.c. */
+char *mojo_cstr_str_or_none(char *s);
 /* CPython `ascii()` of an already-repr()-rendered string: non-ASCII code
    points escaped, ASCII bytes copied through. See fire_runtime.c. */
 char *mojo_ascii_escape(char *s);
@@ -3377,6 +3390,7 @@ char *mojo_bool_to_str(int b);
  * a real prototype both compilers accept. */
 int mojo_type(int obj);
 int mojo_hasattr(int obj, char *attr);
+int mojo_word_container_hasattr(int64_t w, char *attr);
 int mojo_getattr(int obj, char *attr);
 /* Real per-object dynamic-attribute storage (see mojo_obj_getattr's own
  * doc comment in fire_runtime.c) — no longer a no-op. */
