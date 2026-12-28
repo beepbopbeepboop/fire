@@ -3520,6 +3520,7 @@ void mojo_cstr_or_int_release(int64_t orig, char *s);
 /* `str(v)` for an Int-kinded word: a FRESH heap copy of the conversion, owned
    by the caller (free it once its one use is done). See the .c comment. */
 char *mojo_str_word_fresh(int64_t v);
+char *mojo_str_declared_int(int64_t v);
 /* `str(v)` for a REFS-ONLY word (stage 5c rule 1): 0 IS None, every other word
    is its own kind's spelling. A FRESH heap copy, owned by the caller. */
 char *mojo_word_str_or_none(int64_t v);

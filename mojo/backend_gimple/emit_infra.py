@@ -9085,6 +9085,22 @@ def _proven_plain_number(gen, v) -> bool:
             and not gen._word_may_be_box(_as_str(v)))
 
 
+_DECLARED_INT_SPELLINGS: dict[str, bool] = {'int': True, 'Int': True}
+
+
+def _declared_int_word(gen, v: str) -> bool:
+    """`v` is a parameter whose annotation as written is `int` / `Int`.
+
+    Weaker than `_proven_plain_number`: an annotation does not rule out a box
+    or a pointer arriving in the word, so the renderer is still a runtime one
+    (`mojo_str_declared_int`), which only declines to read a small number as a
+    class tag."""
+    _n: str = _as_str(v)
+    if _n not in gen._cur_param_decl_ann:
+        return False
+    return _as_str(gen._cur_param_decl_ann[_n]) in _DECLARED_INT_SPELLINGS
+
+
 def box_word_value(gen, value_node, vtype: str, v: str,
                    kind_word: bool = False) -> tuple:
     """The tagged-word spelling of one value, as `(v, vtype)` ready to store
@@ -11164,6 +11180,10 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         # decimal string.
         # A proven number that cannot be a box is spelled as one: the runtime
         # discriminator would print an int equal to a class tag as that class.
+        if gimple_ctypes.TypeLattice.is_int_word(et) and _declared_int_word(gen, ev):
+            _sd = gen._call_expr('char *', 'mojo_str_declared_int', [('int64_t', nv)])
+            gen._note_fresh_result(_sd)
+            return _sd
         if gimple_ctypes.TypeLattice.is_int_word(et) \
                 and not _proven_plain_number(gen, ev):
             # The result is a FRESH copy the caller owns (`mojo_str_word_fresh`
@@ -15857,17 +15877,22 @@ def _gen_print(gen, args: list, kwargs: list = None):
                     gen._emit_label(bb_done)
                     resolved_parts.append(('char *', _res))
                     continue
-                _rv = gen._call_expr('char *', ('mojo_str_from_int' if _proven_plain_number(gen, aval)
-                                              else 'mojo_cstr_or_int_str'),
-                                     [('int64_t', aval)])
+                _rfn: str = 'mojo_cstr_or_int_str'
+                if _proven_plain_number(gen, aval):
+                    _rfn = 'mojo_str_from_int'
+                elif _declared_int_word(gen, aval):
+                    _rfn = 'mojo_str_declared_int'
+                _rv = gen._call_expr('char *', _rfn, [('int64_t', aval)])
                 _cstr_held.append((aval, _rv))
                 resolved_parts.append(('char *', _rv))
                 continue
             if (_pi < len(part_nodes) and _is_may_hold_str_param(gen, part_nodes[_pi])) or gen._word_is_dyn(aval) \
                     or (_pi < len(part_nodes) and isinstance(part_nodes[_pi], IdentExpr)
                         and _as_str(part_nodes[_pi].name) in gen._dyn_word_locals):
-                _rv = gen._call_expr('char *', 'mojo_cstr_or_int_str',
-                                     [('int64_t', aval)])
+                _dfn: str = 'mojo_cstr_or_int_str'
+                if _declared_int_word(gen, aval):
+                    _dfn = 'mojo_str_declared_int'
+                _rv = gen._call_expr('char *', _dfn, [('int64_t', aval)])
                 # CONVERT, do not print. This branch used to emit
                 # `print_fn` here and `continue` WITHOUT appending to
                 # `resolved_parts`, so a print with a second argument came
@@ -16245,6 +16270,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
             elif gimple_ctypes.TypeLattice.is_int_word(atype) \
                     and _proven_plain_number(gen, aval):
                 rv = gen._call_expr('char *', 'mojo_str_from_int', [('int64_t', aval)])
+                gen._rt_void(print_fn, [f"{rv}"])
+                gen._emit_call('void', '', 'free', [('char *', rv)])
+            elif gimple_ctypes.TypeLattice.is_int_word(atype) \
+                    and _declared_int_word(gen, aval):
+                rv = gen._call_expr('char *', 'mojo_str_declared_int', [('int64_t', aval)])
                 gen._rt_void(print_fn, [f"{rv}"])
                 gen._emit_call('void', '', 'free', [('char *', rv)])
             elif gimple_ctypes.TypeLattice.is_int_word(atype):
