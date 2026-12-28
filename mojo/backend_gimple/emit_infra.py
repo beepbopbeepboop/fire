@@ -1209,6 +1209,7 @@ class FuncState:
         self.fs_cur_none_default_params: set = set()
         self.fs_cur_mixed_field_params: set = set()
         self.fs_cur_param_ann: dict = {}
+        self.fs_cur_param_defaults: dict = {}
         self.fs_cur_param_decl_ann: dict = {}
         self.fs_cur_bigint_params: set = set()
         # BUG-2026-035 (residual D): the fixed-width provenance tables are
@@ -1369,6 +1370,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_cur_none_default_params = gen._cur_none_default_params
     st.fs_cur_mixed_field_params = gen._cur_mixed_field_params
     st.fs_cur_param_ann = gen._cur_param_ann
+    st.fs_cur_param_defaults = gen._cur_param_defaults
     st.fs_cur_param_decl_ann = gen._cur_param_decl_ann
     st.fs_cur_bigint_params = gen._cur_bigint_params
     st.fs_fw_locals = gen._fw_locals
@@ -1517,6 +1519,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._cur_none_default_params = st.fs_cur_none_default_params
     gen._cur_mixed_field_params = st.fs_cur_mixed_field_params
     gen._cur_param_ann = st.fs_cur_param_ann
+    gen._cur_param_defaults = st.fs_cur_param_defaults
     gen._cur_param_decl_ann = st.fs_cur_param_decl_ann
     gen._cur_bigint_params = st.fs_cur_bigint_params
     gen._fw_locals = st.fs_fw_locals
