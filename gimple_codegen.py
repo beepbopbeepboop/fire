@@ -3093,6 +3093,10 @@ class GimpleGen:
         # `s.unpack(struct.pack('<if', 1, 1.0))` degraded exactly like the
         # module-function spelling used to.
         self._struct_formats: dict[str, str] = {}
+        # C values returned by the `FormatStruct(writer, name)` helper in
+        # `emit_calls._lower_call`; declared here so the self-hosted compiler
+        # owns the set from construction instead of skipping the lazy init.
+        self._format_struct_words: set = set()
         # Attribute/field name -> the const-folded format of the
         # `struct.Struct('<fmt>')` it was declared with, or None for a name
         # two classes declare with DIFFERENT formats. Consulted only when a

@@ -3,7 +3,7 @@
 Found 2026-12-27 while making the self-built compiler's `--dump` match. Each was
 avoided in the compiler's source or left alone; user programs can still hit them.
 
-## Status 2026-12-28: items 1-5 fixed (landed from work/bug-mid-codegen-selfhost-workarounds-hid); items 6-9 open
+## Status 2026-12-28: items 1-5,8,9 fixed; items 6,7 open
 
 Items 1-5 were fixed on branch `work/bug-mid-codegen-selfhost-workarounds-hid`
 (commits `31c0be691` items 1/2/3/5, `f6353710c` item 4) and landed on master in
@@ -79,18 +79,38 @@ assumption all five items were the whole doc; master had since grown items
    * a NESTED def callee gets neither return fact (the return-site recorder
      keys the LIFTED name, the call site consults the local name, and
      `_root_function_def` scans top-level only) — see
-     `bugs/CODEGEN_nested_def_callee_return_facts_missed.md`.
+     FIXED 2026-12-28 (test_codegen_nested_def_callee_return_facts.py).
    * an INDIRECT call (function VALUE, `show(fn, arg)`) has no callee name to
      consult at all — same doc's family.
+6. **OPEN.** `list(x) == ['Enum']` on an untyped `x` is always False (CPython
+   True). Original symptom from the 2026-12-27 dump-match work; needs a
+   reproducer pinned to the actual failing shape (a naive untyped-param case
+   passed in this tree, so the real trigger is narrower than the headline).
+7. **OPEN.** A local reused for a node and later a list gets one C type, and
+   `isinstance` on it silently answers False.
+8. **FIXED (already, by item 1).** `re.sub` with a callback and a pattern known
+   only at run time used to fall to the POSIX engine (no `\b`, no lookarounds).
+   The item-1 fix routes the callback form through the run-time pattern handle
+   (`mojo_re_compile` + `mojo_re_call` -> `_re_sub`) for BOTH a literal and a
+   run-time pattern, so the full `fire_re_engine.inc` engine is used in either
+   case. Confirmed 2026-12-28: a compiled program passing a `\b`-bounded pattern,
+   a lookahead pattern, a lookbehind pattern, a runtime-concatenated pattern and
+   a counted runtime-pattern callback all match CPython; pinned by
+   `test_re_sub_callback_runtime_pattern.py` (passes).
+9. **FIXED (this branch).** `shutil.rmtree` now raises the documented
+   `module 'shutil' is not compiled into this binary` marker instead of a
+   link error. ROOT CAUSE: in `_lmc_name_receiver` (mgc branch) a member that
+   is a plain function in the resolved source was treated as compilable
+   regardless of whether its module is actually compiled into this binary;
+   shutil resolved to the host Lib file (which declares `rmtree`) even though
+   only the surgical shim is linked, so `rmtree` was emitted as an extern
+   symbol nobody defines. The plain-function branch is now gated on the
+   module being in `_compiled_modules`, so undeclared-in-compiled-module
+   members fall through to the `mojo_module_not_compiled` stub. Pinned by
+   `test_shutil_rmtree_not_compiled.py` (links and raises the marker; was a
+   link error before).
 
-6-9. **OPEN** — added to this doc on master (`11449481e`) after the fixing
-   branch was cut; the branch never saw them and nothing on master fixes them.
-   Note on item 8: the item-1 fix routes the callback form through the run-time
-   pattern handle for BOTH a literal and a run-time pattern, so its POSIX-engine
-   complaint may be subsumed — verify with a `\b`/lookaround case before
-   marking it.
-
-Next step: items 6-9 one at a time (ratchet case first where the shape is
+Next step: items 6, 7, 9 one at a time (ratchet case first where the shape is
 known), then the remainders filed above.
 
 Done when: every case matches CPython.
