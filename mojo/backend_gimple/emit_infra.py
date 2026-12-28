@@ -41,6 +41,7 @@ import mojo.backend_gimple.device_glue as _gmi_glue
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name, for_target_names, target_slots, _as_list, _as_dict
 import mojo.middle.types as gimple_ctypes
+import ownership_destruct
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias
 import mojo.middle.lambdareduce as gimple_lambdareduce
@@ -2992,16 +2993,40 @@ def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods: dict
         free_fresh_container(gen, av, _as_str(arg_pairs[i][0]))
 
 
-def claim_loop_iterable_temp(gen, node, val: str, ctype: str) -> None:
+def _loop_targets_keep_no_element(gen, target) -> bool:
+    """True iff no name the loop `target` binds can keep an element string
+    alive past the statement that reads it, anywhere in the function body (the
+    name stays bound after the loop). Anything that cannot be analysed answers
+    False, which keeps the strings (a leak, never a dangling pointer)."""
+    body = gen._cur_func_body
+    if not body:
+        return False
+    for leaf in for_target_names(target):
+        name = _as_str(leaf).lstrip('*')
+        if not name.isidentifier() or name in gen._own_global_var_types:
+            return False
+        if not ownership_destruct._name_uses_consumed(body, name, False):
+            return False
+    return True
+
+
+def claim_loop_iterable_temp(gen, node, val: str, ctype: str, target) -> None:
     """`for x in <fresh container>:` — the iterable is consumed only by the
     loop, so it is a scoped entry that lives until the loop STATEMENT ends
     (`emit_statement_temp_frees`), which covers a normal exit, `break`, the
     `else:` clause and (via the live list) `return`. Registered at the OUTER
     loop depth, so a `break`/`continue` inside the loop body never frees it.
     Its cleanup thunk keeps an exception unwinding through the loop from
-    leaking it."""
+    leaking it.
+
+    A list that owns its strings (`split()`) is freed WITH them only when no
+    loop variable bound by `target` can hand an element pointer on: the
+    elements the loop body appends, stores or passes away are borrowed from
+    this list."""
     if not is_fresh_container_operand(gen, node, val):
         return
+    if val in gen._owned_str_elem_vals and not _loop_targets_keep_no_element(gen, target):
+        gen._owned_str_elem_vals.discard(val)
     claim_fresh_temp(gen, val, ctype)
 
 

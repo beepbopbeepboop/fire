@@ -7519,15 +7519,15 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             return _kcls
     # `functools.lru_cache(maxsize=N)(f)` / `functools.cache(f)`: memoization is an
     # optimization with no observable effect here, so the decorated value IS `f`.
-    _lc = node.func
-    if (isinstance(_lc, gimple_ctypes.CallExpr) and len(node.args) == 1
-            and ((isinstance(_lc.func, gimple_ctypes.MemberExpr)
-                  and _as_str(_lc.func.member) in ('lru_cache', 'cache')
-                  and isinstance(_lc.func.obj, gimple_ctypes.IdentExpr)
-                  and _as_str(gen.imported_symbols.get(_lc.func.obj.name, {}).get('module')
-                              or _lc.func.obj.name) == 'functools')
-                 or (isinstance(_lc.func, gimple_ctypes.IdentExpr)
-                     and _as_str(_lc.func.name) in ('lru_cache', 'cache')))):
+    _memo_call = node.func
+    if (isinstance(_memo_call, gimple_ctypes.CallExpr) and len(node.args) == 1
+            and ((isinstance(_memo_call.func, gimple_ctypes.MemberExpr)
+                  and _as_str(_memo_call.func.member) in ('lru_cache', 'cache')
+                  and isinstance(_memo_call.func.obj, gimple_ctypes.IdentExpr)
+                  and _as_str(gen.imported_symbols.get(_memo_call.func.obj.name, {}).get('module')
+                              or _memo_call.func.obj.name) == 'functools')
+                 or (isinstance(_memo_call.func, gimple_ctypes.IdentExpr)
+                     and _as_str(_memo_call.func.name) in ('lru_cache', 'cache')))):
         return gen.lower_expr(node.args[0])
     # `sys.audit(event, *args)`: the no-op rule (and the callee test) is shared
     # with the C++ generator-body path via calls_shared.is_sys_audit_call. Its
@@ -9078,11 +9078,13 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         ot, ov = gen.lower_expr(node.args[0])
         at, av = gen.lower_expr(node.args[1])
         vp = gen._new_val('void *', ov if gimple_ctypes.TypeLattice.is_voidp(ot) else f'(void *){ov}')
-        ap = av if gimple_ctypes.TypeLattice.is_cstr(at) else gen._cast('char *', f"{av}")
         build.assign(gen, f'_mojo_getattr_missed', f'0')
         build.assign(gen, f'_mojo_getattr_nothrow', f'1')
+        # The name goes through the call's own argument coercion, as in
+        # `getattr(x, name)`: a tagged word is not the address of its text, and
+        # casting it to `char *` made every such probe miss.
         gen._call_expr('int64_t', '_mojo_dispatch_getattr',
-                       [('void *', vp), ('char *', ap)])
+                       [('void *', vp), (at, av)])
         build.assign(gen, f'_mojo_getattr_nothrow', f'0')
         _missed = gen._new_val('int', '_mojo_getattr_missed')
         return '_Bool', gen._cmp(_missed, '==', '0')

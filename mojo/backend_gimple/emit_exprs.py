@@ -376,6 +376,76 @@ def _mark_known_int(gen, operand_vals: list, res_type: str,
     gen._word_mark_int_word(res_val)
 
 
+def _host_os_constant(name: str) -> int:
+    """The value of the integer constant `os.<name>` on this host, -1 for any
+    other name. Each is read as a literal attribute on purpose: the compiled
+    compiler has no `os` module object to look a computed name up on, only the
+    constants folded into it when it was built."""
+    if name == 'F_OK':
+        return os.F_OK
+    if name == 'R_OK':
+        return os.R_OK
+    if name == 'W_OK':
+        return os.W_OK
+    if name == 'X_OK':
+        return os.X_OK
+    if name == 'SEEK_SET':
+        return os.SEEK_SET
+    if name == 'SEEK_CUR':
+        return os.SEEK_CUR
+    if name == 'SEEK_END':
+        return os.SEEK_END
+    if name == 'O_RDONLY':
+        return os.O_RDONLY
+    if name == 'O_WRONLY':
+        return os.O_WRONLY
+    if name == 'O_RDWR':
+        return os.O_RDWR
+    if name == 'O_ACCMODE':
+        return os.O_ACCMODE
+    if name == 'O_APPEND':
+        return os.O_APPEND
+    if name == 'O_CREAT':
+        return os.O_CREAT
+    if name == 'O_EXCL':
+        return os.O_EXCL
+    if name == 'O_TRUNC':
+        return os.O_TRUNC
+    if name == 'O_NONBLOCK':
+        return os.O_NONBLOCK
+    if name == 'O_NDELAY':
+        return os.O_NDELAY
+    if name == 'O_NOCTTY':
+        return os.O_NOCTTY
+    if name == 'O_SYNC':
+        return os.O_SYNC
+    if name == 'O_DSYNC':
+        return os.O_DSYNC
+    if name == 'O_CLOEXEC':
+        return os.O_CLOEXEC
+    if name == 'O_DIRECTORY':
+        return os.O_DIRECTORY
+    if name == 'O_NOFOLLOW':
+        return os.O_NOFOLLOW
+    return -1
+
+
+def _literal_exceeds_int64(digits: str, base: int) -> bool:
+    """Whether the unsigned literal digits `digits` (no prefix, no `_`) denote
+    a value above INT64_MAX. Decided on the text: the compiled compiler's
+    `int()` answers a boxed big integer there, which a fixed-width comparison
+    reads as a small one."""
+    d = digits.lstrip('0')
+    n = len(d)
+    if base == 16:
+        return n > 16 or (n == 16 and d[:1] >= '8')
+    if base == 8:
+        return n > 21
+    if base == 2:
+        return n > 63
+    return n > 19 or (n == 19 and d > '9223372036854775807')
+
+
 def _lower_IntLiteral(gen, node) -> tuple[str, str]:
     value = _signed_int64(_as_intlit_node(node).value)
     # Check if the literal has raw source text that represents a value
@@ -396,19 +466,14 @@ def _lower_IntLiteral(gen, node) -> tuple[str, str]:
                 _base = 8
             elif _p in ('b', 'B'):
                 _base = 2
-        try:
-            _exact = int(_body, _base)
-            # Check if the exact value is outside int64 range
-            if _exact > 0x7FFFFFFFFFFFFFFF or _exact < -0x8000000000000000:
-                # Emit a call to mojo_make_int_base with the raw text
-                _cstr = gen._intern_string(raw)
-                _base_val = gen._new_val('int64_t', str(_base))
-                _t = gen._call_expr('int64_t', 'mojo_make_int_base',
-                                    [('char *', _cstr), ('int64_t', _base_val)])
-                gen._word_mark_boxed(_t)  # mark as boxed (bignum)
-                return 'int64_t', _t
-        except ValueError:
-            pass
+        if _literal_exceeds_int64(_body[2:] if _base != 10 else _body, _base):
+            # Emit a call to mojo_make_int_base with the raw text
+            _cstr = gen._intern_string(raw)
+            _base_val = gen._new_val('int64_t', str(_base))
+            _t = gen._call_expr('int64_t', 'mojo_make_int_base',
+                                [('char *', _cstr), ('int64_t', _base_val)])
+            gen._word_mark_boxed(_t)  # mark as boxed (bignum)
+            return 'int64_t', _t
     if -0x80000000 <= value <= 0x7FFFFFFF:
         # `'%d'`, not `str(value)`: compiled, `str` of a word that equals a class
         # tag spells the class, and this value is any int the user wrote.
@@ -4540,12 +4605,9 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # the literals they are (otherwise a dynamic getattr on the `os` module
         # marker, a fatal runtime AttributeError).
         if _canon == 'os':
-            import os as _host_os
-            _mem = _as_str(node.member)
-            if ((_mem.startswith('O_') or _mem.startswith('SEEK_')
-                    or _mem in ('F_OK', 'R_OK', 'W_OK', 'X_OK'))
-                    and isinstance(getattr(_host_os, _mem, None), int)):
-                return 'int64_t', gen._new_val('int64_t', str(getattr(_host_os, _mem)))
+            _os_const = _host_os_constant(_as_str(node.member))
+            if _os_const >= 0:
+                return 'int64_t', gen._new_val('int64_t', str(_os_const))
 
         # `re.IGNORECASE` & co.: the flag values the run-time regex engine reads.
         if _canon == 're':
