@@ -7550,6 +7550,37 @@ def _lc_format_builtin(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | N
     return None
 
 
+def _lc_hasattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """`hasattr(obj, name)`.
+
+    One arm of `_lower_call`, which tests the condition and calls this."""
+    ot, ov = gen.lower_expr(node.args[0])
+    at, av = gen.lower_expr(node.args[1])
+    vp = gen._new_val('void *', ov if gimple_ctypes.TypeLattice.is_voidp(ot) else f'(void *){ov}')
+    # Item 3: a word of unknown kind may be a container even though its
+    # C type is not a container pointer. Ask the runtime whether it is a
+    # container with this method; -1 means "not a container" and the
+    # generic dispatch below decides.
+    _wh = None
+    if isinstance(node.args[1], gimple_ctypes.StringLiteral):
+        _attr_name = _as_str(node.args[1].value)
+        _wh = gen._rt_call('int', 'mojo_word_container_hasattr',
+                           [ov, av])
+    build.assign(gen, f'_mojo_getattr_missed', f'0')
+    build.assign(gen, f'_mojo_getattr_nothrow', f'1')
+    # The name goes through the call's own argument coercion, as in
+    # `getattr(x, name)`: a tagged word is not the address of its text, and
+    # casting it to `char *` made every such probe miss.
+    gen._call_expr('int64_t', '_mojo_dispatch_getattr',
+                   [('void *', vp), (at, av)])
+    build.assign(gen, f'_mojo_getattr_nothrow', f'0')
+    _missed = gen._new_val('int', '_mojo_getattr_missed')
+    _generic = gen._cmp(_missed, '==', '0')
+    if _wh is not None:
+        return '_Bool', gen._new_val('_Bool', f'({_wh} >= 0) ? ({_wh} != 0) : {_generic}')
+    return '_Bool', _generic
+
+
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # FormatStruct(writer, name): imported generic helper. Write the name
     # into the erased writer word and return that word as the handle so
@@ -9255,31 +9286,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 return '_Bool', gen._new_val('_Bool', '1')
     if (fname_raw == 'hasattr' and len(node.args) == 2
             and not gen._locally_binds_name('hasattr')):
-        ot, ov = gen.lower_expr(node.args[0])
-        at, av = gen.lower_expr(node.args[1])
-        vp = gen._new_val('void *', ov if gimple_ctypes.TypeLattice.is_voidp(ot) else f'(void *){ov}')
-        # Item 3: a word of unknown kind may be a container even though its
-        # C type is not a container pointer. Ask the runtime whether it is a
-        # container with this method; -1 means "not a container" and the
-        # generic dispatch below decides.
-        _wh = None
-        if isinstance(node.args[1], gimple_ctypes.StringLiteral):
-            _attr_name = _as_str(node.args[1].value)
-            _wh = gen._rt_call('int', 'mojo_word_container_hasattr',
-                               [ov, av])
-        build.assign(gen, f'_mojo_getattr_missed', f'0')
-        build.assign(gen, f'_mojo_getattr_nothrow', f'1')
-        # The name goes through the call's own argument coercion, as in
-        # `getattr(x, name)`: a tagged word is not the address of its text, and
-        # casting it to `char *` made every such probe miss.
-        gen._call_expr('int64_t', '_mojo_dispatch_getattr',
-                       [('void *', vp), (at, av)])
-        build.assign(gen, f'_mojo_getattr_nothrow', f'0')
-        _missed = gen._new_val('int', '_mojo_getattr_missed')
-        _generic = gen._cmp(_missed, '==', '0')
-        if _wh is not None:
-            return '_Bool', gen._new_val('_Bool', f'({_wh} >= 0) ? ({_wh} != 0) : {_generic}')
-        return '_Bool', _generic
+        return _lc_hasattr(gen, node)
 
     # `enumerate(x)` in VALUE position — the runtime's identity-passthrough
     # helper cannot answer this (see _lower_builtin_enumerate_value). The
