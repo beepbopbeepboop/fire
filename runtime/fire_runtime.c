@@ -2740,9 +2740,16 @@ static void _kinds_gc_sweep(void);
 
 static void _kinds_grow(void)
 {
-    uint64_t ncap = _reg_kinds.cap ? _reg_kinds.cap * 2 : 64;
     _KindRow *old = _reg_kinds.rows;
     uint64_t ocap = _reg_kinds.cap;
+    /* Size the new table from the LIVE rows, not from the old capacity: `used` counts the
+     * collector's tombstones too, so doubling `cap` grew the table with every list that ever
+     * had a row, not with the lists alive (1.75 GB of a 2.2 GB heap, --dump of comptime.py). */
+    uint64_t live = 0;
+    for (uint64_t i = 0; i < ocap; i++)
+        if (old[i].addr > _KINDS_TOMB) live++;
+    uint64_t ncap = 64;
+    while (ncap < (live + 1) * 4) ncap *= 2;
     if (!_kinds_gc_hooked) { _kinds_gc_hooked = 1; mojo_gc_register_weak(_kinds_gc_mark, _kinds_gc_sweep); }
     _reg_kinds.rows = (_KindRow *)(calloc)((size_t)ncap, sizeof(_KindRow));
     _reg_kinds.cap  = ncap;
@@ -7133,6 +7140,11 @@ MojoList *mojo_file_lines(int64_t v)
  * tokenizer, compiled with a NULL line_nums (empty input) — but the bug
  * itself is general, not specific to that call site. */
 static int64_t _norm_idx(MojoList *l, int64_t i) {
+    /* An int read out of a heterogeneous tuple (`for o, attr, i in [...]`)
+     * arrives as its BOX. A box is never a position, so it is unwrapped here,
+     * on the out-of-range side only: an in-range index pays one compare. */
+    if (__builtin_expect((uint64_t)i >= (uint64_t)l->len, 0) && mojo_is_boxed(i))
+        i = mojo_unbox_plain(i);
     return i < 0 ? i + l->len : i;
 }
 
@@ -7158,7 +7170,7 @@ int64_t mojo_list_get_int_checked(MojoList *l, int64_t i)
 {
     if (_range_is_lazy_ptr(l)) return mojo_range_get(l, i);
     int64_t n = l ? l->len : 0;
-    int64_t j = i < 0 ? i + n : i;
+    int64_t j = l ? _norm_idx(l, i) : i;
     if (j < 0 || j >= n) {
         char detail[96];
         snprintf(detail, sizeof detail, "list index out of range");
@@ -7175,7 +7187,7 @@ double mojo_list_get_double(MojoList *l, int64_t i)
 double mojo_list_get_double_checked(MojoList *l, int64_t i)
 {
     int64_t n = l ? l->len : 0;
-    int64_t j = i < 0 ? i + n : i;
+    int64_t j = l ? _norm_idx(l, i) : i;
     if (j < 0 || j >= n) {
         char detail[96];
         snprintf(detail, sizeof detail, "list index out of range");
@@ -7510,11 +7522,30 @@ int mojo_list_contains_double_in_double_list(MojoList *l, double v)
  * the domain its slot is stored in, for the same reason the membership
  * predicates do (a bytes/str element is a boxed pointer, and comparing that
  * as a raw int64_t slot would compare addresses). */
+/* The first slot of `l` holding the TEXT of the word `v`, for `index`/`count`/
+ * `remove` of an `int64_t` needle of unknown kind that turns out to be a str
+ * (see mojo_list_contains_word, which `in` uses). Comparing the word alone
+ * compares ADDRESSES: an equal string built at run time was `in` the list and
+ * then not found by `.index`. -1 when `v` is not text or no slot equals it. */
+static int64_t _list_text_index_of_word(MojoList *l, int64_t v)
+{
+    if (!mojo_word_is_text(v)) return -1;
+    return mojo_list_index_str(l, (const char *)(intptr_t)mojo_str_box_word(v));
+}
+
 int64_t mojo_list_count_int(MojoList *l, int64_t v)
 {
     /* A lazy range's elements are distinct ints, so the count is 0 or 1. */
     if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v) ? 1 : 0;
     int64_t n = 0;
+    if (_list_text_index_of_word(l, v) >= 0) {
+        const char *s = (const char *)(intptr_t)mojo_str_box_word(v);
+        const char *kinds = mojo_list_get_kinds(l);
+        for (int64_t i = 0; i < l->len; i++)
+            if ((!kinds || mojo_list_slot_kind(l, i) == 'p') && l->data[i]
+                    && strcmp((const char *)(intptr_t)l->data[i], s) == 0) n++;
+        return n;
+    }
     for (int64_t i = 0; i < l->len; i++)
         if (_list_slot_equals_int(l, i, v)) n++;
     return n;
@@ -25036,6 +25067,11 @@ void mojo_list_remove_str(MojoList *l, const char *v) {
 void mojo_list_remove_int(MojoList *l, int64_t v) {
     if (!l) return;
     mojo_require_mutable_list(l, "remove");
+    int64_t at = _list_text_index_of_word(l, v);
+    if (at >= 0) {
+        _list_remove_slot(l, at);
+        return;
+    }
     for (int64_t i = 0; i < l->len; i++) {
         if (_list_slot_equals_int(l, i, v)) {
             _list_remove_slot(l, i);
@@ -25095,6 +25131,8 @@ int64_t mojo_list_index_str(MojoList *l, const char *v) {
 int64_t mojo_list_index_int(MojoList *l, int64_t v) {
     if (!l) return -1;
     if (_range_is_lazy_ptr(l)) return _range_index_of_word(l, v);
+    int64_t at = _list_text_index_of_word(l, v);
+    if (at >= 0) return at;
     for (int64_t i = 0; i < l->len; i++) {
         if (_list_slot_equals_int(l, i, v)) return i;
     }
