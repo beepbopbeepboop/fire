@@ -9040,6 +9040,21 @@ def _is_module_class_ref(gen, func) -> bool:
     return obj in imported and obj not in gen.var_types and name[:1].isupper()
 
 
+def _is_func_ref(gen, func) -> bool:
+    """Whether the callee `func` of a raised call is a known free function, bare
+    or named through its module, rather than an exception class."""
+    if isinstance(func, gimple_ctypes.IdentExpr):
+        name = _as_str(func.name)
+    elif (isinstance(func, gimple_ctypes.MemberExpr)
+            and isinstance(func.obj, gimple_ctypes.IdentExpr)):
+        name = _as_str(func.member)
+    else:
+        return False
+    if gen._is_exc_class_name(name):
+        return False
+    return name in gen.func_return_types
+
+
 def _gen_stmt_RaiseStmt(gen, node):
     # Bare `raise` (re-raise): the currently-live exception's type tag,
     # message, and object were already set when it was first raised (or
@@ -9116,11 +9131,16 @@ def _gen_stmt_RaiseStmt(gen, node):
     # common enough case (str(e) / the message) to special-case.
     exc_name = None
     msg_arg = None
-    if isinstance(val, gimple_ctypes.CallExpr) and isinstance(val.func, gimple_ctypes.IdentExpr):
+    # `raise make_error(a, b)` / `raise mod.make_error(a)`: a FUNCTION that
+    # returns the exception. Its name is not a class, so the value it returns
+    # is what is raised.
+    _from_value = isinstance(val, gimple_ctypes.CallExpr) and _is_func_ref(gen, val.func)
+    if (not _from_value and isinstance(val, gimple_ctypes.CallExpr)
+            and isinstance(val.func, gimple_ctypes.IdentExpr)):
         exc_name = val.func.name
         if len(val.args) == 1:
             msg_arg = val.args[0]
-    elif (isinstance(val, gimple_ctypes.CallExpr)
+    elif (not _from_value and isinstance(val, gimple_ctypes.CallExpr)
             and isinstance(val.func, gimple_ctypes.MemberExpr)
             and isinstance(val.func.obj, gimple_ctypes.IdentExpr)
             and (gen._is_exc_class_name(val.func.member)
@@ -9145,7 +9165,7 @@ def _gen_stmt_RaiseStmt(gen, node):
     # ask the runtime for the tag and restore the type/object/message slots
     # from x before raising. A word that is not a registered exception text
     # keeps the existing re-raise behaviour (its slots are untouched).
-    if exc_name is None and isinstance(val, gimple_ctypes.IdentExpr):
+    if exc_name is None and (_from_value or isinstance(val, gimple_ctypes.IdentExpr)):
         _rv_t, _rv_v = gen.lower_expr(val)
         _rv_ts = _as_str(_rv_t)
         if (gimple_ctypes.TypeLattice.is_cstr(_rv_ts)
