@@ -22441,7 +22441,9 @@ def _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare: dict, our_mo
     for mod_name0 in sorted(list(all_modules_to_declare)):
         # Typed `str` locals: an untyped key of a sorted dict is an erased word self-hosted, and
         # the f-string below then printed its ADDRESS (`_535820033952_toplev`).
-        mod_name: str = mod_name0
+        # `_as_str`: the bare annotation left the word to be judged by its
+        # bits, and one run printed it as a float (`_2_62097712295e_312_globals`).
+        mod_name: str = _as_str(mod_name0)
         mod_s: str = '' + mod_name
         if mod_s == our_mod:
             continue
