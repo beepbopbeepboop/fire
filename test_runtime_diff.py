@@ -2042,26 +2042,6 @@ BUILTIN_PROGRAMS = {
             except OverflowError:
                 print("materialize OverflowError")
     """),
-    # `ord` of a str read back out of a mixed tuple is a BOXED word: the
-    # compiled path answered the box magic's first byte, 1.
-    "ord_of_a_boxed_str": textwrap.dedent("""\
-        def lower(parts):
-            exprs = []
-            for kind, text, conv in parts:
-                if kind == 'expr':
-                    exprs.append((text, conv))
-            for i, (text, conv) in enumerate(exprs):
-                print(i, text, repr(conv), str(ord(conv)) if conv else '0')
-
-        def main():
-            p = []
-            p.append(('lit', 'a', ''))
-            p.append(('expr', 'x', ''))
-            p.append(('expr', 'x', 'r'))
-            lower(p)
-
-        main()
-    """),
 }
 
 

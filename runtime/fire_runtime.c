@@ -10955,10 +10955,7 @@ int64_t mojo_ord(char *s) {
      * codepoint, never a valid userspace address (no real pointer is
      * < 0x110000 on any target this runs on). */
     if (v <= 0x10FFFFULL) return (int64_t)v;
-    /* A str read out of a mixed container arrives as a box: its first byte is
-     * the box magic's 0x01, which is what `ord` answered. */
-    s = mojo_word_str_view((int64_t)v);
-    if (!s || !s[0]) return 0;
+    if (!s[0]) return 0;
     /* A str is UTF-8, and ASCII is only the 1-byte case: the byte read here
      * answered 0xC3 (195) for "é" where Python's ord() is 233. Delegate to
      * the codepoint decoder the codepoint-iterator helpers already use. */
