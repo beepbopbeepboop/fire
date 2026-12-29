@@ -132,6 +132,48 @@ def kept():
         self.assertFalse(self._asked(text))
 
 
+class TestDirectModuleVariableAlias(unittest.TestCase):
+    """A direct `ys = xs` alias resolves to the same display for the module
+    variable it names, so list_methods can lower `ys.append(...)` on the
+    shared literal and the annotation follows the alias too."""
+
+    TEXT = ("xs = [1]\n"
+            "ys = xs\n"
+            "zs = ys\n"
+            "ys.append(2)\n")
+
+    def _stmts(self):
+        return F.Parser(F.py_tokenize(self.TEXT)).with_filename(
+            "p.py").parse_module()
+
+    def test_displays_follow_the_alias_chain_to_one_literal(self):
+        stmts = self._stmts()
+        xs = MV._displays(stmts, "xs", kind=F.ListExpr)
+        ys = MV._displays(stmts, "ys", kind=F.ListExpr)
+        zs = MV._displays(stmts, "zs", kind=F.ListExpr)
+        self.assertEqual(len(xs), 1)
+        self.assertIs(ys[0], xs[0])
+        self.assertIs(zs[0], xs[0])
+
+    def test_annotation_follows_the_alias(self):
+        stmts = self._stmts()
+        self.assertEqual(MV._annotation(stmts, "xs"), "list[int]")
+        self.assertEqual(MV._annotation(stmts, "ys"), "list[int]")
+        self.assertEqual(MV._annotation(stmts, "zs"), "list[int]")
+
+    def test_an_alias_cycle_is_not_followed_forever(self):
+        text = "a = b\nb = a\n"
+        stmts = F.Parser(F.py_tokenize(text)).with_filename(
+            "p.py").parse_module()
+        self.assertEqual(MV._displays(stmts, "a", kind=F.ListExpr), [])
+
+    def test_dict_alias_annotation_counts_both_names(self):
+        text = 'D = {"a": 1}\nE = D\nE["b"] = 2\n'
+        stmts = F.Parser(F.py_tokenize(text)).with_filename(
+            "p.py").parse_module()
+        self.assertEqual(MV._annotation(stmts, "E"), "dict[str, int]")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("-v", "--verbose", action="store_true")
