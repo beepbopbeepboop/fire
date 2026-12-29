@@ -9841,10 +9841,19 @@ def _lbt_struct_store_arm(gen, struct_name: str, member: str, classes: list) -> 
 def _lbt_is_int_dict_read(gen, node, word: str) -> bool:
     """Whether the compared operand is an int-dict read (`FLAG_INT_READ`). The
     fact on a NAME is flow-insensitive, so a name also needs every binding to
-    be a dict read or None: another binding could hold a NULL-is-None word."""
+    be a dict read or None: another binding could hold a NULL-is-None word.
+
+    A MODULE GLOBAL whose every write is a dict read (`_int_read_global_names`,
+    the whole-module scan) joins the fact with no binding walk: the word facts
+    are per-function, so a toplevel `top = M.get('a')` never marks the word a
+    later function reads -- the scan is what says the global's every write
+    followed the dict-read convention (item 3 of
+    the dict-read-of-zero-is-None remainder)."""
     if not isinstance(node, gimple_ctypes.IdentExpr):
         return gen._word_is_int_read(_as_str(word))
     _name = _as_str(node.name)
+    if _name in getattr(gen, '_int_read_global_names', ()):
+        return True
     if not (gen._word_is_int_read(_name) or gen._word_is_int_read(_as_str(word))):
         return False
     return ginf.every_binding_is_dict_read(gen, _name)

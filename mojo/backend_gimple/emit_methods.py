@@ -9891,7 +9891,15 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
         if getattr(gen, '_dict_get_boxed_temps', None) is None:
             gen._dict_get_boxed_temps = set()
         gen._dict_get_boxed_temps.add(_as_str(_boxed))
-        _mark_int_dict_read(gen, ov, val_type, _boxed)
+        # EVERY boxed read carries FLAG_INT_READ, known value domain or not:
+        # the lowering's own convention says a miss is the shared None box and
+        # a stored `None` is a kind-4 slot answered with that same box (the
+        # store side records it -- see `emit_dict_int_value_store`'s
+        # kind-4 audit), so the bare 0 this word can answer is a STORED
+        # value, never None -- the fact `_lbt_is_int_dict_read` needs to drop
+        # the union's `== 0` half. A TYPED read keeps the known-domain gate
+        # (`_mark_int_dict_read`): its miss IS the bare 0.
+        gen._word_mark_int_read(_boxed)
         return 'int64_t', _boxed
     if gen._is_none_literal(args[0]):
         # `d.get(None)`: the None-key entry (keykind 3), which the integer 0
