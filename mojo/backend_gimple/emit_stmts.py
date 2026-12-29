@@ -2161,7 +2161,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                             _dt = gen._inferred_var_types.get(
                                 gen.current_func_name, {}).get(_tn)
                         _dtn = '' if _dt is None else _as_str(_elem_name(_dt))
-                        if _dtn.endswith('*'):
+                        if gimple_ctypes.TypeLattice.ends_in_star(_dtn):
                             _pairs.append((_dtn, gen._cast(_dtn, '0')))
                             continue
                     # `x, y, z = (0, "", None)`: the None slot binds the

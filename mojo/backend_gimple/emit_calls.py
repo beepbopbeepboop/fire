@@ -10673,15 +10673,6 @@ def _isinstance_alternative(gen, node, obj_type: str, obj_val: str, alt,
             ('int', found)])
         return gen._cast('_Bool', r)
     name = _isinstance_type_name(alt)
-    if name is None and isinstance(alt, gimple_ctypes.MemberExpr):
-        # `f().Class` / `a.b.Class`: `_isinstance_names_value` has already said
-        # the member is a class this unit knows, so the qualifier only matters
-        # for its effects (a lazy-import accessor).
-        member = _as_str(alt.member)
-        if member in gen.struct_field_types:
-            if isinstance(alt.obj, gimple_ctypes.CallExpr):
-                gen.lower_expr(alt.obj)
-            name = member
     if name is None:
         return gen._new_val('_Bool', '0')
     if name == 'object':
@@ -17615,17 +17606,20 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             _is_kwo_slot = 0
             if _kwo_map4 is not None and _pn_slot \
                     and _as_str(fname_raw) in _kwo_map4:
-                # The entry is a SET (`infra_infer.kwonly_param_names`): walking it
-                # through `_as_list` read its table as list slots compiled.
-                if _pn_slot in _as_set(_kwo_map4[_as_str(fname_raw)]):
-                    _is_kwo_slot = 1
+                for _kn4 in _as_list(_kwo_map4[_as_str(fname_raw)]):
+                    if _as_str(_kn4) == _pn_slot:
+                        _is_kwo_slot = 1
             if _is_kwo_slot:
                 _kwo_names4: list = []
                 for _mi4 in range(_pos, len(_slot_names)):
                     _mn4 = _as_str(_slot_names[_mi4])
                     if not _mn4 or _mn4 == '...' or _mn4.startswith('*'):
                         continue
-                    if _mn4 in _as_set(_kwo_map4[_as_str(fname_raw)]) and _mn4 not in _dflt_by_name:
+                    _in_kwo4 = 0
+                    for _kn5 in _as_list(_kwo_map4[_as_str(fname_raw)]):
+                        if _as_str(_kn5) == _mn4:
+                            _in_kwo4 = 1
+                    if _in_kwo4 and _mn4 not in _dflt_by_name:
                         _kwo_names4.append("'%s'" % _mn4)
                 if _kwo_names4:
                     _miss_msg = _missing_required_message(

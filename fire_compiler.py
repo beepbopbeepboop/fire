@@ -11850,14 +11850,10 @@ class Parser:
             else:
                 target = "(" + ", ".join(names) + ")"
         self._expect("KW", "in")
-        first = self._parse_expr(0)
-        iterable = first
+        iterable = self._parse_expr(0)
         # Implicit (parenthesis-less) tuple iterable: `for x in a, b, c:`
         if self._peek().kind == "COMMA":
-            # `[first]`, not `[iterable]`: `iterable` also holds the TupleExpr
-            # below, so the compiled parser types it `TupleExpr *` and the list
-            # would repr every element as one (`.ast` dumps).
-            elems = [first]
+            elems = [iterable]
             while self._peek().kind == "COMMA":
                 self._advance()
                 if self._peek().kind == "COLON": break
