@@ -4,6 +4,9 @@
     identity_corpus.py run BINARY OUT ROOT...   compare every .py under each ROOT
     identity_corpus.py report OUT               count results and group them
 
+`run --failing-in PREV` takes, instead of ROOTs, the files that an earlier run
+into PREV did not record as identical or both-refuse: the retest after a fix.
+
 `run` appends one line per file to OUT/results.tsv: result, lines, sha1, path,
 detail.  Running it again with the same OUT skips every file already recorded
 with the same sha1, so it can be stopped and resumed.  Outputs are kept (under
@@ -34,6 +37,12 @@ import time
 _SKIP_DIRS = {'.git', '.claude', '.tmp', '__pycache__', 'node_modules'}
 # Skipped only at the top of a root: CPython's Tools/build/ is source.
 _SKIP_AT_TOP = {'build'}
+
+
+def failing(prev):
+    """The files an earlier run recorded as not matching."""
+    return sorted(path for path, row in read_results(prev).items()
+                  if row[0] not in ('identical', 'both-refuse') and os.path.isfile(path))
 
 
 def sources(roots):
@@ -105,7 +114,10 @@ def run(ratchet, args):
     os.makedirs(out, exist_ok=True)
     done = read_results(out)
     todo = []
-    for path in sources(args.roots):
+    if bool(args.roots) == bool(args.failing_in):
+        print('give ROOTs or --failing-in, not both')
+        return 2
+    for path in failing(args.failing_in) if args.failing_in else sources(args.roots):
         size, lines, sha1 = describe(path)
         if path not in done or done[path][2] != sha1:
             todo.append((size, path, lines, sha1))
@@ -161,7 +173,8 @@ def main():
     r = sub.add_parser('run')
     r.add_argument('binary')
     r.add_argument('out')
-    r.add_argument('roots', nargs='+')
+    r.add_argument('roots', nargs='*')
+    r.add_argument('--failing-in', metavar='PREV', help='retest the failures of an earlier run')
     r.add_argument('-j', '--jobs', type=int, default=6)
     r.add_argument('--limit-gb', type=int, default=6, help='memory ceiling per compile')
     r.add_argument('--timeout', type=int, default=600, help='seconds per compile')
