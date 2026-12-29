@@ -7643,7 +7643,9 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     # ICU. The compiler itself calls it to decode `\N{...}` in a literal.
     if (isinstance(func.obj, gimple_ctypes.IdentExpr) and func.obj.name == 'unicodedata'
             and func.member == 'lookup' and len(node.args) == 1
-            and 'unicodedata' not in gen.var_types):
+            # A function-level `import unicodedata` declares a marker local.
+            and ('unicodedata' not in gen.var_types
+                 or 'unicodedata' in gen._module_alias_names)):
         _t, _v = gen.lower_expr(node.args[0])
         return 'char *', gen._call_expr('char *', 'mojo_unicodedata_lookup', [(_t, _v)])
 

@@ -18,4 +18,10 @@ def main():
     print("\N{BULLET} \N{LINE FEED}|\N{EN DASH}")
 
 
+def imported_inside_the_function():
+    import unicodedata
+    print(unicodedata.lookup("SNOWMAN"))
+
+
 main()
+imported_inside_the_function()
