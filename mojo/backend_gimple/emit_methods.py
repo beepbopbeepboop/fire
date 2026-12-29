@@ -4232,8 +4232,11 @@ def _emit_fieldwise_copy_into(gen, dst, src_local, sname, depth):
         _cpy = _IMPLICIT_COPY_RUNTIME.get(_ft)
         if _cpy is not None:
             _fv = gen._call_expr(_ft, _cpy, [(_ft, _fv)])
+        # `''`, not None: compiled, a str-or-None local is a box, and the
+        # struct was registered under the box's bytes (an empty-named
+        # `_alloc_` in the self-built compiler's output).
         _fsn = (gimple_exprtypes._struct_name_of(_ft)
-                if gimple_ctypes.TypeLattice.ends_in_star(_ft) else None)
+                if gimple_ctypes.TypeLattice.ends_in_star(_ft) else '')
         if (_fsn and depth < 4
                 and _fsn in getattr(gen, '_intu_prereg_structs', ())):
             _sub = gen._new_temp(_ft)
