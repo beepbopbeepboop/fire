@@ -674,16 +674,7 @@ def _eval_subscript(node, bindings: dict, platform=None, conforms_to_pred=None):
             if step is None:
                 return None
         try:
-            # Spelled as slice syntax with both bounds filled: the compiled
-            # compiler has no `base[slice(...)]`, and `sys.platform[:3] ==
-            # 'win'` then stayed a run-time branch there only.
-            if step is None:
-                if start is None:
-                    start = 0
-                if stop is None:
-                    stop = len(base)
-                return base[start:stop]
-            return base[start:stop:step]
+            return base[slice(start, stop, step)]
         except Exception:
             return None
     return None

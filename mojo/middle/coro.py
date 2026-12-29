@@ -12516,12 +12516,7 @@ def emit_c(meta_entry: dict) -> str:
     # trampoline shape; a @classmethod generator has NO such receiver
     # (its leading int64_t `cls` slot is just an ordinary ignored arg),
     # so it uses the plain free-function `__mojo_gen_new_{n}` path.
-    # Not `get('has_self', get('is_method'))`: self-built, a stored False
-    # reads as a missing key and a static method took the method trampoline.
-    if 'has_self' in meta_entry:
-        is_method = meta_entry['has_self']
-    else:
-        is_method = meta_entry.get('is_method')
+    is_method = meta_entry.get('has_self', meta_entry.get('is_method'))
     kind = meta_entry.get('value_kind', 'i')
     vct = _KIND_CTYPE[kind]
     nslots = len(params)                     # start-fn arg count (self + real args)

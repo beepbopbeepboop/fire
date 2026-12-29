@@ -839,6 +839,12 @@ def test_every_declaration_is_seen():
     # are box-shaped by the live rule (the `MojoDict *` receiver crosses as a
     # box), so box 644 -> 650 and total 1306 -> 1312, the word figure unmoved;
     # `--fix` wrote every quoted figure from the live scan.
+    # 1191 -> 1192 (2026-12-29, dict.popitem() returned 0 / never raised):
+    # ONE name, `mojo_dict_popitem` (MojoList * out, MojoDict * in), the
+    # last-inserted (key, value) pair pop with the real empty-dict KeyError.
+    # Box-shaped by the live rule (MojoDict * in, MojoList * out), so box
+    # 650 -> 651 and total 1312 -> 1313; `--fix` wrote every quoted figure
+    # from the live scan.
     for header, want in (('fire_runtime.h', 1192),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one

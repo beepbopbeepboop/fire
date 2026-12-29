@@ -11469,12 +11469,6 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         # is spelled by the route that owns that decision.
         _rsn = et[:-2].strip()
         if _rsn:
-            # A caught exception instance with no dunder of its own: the
-            # message, as `print(e)` gives.
-            if (isinstance(enode, gimple_ctypes.IdentExpr)
-                    and enode.name in getattr(gen, '_exc_obj_names', ())
-                    and not user_dunder_repr_owner(gen, _rsn, ('__str__', '__repr__'))):
-                return gen._call_expr('char *', 'mojo_exc_msg_get', [])
             _rcall = struct_repr_owned_call(gen, _rsn, et, ev,
                                             ('__str__', '__repr__'))
             if _rcall is not None:

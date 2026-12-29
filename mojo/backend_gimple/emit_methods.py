@@ -6540,52 +6540,6 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
     return None
 
 
-def _lmc_exc_super_init(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
-    """`super().__init__(*args)` in an exception class whose bases are builtin
-    exceptions: record the live exception's message, which is `str(e)`.
-
-    CPython's `str(e)` is '' for no arguments, `str()` of a sole argument, and
-    the `str()` of the argument tuple otherwise."""
-    line = getattr(node, 'line', 0)
-
-    def _str_of(x):
-        return gimple_ctypes.CallExpr(
-            func=gimple_ctypes.IdentExpr(name='str', line=line), args=[x], kwargs=[], line=line)
-
-    args = list(node.args)
-    empty = gimple_ctypes.StringLiteral(value='', line=line)
-    spread = None
-    if (len(args) == 1 and isinstance(args[0], gimple_ctypes.UnaryOp)
-            and _gmm_as_str(args[0].op) == '*'):
-        spread = args[0].operand
-    if spread is not None:
-        def _count(n):
-            return gimple_ctypes.CompareChain(
-                operands=[gimple_ctypes.CallExpr(
-                    func=gimple_ctypes.IdentExpr(name='len', line=line), args=[spread],
-                    kwargs=[], line=line), gimple_ctypes.IntLiteral(value=n, line=line)],
-                ops=['=='], line=line)
-        first = gimple_ctypes.SubscriptExpr(
-            obj=spread, index=gimple_ctypes.IntLiteral(value=0, line=line), line=line)
-        text = gimple_ctypes.TernaryExpr(
-            condition=_count(1), then_val=_str_of(first),
-            else_val=gimple_ctypes.TernaryExpr(
-                condition=_count(0), then_val=empty, else_val=_str_of(spread),
-                line=line),
-            line=line)
-    elif not args:
-        text = empty
-    elif len(args) == 1:
-        text = _str_of(args[0])
-    else:
-        text = _str_of(gimple_ctypes.TupleExpr(elements=args, line=line))
-    mt, mv = gen.lower_expr(text)
-    if gimple_ctypes.TypeLattice.is_cstr(mt):
-        gen._rt_void('mojo_exc_msg_set', [
-            gen._call_expr('char *', 'mojo_str_dup_registered', [('char *', _gmm_as_str(mv))])])
-    return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
-
-
 def _lmc_super_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, str]:
     """`super().method(...)`: call the first base class's method.
 
@@ -6624,9 +6578,6 @@ def _lmc_super_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, str]:
         if b in gen.struct_field_types and _base_defines_method(b):
             base_name = b
             break
-    if (base_name is None and method == '__init__' and cur_struct
-            and gimple_ctypes._is_user_exception_class(gen, _gmm_as_str(cur_struct))):
-        return _lmc_exc_super_init(gen, node)
     if base_name is None:
         # No resolvable base DEFINES the method: there is nothing to
         # call. Still evaluate the arguments for side effects, then
@@ -9716,8 +9667,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
             and _dflt_given and _pop_tagged_ok(dflt_ty)
             and (val_mixed or dflt_is_none or gen._word_may_be_box(dflt_val)
-                 or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty)
-                 or not gen._dict_val_is_known(ov))):
+                 or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty))):
         # `gen._word_may_be_box(dflt_val)`: a default arriving as a boxed
         # word (a `= None` parameter's box) must ride the tagged spelling
         # too — the typed branch below runs it through `_to_int64`, which
@@ -9732,15 +9682,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         gen._word_mark_boxed(_pt)
         gen._word_mark_tagged(_pt)
         gen._word_mark_dyn(_pt)
-        # The tagged/boxed convention: a bare 0 in such a word is a STORED
-        # value or the answered default, never None -- a stored None is
-        # answered by the shared box and `is None` asks the box's kind
-        # (`_lbt_is_int_dict_read`). Mark unconditionally, known value
-        # domain or not: an unknown-domain slot may hold a None box, whose
-        # raw word IS 0, and the typed read's known-domain gate would leave
-        # that unmarked (the conflation this arm exists to avoid). Mirrors
-        # the boxed-get arm in `_ldm_get_lookup`.
-        gen._word_mark_int_read(_pt)
+        _mark_int_dict_read(gen, ov, val_type, _pt)
         return 'int64_t', _pt
     if val_known and not _tagged_ok and not dflt_is_none and _dflt_given \
             and _dict_val_domain(val_type) != _dict_val_domain(dflt_ty):
@@ -10536,7 +10478,23 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
         return _ldm_setdefault(gen, ov, args)
     if method == 'popitem':
         gen._rt_void('mojo_frozendict_check_no_mut_method', [f"{ov}", '"popitem"'])
-        return 'int64_t', gen._new_val('int64_t', '0')
+        t = gen._rt_call('MojoList *', 'mojo_dict_popitem', [ov])
+        # The result is a (key, value) tuple pair. Give the unpacker the
+        # per-slot types so `k, v = d.popitem()` reads each slot with the
+        # right accessor (the same type decision the items() list metadata
+        # encodes, but on this single pair). Mixed key/value domains keep
+        # the runtime's per-slot kinds row as the truth.
+        _int_key = ginf._dict_key_int(gen, ov)
+        _mixed_key = ginf._dict_key_runtime_kinded(gen, ov)
+        _mixed_val = ginf._dict_val_mixed(gen, ov)
+        _val_elem = gen._dict_val_of(ov) or 'int64_t'
+        if _mixed_key or _mixed_val:
+            gen._word_mark_slot_kinds(t)
+            gen._tuple_slot_types[t] = ['int64_t', 'int64_t']
+        else:
+            _kct = 'int64_t' if _int_key else 'char *'
+            gen._tuple_slot_types[t] = [_kct, _val_elem]
+        return 'MojoList *', t
     if method == '__setitem__':
         _dict = gen._cast('MojoDict *', f"{ov}")
         _isnull = gen._bool_not('MojoDict *', f"{_dict}")

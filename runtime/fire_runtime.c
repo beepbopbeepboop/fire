@@ -1064,14 +1064,6 @@ char *mojo_exc_msg_get(void) { return _mojo_exc_msg ? _mojo_exc_msg : ""; }
 void *_mojo_exc_obj = NULL;
 void mojo_exc_obj_set(void *obj) { _mojo_exc_obj = obj; }
 void *mojo_exc_obj_get(void) { return _mojo_exc_obj; }
-/* What `except Exception as e` binds as its text. An exception class with
- * fields is raised as the instance (a typed handler reads it); read as a
- * string that is its raw header bytes, so the text is the recorded message. */
-void *mojo_exc_obj_or_msg(void) {
-    if (_mojo_exc_obj && mojo_is_struct_instance((int64_t)(intptr_t)_mojo_exc_obj))
-        return mojo_exc_msg_get();
-    return _mojo_exc_obj;
-}
 
 /* The type tag of an exception raised WITHOUT a message (`raise StopIteration`,
  * a list iterator's exhaustion, a generator's). Its text is the empty string
@@ -23263,6 +23255,83 @@ MojoList *mojo_dict_values(MojoDict *d) {
     return out;
 }
 
+/* Build the (key, value) pair for dict slot `i` — the same 2-element tuple
+ * `mojo_dict_items` yields and `mojo_dict_popitem` returns. One place owns the
+ * key-object / kind / repr row so the two callers cannot drift. */
+static MojoList *_dict_items_pair(MojoDict *d, int64_t i) {
+    MojoList *pair = mojo_list_new();
+    /* The key OBJECT, the same one `.keys()` yields (see
+     * `mojo_dict_keys`): CPython's items() yields `(key, value)` with the
+     * key object, and the text spelling printed a tuple key as its
+     * `T1100032...` content key (`sorted(grid.items())[0]`,
+     * containers/16). */
+    if (d->slots[i].keyobj) mojo_list_append_int(pair, (int64_t)(intptr_t)d->slots[i].keyobj);
+    else if (d->slots[i].keykind == 2) mojo_list_append_int(pair, d->slots[i].ikey);
+    else if (d->slots[i].keykind == 3) mojo_list_append_int(pair, 0);
+    else mojo_list_append_str(pair, _slot_key(&d->slots[i]));
+    mojo_list_append_int(pair, d->slots[i].val);
+    /* Same reason as mojo_zip's: `dict.items()` yields (key, value)
+     * TUPLES, so mark them — `print({"a": 1}.items())` printed
+     * `[['a', 1]]` without this. */
+    mojo_mark_as_tuple(pair);
+    /* The dict's struct repr belongs on the PAIR (slot 1 is the value),
+     * not on the outer list, whose elements are the pairs themselves —
+     * `_mojo_repr_pair` asks the list it walks for its recorded elem repr,
+     * the same first question `_mojo_repr_list` asks. Without this the
+     * value printed as a raw pointer decimal while the same value in the
+     * dict itself printed `R<a>`.
+     *
+     * And the VALUE KIND belongs on it for the same reason and by the
+     * same route: the pair's slot 1 is a raw int64_t word with the kind
+     * discarded, and `mojo_list_repr_elem` — which both pair walkers ask
+     * for slot 1 and ONLY slot 1, because asking it for slot 0 would hand
+     * the char* KEY to a struct shim — is the channel that carries it.
+     * One thunk per pair, chosen by THAT slot's kind, so a dict mixing
+     * an int and a bool describes both correctly; the struct shim still
+     * wins, because a kind-5 value is the one thing `val_repr` knows and
+     * these thunks do not. */
+    if (d->val_repr) mojo_list_set_elem_repr(pair, (void *)d->val_repr);
+    else {
+        char *(*_rf)(int64_t) = _dict_val_repr_for_slot(d, i);
+        if (_rf) mojo_list_set_elem_repr(pair, (void *)_rf);
+    }
+    /* The pair's PER-SLOT KINDS, which is the OTHER of the two channels
+     * the pair walker asks and not a second spelling of the row above: the
+     * emitted `_mojo_repr_pair` tries `mojo_list_repr_elem` first and then
+     * `mojo_repr_slot_kind(pk[_i], _v)`, so a pair needs the thunk AND the
+     * kinds row and is right about its elements with either one alone.
+     *
+     * The reason it cannot be recovered from the word: the value's storage
+     * kind is on `_DictSlot.kind` and a pair slot is a raw `int64_t`, so
+     * without this row `d.items()` on a dict with a 0/None/bool/float value
+     * printed the pair's slot 1 through the generic reader, which answers
+     * "None" for a zero word (right for a null pointer, wrong for the
+     * integer 0 — `sorted({'mid': 0}.items())` printed `[('mid', None)]`)
+     * and hands a float's IEEE-754 bits to the runtime type-tag reader,
+     * which DEREFERENCES them: `print(d.items())` on a dict holding 1.5 was
+     * a SIGSEGV with no output at all.
+     *
+     * Slot 0 is the key. It is MOJO_KIND_STR only when the key IS its text;
+     * an integer key, the None key and a tuple key are their own OBJECTS
+     * now (`_dict_key_kind_byte`), and the pair walker renders slot 0 by
+     * that byte. `mojo_dict_items_int` is the other spelling, for a caller
+     * that statically knows the dict is integer-keyed and wants every key
+     * slot an integer. Two bytes, one `strdup` per pair: `mojo_list_set_kinds`
+     * stores the pointer, so a string literal would be handed to code that
+     * documents itself as freeing kinds rows (`_kinds_forget`), and a
+     * per-pair allocation on a method that already allocates a pair is not
+     * the cost anyone is protecting here. */
+    {
+        char pk[3];
+        pk[0] = _dict_key_kind_byte(&d->slots[i]);
+        pk[1] = mojo_dict_kind_byte(d->slots[i].kind);
+        if (!pk[1]) pk[1] = MOJO_KIND_INT;
+        pk[2] = 0;
+        mojo_list_set_kinds(pair, strdup(pk));
+    }
+    return pair;
+}
+
 MojoList *mojo_dict_items(MojoDict *d) {
     /* A list of (key, value) 2-element sub-lists — NOT a flat alternating
      * key/value list (the previous shape here). gimple_codegen.py's
@@ -23286,77 +23355,7 @@ MojoList *mojo_dict_items(MojoDict *d) {
     int64_t *order = mojo_dict_order_indices(d);
     for (int64_t oi = 0; oi < d->used; oi++) {
         int64_t i = order[oi];
-        MojoList *pair = mojo_list_new();
-        /* The key OBJECT, the same one `.keys()` yields (see
-         * `mojo_dict_keys`): CPython's items() yields `(key, value)` with the
-         * key object, and the text spelling printed a tuple key as its
-         * `T1100032...` content key (`sorted(grid.items())[0]`,
-         * containers/16). */
-        if (d->slots[i].keyobj) mojo_list_append_int(pair, (int64_t)(intptr_t)d->slots[i].keyobj);
-        else if (d->slots[i].keykind == 2) mojo_list_append_int(pair, d->slots[i].ikey);
-        else if (d->slots[i].keykind == 3) mojo_list_append_int(pair, 0);
-        else mojo_list_append_str(pair, _slot_key(&d->slots[i]));
-        mojo_list_append_int(pair, d->slots[i].val);
-        /* Same reason as mojo_zip's: `dict.items()` yields (key, value)
-         * TUPLES, so mark them — `print({"a": 1}.items())` printed
-         * `[['a', 1]]` without this. */
-        mojo_mark_as_tuple(pair);
-        /* The dict's struct repr belongs on the PAIR (slot 1 is the value),
-         * not on the outer list, whose elements are the pairs themselves —
-         * `_mojo_repr_pair` asks the list it walks for its recorded elem repr,
-         * the same first question `_mojo_repr_list` asks. Without this the
-         * value printed as a raw pointer decimal while the same value in the
-         * dict itself printed `R<a>`.
-         *
-         * And the VALUE KIND belongs on it for the same reason and by the
-         * same route: the pair's slot 1 is a raw int64_t word with the kind
-         * discarded, and `mojo_list_repr_elem` — which both pair walkers ask
-         * for slot 1 and ONLY slot 1, because asking it for slot 0 would hand
-         * the char* KEY to a struct shim — is the channel that carries it.
-         * One thunk per pair, chosen by THAT slot's kind, so a dict mixing
-         * an int and a bool describes both correctly; the struct shim still
-         * wins, because a kind-5 value is the one thing `val_repr` knows and
-         * these thunks do not. */
-        if (d->val_repr) mojo_list_set_elem_repr(pair, (void *)d->val_repr);
-        else {
-            char *(*_rf)(int64_t) = _dict_val_repr_for_slot(d, i);
-            if (_rf) mojo_list_set_elem_repr(pair, (void *)_rf);
-        }
-        /* The pair's PER-SLOT KINDS, which is the OTHER of the two channels
-         * the pair walker asks and not a second spelling of the row above: the
-         * emitted `_mojo_repr_pair` tries `mojo_list_repr_elem` first and then
-         * `mojo_repr_slot_kind(pk[_i], _v)`, so a pair needs the thunk AND the
-         * kinds row and is right about its elements with either one alone.
-         *
-         * The reason it cannot be recovered from the word: the value's storage
-         * kind is on `_DictSlot.kind` and a pair slot is a raw `int64_t`, so
-         * without this row `d.items()` on a dict with a 0/None/bool/float value
-         * printed the pair's slot 1 through the generic reader, which answers
-         * "None" for a zero word (right for a null pointer, wrong for the
-         * integer 0 — `sorted({'mid': 0}.items())` printed `[('mid', None)]`)
-         * and hands a float's IEEE-754 bits to the runtime type-tag reader,
-         * which DEREFERENCES them: `print(d.items())` on a dict holding 1.5 was
-         * a SIGSEGV with no output at all.
-         *
-         * Slot 0 is the key. It is MOJO_KIND_STR only when the key IS its text;
-         * an integer key, the None key and a tuple key are their own OBJECTS
-         * now (`_dict_key_kind_byte`), and the pair walker renders slot 0 by
-         * that byte. `mojo_dict_items_int` is the other spelling, for a caller
-         * that statically knows the dict is integer-keyed and wants every key
-         * slot an integer. Two bytes, one `strdup` per pair: `mojo_list_set_kinds`
-         * stores the pointer, so a string literal would be handed to code that
-         * documents itself as freeing kinds rows (`_kinds_forget`), and a
-         * per-pair allocation on a method that already allocates a pair is not
-         * the cost anyone is protecting here. */
-        {
-            char pk[3];
-            pk[0] = _dict_key_kind_byte(&d->slots[i]);
-            pk[1] = mojo_dict_kind_byte(d->slots[i].kind);
-            if (!pk[1]) pk[1] = MOJO_KIND_INT;
-            pk[2] = 0;
-            mojo_list_set_kinds(pair, strdup(pk));
-        }
-        mojo_list_append_int(out, (int64_t)(intptr_t)pair);
+        mojo_list_append_int(out, (int64_t)(intptr_t)_dict_items_pair(d, i));
     }
     free(order);
     return out;
@@ -23548,6 +23547,35 @@ static void _dict_remove_slot(MojoDict *d, _DictSlot *sl) {
     }
     if (tmp[skip].key) _slot_free_key(&tmp[skip]);
     free(tmp);
+}
+
+MojoList *mojo_dict_popitem(MojoDict *d) {
+    if (!d || d->used == 0)
+        mojo_raise_key_error_str("popitem(): dictionary is empty");
+    if (d->frozen)
+        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
+    /* Last inserted = highest seq = last in insertion order. */
+    int64_t *order = mojo_dict_order_indices(d);
+    int64_t i = order[d->used - 1];
+    free(order);
+    /* Build the pair BEFORE removal: _dict_remove_slot rebuilds the table and
+     * frees the removed slot's key/keyobj. The pair stores the key pointer (or
+     * keyobj) for str/tuple keys, so steal that pointer from the slot so the
+     * removal does not free it out from under the returned pair. */
+    MojoList *pair = _dict_items_pair(d, i);
+    _DictSlot *sl = &d->slots[i];
+    if (sl->keyobj) {
+        /* Pair took keyobj. A slot-owned keyobj (tuple key) must not be
+         * freed by _dict_remove_slot; a bytes keyobj is shared (not owned). */
+        if (sl->keyid == 0 && sl->keykind != 1)
+            sl->keyobj = NULL;
+    } else if (sl->keykind == 0) {
+        /* Pair took the key string pointer; transfer ownership. */
+        if (sl->key && sl->key != _ikey_lazy)
+            sl->key = _ikey_lazy;
+    }
+    _dict_remove_slot(d, &d->slots[i]);
+    return pair;
 }
 
 /* Remove the entry for `key` in the given key DOMAIN (see _DictSlot.keykind)

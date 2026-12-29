@@ -9020,17 +9020,6 @@ def _gen_stmt_AssertStmt(gen, node):
     gen._emit_label(bb_ok)
 
 
-def _is_module_class_ref(gen, func) -> bool:
-    """`mod.Name` where `mod` is an import binding and `Name` is spelled as a
-    class. A raised call to it names an exception class even when this
-    translation unit never saw the class (`formal_model.CodegenError`);
-    without this the raise set no type or message and re-raised stale ones."""
-    obj = _as_str(func.obj.name)
-    imported = getattr(gen, 'imported_symbols', None) or {}
-    name = _as_str(func.member).lstrip('_')
-    return obj in imported and obj not in gen.var_types and name[:1].isupper()
-
-
 def _gen_stmt_RaiseStmt(gen, node):
     # Bare `raise` (re-raise): the currently-live exception's type tag,
     # message, and object were already set when it was first raised (or
@@ -9076,23 +9065,14 @@ def _gen_stmt_RaiseStmt(gen, node):
     # through `mojo_exc_msg_set` (see `_lower_method_call`'s arm), and the
     # type tag is set AFTER construction because `mojo_exc_value_set` state
     # does not matter here but `mojo_exc_type_set` must not be undone.
-    _ie_call = val
     if (isinstance(val, gimple_ctypes.CallExpr)
-            and isinstance(val.func, gimple_ctypes.MemberExpr)
-            and isinstance(val.func.obj, gimple_ctypes.IdentExpr)
-            and _is_module_class_ref(gen, val.func)):
-        # `raise mod.ShapeError(x)` constructs the instance like the bare name.
-        _ie_call = gimple_ctypes.CallExpr(
-            func=gimple_ctypes.IdentExpr(name=val.func.member, line=val.line),
-            args=val.args, kwargs=val.kwargs, line=val.line)
-    if (isinstance(_ie_call, gimple_ctypes.CallExpr)
-            and isinstance(_ie_call.func, gimple_ctypes.IdentExpr)):
-        _ie_name = _as_str(_ie_call.func.name)
+            and isinstance(val.func, gimple_ctypes.IdentExpr)):
+        _ie_name = _as_str(val.func.name)
         if (_ie_name in gen.struct_field_types
                 and len(gen.struct_field_types[_ie_name]) > 0
                 and gimple_ctypes._is_user_exception_class(gen, _ie_name)
                 and not gen._locally_binds_name(_ie_name)):
-            _ie_t, _ie_v = gen.lower_expr(_ie_call)
+            _ie_t, _ie_v = gen.lower_expr(val)
             gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_ie_name)}"])
             gen._rt_void('mojo_exc_obj_set', [gen._cast('void *', f"{_ie_v}")])
             gen._rt_void('mojo_raise', [])
@@ -9114,8 +9094,7 @@ def _gen_stmt_RaiseStmt(gen, node):
     elif (isinstance(val, gimple_ctypes.CallExpr)
             and isinstance(val.func, gimple_ctypes.MemberExpr)
             and isinstance(val.func.obj, gimple_ctypes.IdentExpr)
-            and (gen._is_exc_class_name(val.func.member)
-                 or _is_module_class_ref(gen, val.func))):
+            and gen._is_exc_class_name(val.func.member)):
         # `raise mod.SomeError(msg)`: the class is named through its module
         # (`gimple_exprtypes._UnsupportedGeneratorShape(...)`). It is the same
         # exception as the bare spelling and is caught by the same name, so it
@@ -9187,11 +9166,7 @@ def _gen_stmt_RaiseStmt(gen, node):
     if exc_name and exc_name in gen.struct_field_types \
             and len(gen.struct_field_types[exc_name]) > 0:
         _struct_exc = True
-    # Only Mojo's `Error` is raised with such calls. A struct class reaching
-    # here by another name is one whose bases this unit never saw (an imported
-    # `CodegenError`): its message is evaluated like any exception's, else the
-    # handler read whatever the previous raise had left.
-    _old_msg_shape = exc_name != 'Error' or isinstance(
+    _old_msg_shape = isinstance(
         msg_arg, (gimple_ctypes.StringLiteral, gimple_ctypes.IdentExpr,
                   gimple_ctypes.BinaryOp))
     _orig_t = ''
@@ -9476,8 +9451,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         # Retrieve the exception object from the runtime.
         # Use a temp to avoid casting function call results in GIMPLE.
         temp_var = gen._new_temp('void *')
-        gen._rt_into(temp_var, 'mojo_exc_obj_get' if _exc_obj_bound
-                     else 'mojo_exc_obj_or_msg', [])
+        gen._rt_into(temp_var, 'mojo_exc_obj_get', [])
         bound = gen._new_temp(exc_ctype)
         build.assign(gen, f'{bound}', f'({exc_ctype}) {temp_var}')
         # The name is a heap box when a nested closure or a class declared in
