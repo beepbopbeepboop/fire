@@ -24064,8 +24064,9 @@ static void _dict_set_pair_kinded(MojoDict *d, char kk, int64_t kraw,
         /* An integral float IS the integer key (`1.0` == 1), the narrowing
          * `mojo_double_key_str` performs for the codegen's own literal store.
          * Spelled here rather than called because that function's integral arm
-         * is a pooled TRANSIENT and its other arm is an owned block, so a
-         * caller cannot free its answer without knowing which it got. */
+         * is a pooled TRANSIENT whose release differs from a plain block's —
+         * see `_release_key_text` below for what a non-integral spelling's
+         * release is. */
         if (dk >= -9223372036854775808.0 && dk < 9223372036854775808.0
                 && dk == (double)(int64_t)dk) {
             _dict_set_ik(d, (int64_t)dk, val, kind, 0);
@@ -24073,7 +24074,12 @@ static void _dict_set_pair_kinded(MojoDict *d, char kk, int64_t kraw,
         }
         char *fk = mojo_str_from_double(dk);
         _dict_set_raw(d, fk, val, kind);
-        free(fk);
+        /* A POOL block (mojo_str_from_double allocates from `_int_str_block`,
+         * which registers it in `_int_blocks` for the process lifetime): back
+         * to the pool it came from, never free() — a freed address left in the
+         * registry would mark an unrelated later string as int-key text. The
+         * old free() here violated that invariant. */
+        _release_key_text(fk);
         return;
     }
     /* A str key ('p'), an object ('o') or a pair with no kinds row: the str key
@@ -24177,7 +24183,27 @@ static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64
                 else { _dict_set_ik(out, ival, val, 0, 0); }
                 continue;
             }
-            /* non-integral float key: rare in fromkeys; fall through to string */
+            /* non-integral float key: coerce to its decimal spelling and
+             * store it in the STR key domain, exactly as the dict-literal
+             * store and `_dict_set_pair_kinded`'s double arm do (the key
+             * {1.5: 'a'} literals on is the string "1.5"). The old
+             * fall-through to the legacy string path read the double's OWN
+             * BITS as a `char *` and hashed them (SIGSEGV in `_str_hash`,
+             * addr = e.g. 0x3ff8000000000000 for 1.5) — fixed 2026-12-29,
+             * regression: test_regress_gimple_frozendict.py's float-key
+             * fromkeys cases. */
+            char *fk = mojo_str_from_double(dvk);
+            if (vkind == 1) { double dv; memcpy(&dv, &val, sizeof(dv)); mojo_dict_set_double(out, fk, dv); }
+            else if (vkind == 2) { mojo_dict_set_str(out, fk, (char *)(intptr_t)val); }
+            else if (vkind == 3) { mojo_dict_set_bool(out, fk, (int)val); }
+            else if (vkind == 4) { mojo_dict_set_none(out, fk); }
+            else { mojo_dict_set_int(out, fk, val); }
+            /* A POOL block (mojo_str_from_double's contract): back to the
+             * pool it came from, never free() — the `_int_blocks` registry
+             * outlives the block, so a freed address left in it would mark
+             * an unrelated later string as int-key text. */
+            _release_key_text(fk);
+            continue;
         }
         if (kk == MOJO_KIND_BYTES) {
             MojoBytes *bk = (MojoBytes *)(intptr_t)kraw;
