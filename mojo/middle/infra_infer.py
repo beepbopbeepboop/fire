@@ -6599,9 +6599,11 @@ def _build_fresh_returning(funcs: dict, structs: dict = None, str_fields: dict =
     inside the analysis drops the name: an optional optimisation must never
     fail a build, and "not proven" is the conservative answer."""
     out = set()
+    # One verdict cache for the whole pass: `funcs`/`structs` do not change in it.
+    proved: dict = {}
     for name in funcs:
         try:
-            if ownership_destruct.analyze_returns_fresh(funcs[name], funcs, {}, structs, str_fields):
+            if ownership_destruct.analyze_returns_fresh(funcs[name], funcs, {}, structs, str_fields, proved):
                 out.add(name)
         except Exception:
             pass
