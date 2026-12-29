@@ -4340,7 +4340,7 @@ class _ConsumerFacts:
             self._defining = local_defining_names(self.stmts)
         return self._defining
 
-    def imported_bare_names(self):
+    def imported_bare_names(self, relative_to=None, project_root=None):
         """The DEFINING names this file imports, which are the only imported
         templates a bare call here can mean.
 
@@ -4352,14 +4352,24 @@ class _ConsumerFacts:
         provides (the build refused `print_2_Ts_24__x0028UInt64_x002C_x0029`;
         `test_formal_imports.py`'s bare-builtin-print test pins the fix).
 
-        `None` when the file has a star import: `from m import *` binds names
-        that no table here enumerates, so the caller keeps every template it
-        was going to ask about rather than dropping a real call.
+        `from m import *` binds the names `m`'s re-export closure declares, so
+        a star import contributes those names rather than dropping the
+        restriction (returning `None` would leave every bare-call reader
+        unrestricted, which is the bug this replaces).
         """
-        if any(getattr(st, "wildcard", False) for st in self.stmts
-               if isinstance(st, F.FromImportStmt)):
-            return None
-        return frozenset(self.defining_names().values())
+        names = set(self.defining_names().values())
+        for st in self.stmts:
+            if (not isinstance(st, F.FromImportStmt)
+                    or not getattr(st, "wildcard", False)):
+                continue
+            visible = _star_visible_names(
+                getattr(st, "module", "") or "", relative_to, project_root)
+            if visible is None:
+                # Unresolvable star import: keep the old unrestricted
+                # behaviour rather than dropping real demands.
+                return None
+            names.update(visible)
+        return frozenset(names)
 
     def struct_names(self) -> set:
         """The names of the consumer's TOP-LEVEL structs."""
@@ -4539,10 +4549,65 @@ def _consumer_facts(consumer_src: str) -> _ConsumerFacts:
                                 lambda: _ConsumerFacts(consumer_src))
 
 
-def imported_bare_names(consumer_src: str):
+def _star_visible_names(module_name: str, relative_to, project_root, _seen=None):
+    """Names a `from module import *` makes visible.
+
+    The visible set is the names declared or re-exported by the module's own
+    scope: top-level definitions plus names it imports. A star import inside
+    that module is resolved recursively. Returns `None` when the module cannot
+    be resolved, so the caller can keep the old unrestricted behaviour rather
+    than dropping real demands.
+    """
+    try:
+        from formal.imports import (
+            _from_import_bindings, module_statements, resolve_module_path,
+            star_imported_modules)
+    except Exception:
+        return None
+    path = resolve_module_path(module_name, relative_to=relative_to,
+                               project_root=project_root)
+    if not path:
+        return None
+    if _seen is None:
+        _seen = set()
+    ap = os.path.abspath(path)
+    if ap in _seen:
+        return set()
+    _seen.add(ap)
+    try:
+        stmts = module_statements(path) or ()
+    except Exception:
+        return None
+    out = {
+        st.name for st in stmts
+        if isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef))
+        and getattr(st, "name", None)
+    }
+    out.update(bound for bound, _original, _module
+               in _from_import_bindings(stmts) if bound)
+    for st in stmts:
+        if isinstance(st, F.ImportStmt):
+            # `import m` / `import m as a` binds a local name.
+            alias = getattr(st, "alias", None)
+            if alias:
+                out.add(alias)
+            else:
+                mod = getattr(st, "module", "") or ""
+                if mod:
+                    out.add(mod.split(".")[0])
+    for inner_module in star_imported_modules(stmts):
+        inner = _star_visible_names(inner_module, path, project_root, _seen)
+        if inner is None:
+            return None
+        out.update(inner)
+    return out
+
+
+def imported_bare_names(consumer_src: str, relative_to=None, project_root=None):
     """`_ConsumerFacts.imported_bare_names` for this text, or `None` for a
-    file with a star import (no restriction)."""
-    return _consumer_facts(consumer_src).imported_bare_names()
+    file with a star import that cannot be resolved (no restriction)."""
+    return _consumer_facts(consumer_src).imported_bare_names(
+        relative_to=relative_to, project_root=project_root)
 
 
 def _callee_base(call):
