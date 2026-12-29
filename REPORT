@@ -1,8 +1,7 @@
-=== REPORT fix-proof-bug-gate-suite-self-test ===
-COMMITS: ce026b117 review: NOTESTCASE for gate-suite-self-test deletion
-5f6f89082 gate: suite-self-test is green on master — delete the bug doc
-VERIFIED: python3 test_suite.py suite-self-test passed (411 passed, 0 failed); python3 tools/memslot.py --gb 8 --label t -- python3 tools/suite.py suite-self-test passed (1 passed, 0 failed, 0 skipped)
+=== REPORT fix-rescue-formal-x86-endtoend-memory-ceiling ===
+COMMITS: 6ecbd96db gate ledger: merged onto the master of the day (the gate ran at fd334eef96)
+VERIFIED: python3 -m unittest test_formal_x86_64_endtoend_memory_ceiling.py -v (13/13 OK); memcap: endtoend-mc -- ceiling 8.0 GB across the process tree, time limit 20.0 min; peak 0.3 GB across up to 3 procs (ceiling 8.0 GB), child exit 0
 NOT DONE: 
 BUGS FILED: 
-SURPRISES: The bug doc was deleted because the suite-self-test gate is green on master; there is no root cause to fix. The commit that filed the doc (9f5ca7fef) stated the gate was red, but verification showed it was green. The three-dot diff (master...HEAD) shows only the bug doc was deleted, confirming the worker's branch already contained the fix and there was no code change needed to address the issue.
+SURPRISES: The bug was already rescued on master; the sequential-emission rewrite (2026-12-21) cleared all three memory-ceiling stems and the corpus now reports PASS=68 FAIL=0 of 68, so the marker was removed and a pass is a pass. No work remains on this branch.
 === END REPORT ===
