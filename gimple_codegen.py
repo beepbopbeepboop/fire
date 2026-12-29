@@ -189,6 +189,16 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_dict_pop_int':          'int64_t',
     'mojo_dict_pop_str':          'char *',
     'mojo_dict_pop_double':       'double',
+    # The unknown-domain no-default pop (raises KeyError on a miss, answers the
+    # slot's own boxed kind on a hit) and the unknown-domain setdefault (hit by
+    # kind), with their word-key twins (the unknown-domain pop typed-path bug,
+    # doc deleted with the fix).
+    'mojo_dict_pop_boxed_raise':  'int64_t',
+    'mojo_dict_pop_bytes_boxed_raise': 'int64_t',
+    'mojo_dict_pop_none_key_boxed_raise': 'int64_t',
+    'mojo_dict_pop_boxed_raise_kw': 'int64_t',
+    'mojo_dict_setdefault_boxed': 'int64_t',
+    'mojo_dict_setdefault_boxed_kw': 'int64_t',
     'mojo_dict_set_bytes_int':    'void',
     'mojo_dict_set_bytes_str':    'void',
     'mojo_dict_set_bytes_double': 'void',
@@ -4968,6 +4978,16 @@ class GimpleGen:
         'mojo_dict_pop_bytes_int':  ('int64_t',  ['MojoDict *', 'MojoBytes *', 'int64_t']),
         'mojo_dict_pop_bytes_str':  ('char *',   ['MojoDict *', 'MojoBytes *', 'char *']),
         'mojo_dict_pop_bytes_double': ('double', ['MojoDict *', 'MojoBytes *', 'double']),
+        # The unknown-domain no-default pop (raises on a miss, answers the
+        # slot's boxed kind on a hit) and setdefault, with their word-key
+        # twins (the unknown-domain pop typed-path bug, doc deleted with the
+        # fix).
+        'mojo_dict_pop_boxed_raise': ('int64_t', ['MojoDict *', 'char *']),
+        'mojo_dict_pop_bytes_boxed_raise': ('int64_t', ['MojoDict *', 'MojoBytes *']),
+        'mojo_dict_pop_none_key_boxed_raise': ('int64_t', ['MojoDict *']),
+        'mojo_dict_pop_boxed_raise_kw': ('int64_t', ['MojoDict *', 'int64_t']),
+        'mojo_dict_setdefault_boxed': ('int64_t', ['MojoDict *', 'char *', 'int64_t']),
+        'mojo_dict_setdefault_boxed_kw': ('int64_t', ['MojoDict *', 'int64_t', 'int64_t']),
         'mojo_dict_setdefault_int_kw': ('int64_t', ['MojoDict *', 'int64_t', 'int64_t']),
         'mojo_dict_setdefault_str_kw': ('char *',  ['MojoDict *', 'int64_t', 'char *']),
         'mojo_replace_argv':   ('void',    ['MojoList *']),

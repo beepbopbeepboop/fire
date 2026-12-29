@@ -10006,19 +10006,27 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                     pass
             elif (isinstance(_bnd_nb, gimple_ctypes.CallExpr)
                     and isinstance(_bnd_nb.func, gimple_ctypes.MemberExpr)
-                    and _as_str(_bnd_nb.func.member) == 'get'):
-                # A local bound from `d.get(k)`: its miss word is the
-                # convention of the get lowering that ran -- NULL/0 for a
-                # typed get (`mojo_dict_get_str`/`_int`), the shared None
-                # box for a boxed get. Neither the box-kind arm below
-                # (miss 0 answers False from `mojo_word_is_none`) nor the
-                # plain-integer fold (miss folds False) is right for both;
-                # the union arm after `_dyn_loc` asks both, exactly like
-                # the pointer arm. Measured: `pc = SCALAR.get(p)` on a
-                # typed dict global took the box-kind arm at HEAD and
-                # `len(pc)` raised int-has-no-len on the miss (the same
-                # shape broke the self-hosted binary in `_mkrf` and in
-                # `rt_call.arg_needs_repr_cast`).
+                    and _as_str(_bnd_nb.func.member) in ('get', 'pop',
+                                                         'setdefault')):
+                # A local bound from `d.get(k)` / `d.pop(k)` / `d.setdefault(k, v)`:
+                # its miss word is the convention of the lowering that ran --
+                # NULL/0 for a typed get (`mojo_dict_get_str`/`_int`), the
+                # shared None box for a boxed get (and for the unknown-domain
+                # raising pop / boxed setdefault, whose words carry
+                # FLAG_INT_READ and so take the box-kind arm above whenever
+                # every binding is a dict read -- `every_binding_is_dict_read`
+                # already accepts all three names). Neither the box-kind arm
+                # below (miss 0 answers False from `mojo_word_is_none`) nor
+                # the plain-integer fold (miss folds False) is right for both;
+                # the union arm after `_dyn_loc` asks both, exactly like the
+                # pointer arm. The two extra names are the ones the flag's own
+                # marking sites cover (the unknown-domain pop typed-path bug,
+                # doc deleted with the fix), so the walk cannot qualify a get binding while its
+                # pop/setdefault sibling falls to the generic arm. Measured:
+                # `pc = SCALAR.get(p)` on a typed dict global took the box-kind
+                # arm at HEAD and `len(pc)` raised int-has-no-len on the miss
+                # (the same shape broke the self-hosted binary in `_mkrf` and
+                # in `rt_call.arg_needs_repr_cast`).
                 _get_bound = True
     # A struct FIELD with a recorded `None` store (`self._cached_formatter
     # = None` in `ArgumentParser.__init__`): its None is the shared BOX

@@ -827,7 +827,19 @@ def test_every_declaration_is_seen():
     # 1283 -> 1286. `--fix` wrote every quoted figure from the live scan.
     # 1166 -> 1167 (2026-12-27, mojo_needle_str: the left operand of `in <str>`).
     # 1184 -> 1185 (2026-12-29, mojo_unicodedata_lookup, `char *` in and out).
-    for header, want in (('fire_runtime.h', 1185),   # --fix writes the live figure
+    # 1185 -> 1191 (2026-12-29, the unknown-domain no-default pop typed-path
+    # fix, doc deleted with it):
+    # SIX names — the unknown-domain no-default pop family (its miss raises the
+    # real catchable KeyError CPython's no-default pop raises, its hit answers
+    # the slot's own boxed kind) and the unknown-domain scalar setdefault, over
+    # the three key domains plus the two word-key twins:
+    # `mojo_dict_pop_boxed_raise` / `mojo_dict_pop_bytes_boxed_raise` /
+    # `mojo_dict_pop_none_key_boxed_raise` / `mojo_dict_pop_boxed_raise_kw` and
+    # `mojo_dict_setdefault_boxed` / `mojo_dict_setdefault_boxed_kw`. All six
+    # are box-shaped by the live rule (the `MojoDict *` receiver crosses as a
+    # box), so box 644 -> 650 and total 1306 -> 1312, the word figure unmoved;
+    # `--fix` wrote every quoted figure from the live scan.
+    for header, want in (('fire_runtime.h', 1191),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
     # `MojoList *` parameter), the box-shaped sibling of the int/str/double
