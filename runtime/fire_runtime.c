@@ -15687,6 +15687,16 @@ void mojo_set_add_word(MojoSet *s, int64_t w)
     else mojo_set_add_int(s, w);
 }
 
+/* `mojo_set_add_word` into a set statically typed `str`: there the word 0 is a
+ * NULL `char *`, i.e. None (see mojo_set_add_str), not the integer 0. A callee
+ * whose return type is `str` hands its `return None` back this way through an
+ * indirect call. */
+void mojo_set_add_strword(MojoSet *s, int64_t w)
+{
+    if (!w) { mojo_set_add_none(s); return; }
+    mojo_set_add_word(s, w);
+}
+
 /* The slot holding an ERASED struct value `w`, or -1. Only a word that is a
  * live tagged object can be one: `mojo_read_type_tag_safe` rejects every
  * other integer, so a plain int/str/id word never reads through a bogus
