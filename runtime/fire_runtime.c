@@ -375,16 +375,18 @@ static void _cs_report(void)
 /* Conservative collector, on by default (MOJO_GC=0 / -DMOJO_NO_GC off): see fire_gc.inc. */
 /* The hash of an allocation address, for the open-addressed tables keyed on one
  * (the registries, the kinds rows, the collector's block table): their home slot
- * is its high bits. One multiply is not enough. The blocks of one size class
+ * is its high bits. A multiply alone is not enough. The blocks of one size class
  * are an arithmetic progression, and for some strides `stride * C` is close to a
  * multiple of 2^64, so thousands of consecutive blocks got neighbouring homes:
- * the set registry held 13k entries at under half load and averaged 1300 probes
- * a lookup, which was most of the self-hosted compiler's run. The shift-xor
- * between two multiplies breaks the linearity. */
+ * measured on the self-hosted compiler, a set registry under half load needed
+ * 7600 probes for a miss (1.4 with this, MurmurHash3's 64-bit finalizer), and
+ * those probes were most of its run. */
 static inline uint64_t _addr_hash(uint64_t x) {
-    x *= 0x9E3779B97F4A7C15ULL;
-    x ^= x >> 32;
-    return x * 0x9E3779B97F4A7C15ULL;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    return x ^ (x >> 33);
 }
 static void _bigstr_forget(const void *p);    /* the big-string cache; NULL drops all */
 static inline int64_t _cpidx_strlen(const char *s);
