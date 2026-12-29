@@ -32419,7 +32419,8 @@ void mojo_class_setattr(int64_t tag, char *name, int64_t word)
  * for a warning category instead of raising for every compiled call.
  *
  * The tag hash MUST stay `_struct_type_id`'s (h*31 + ord, masked to 31 bits
- * per step; mojo/middle/exprtypes.py): the compiler stamps that value into
+ * per step, short-string range lifted by 2**24;
+ * mojo/middle/exprtypes.py): the compiler stamps that value into
  * the word and this table is keyed by it, across separately compiled
  * modules. The rows mirror `_BUILTIN_EXC_PARENT` (mojo/middle/types.py)
  * plus the two edges that table leaves out: `BaseException` under `object`
@@ -32432,6 +32433,7 @@ static int64_t _builtin_exc_class_tag(const char *name)
     uint64_t h = 0;
     for (const unsigned char *p = (const unsigned char *)name; *p; p++)
         h = (h * 31 + *p) & 0x7fffffffULL;
+    if (h < 0x1000000ULL) h |= 0x1000000ULL;
     return (int64_t)h;
 }
 static const char *_builtin_exc_rows[][2] = {

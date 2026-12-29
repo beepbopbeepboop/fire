@@ -3096,6 +3096,12 @@ def _struct_type_id(name: str) -> int:
         _code = ord(_ch)
         h = h * 31 + _code & 2147483647
         i = i + 1
+    # A tag below 2**24 is also the first word of a NUL-terminated string of up
+    # to three bytes (the text "P" reads as 80, the tag of a `class P`), which
+    # the runtime would take for an instance of that struct. Byte 3 set to
+    # \x01 puts it out of reach of any text.
+    if h < 16777216:
+        h = h | 16777216
     return h
 
 def _is_concrete_type_arg(ann: str) -> bool:
