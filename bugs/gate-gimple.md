@@ -30,6 +30,30 @@ Reproduce on master (`python3 tools/suite.py gimple`), then fix the cause.
    (the job's registration stays `disabled=` until EVERY failure here is green,
    because the job is red on either failure alone).
 
+## Re-measured 2026-12-29 — a THIRD red, new since the 939057ce1 measurement
+
+`python3 test_gimple.py` on the no-default-pop landing's merged tree (commit
+`1c5023a88`, verification run): `Results: 538 passed, 3 failed`. Failures 1
+and 2 above are unchanged (the walk-memo check, and the stale defaulted-pop
+`must_have` with the same `missing=['mojo_dict_pop_int_kw (']` signature);
+the third is new:
+
+3. `dynamic_attribute_runtime_getattr_miss_calls_raise_attributeerror` —
+   the test reads `runtime/fire_runtime.c` and requires
+   `mojo_raise_attribute_error` within a FIXED 2200-char window from
+   `int64_t mojo_obj_getattr`'s start. Measured: the first call sits at
+   offset 2301 — identically in the merged tree AND in master `4a77e01ab`
+   (the function's bytes are identical in both; the landing's only
+   `.c` hunks are the dict-pop ones), so it is NOT caused by the landing.
+   Root cause: `a2899a5ee` (codegen: x.handlers on an opaque word reads the
+   field when a class declares one) grew the function's body past the
+   window — the same growth the 1200 -> 2200 widening absorbed once
+   before. The runtime is correct; the test's window is the stale part.
+   Next step: widen the window, or better, scan to the function's own end
+   instead of a fixed char count (every future body growth re-breaks a
+   fixed window), then re-measure the whole file — the job stays
+   `disabled=` until every failure here is green.
+
 ## Gate ledger
 
 - **Last known working:** `bec8246dbd` integrate fix-rescue-gate-formal-doc-truth
