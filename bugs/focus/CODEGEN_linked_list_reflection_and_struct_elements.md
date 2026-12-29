@@ -8,6 +8,10 @@ this file.
 
 ## Status
 
+### 2026-12-28 (this round): `write_sequence_to` lowered in instantiation TUs
+
+Root cause of the remaining stub in `LinkedList._write_self_to`: the call site is compiled inside an isolated generic instantiation TU where `_imported_generics` did not carry `write_sequence_to`, so `_lower_write_sequence_to` (which runs before the generic arm) was bypassed and the weak stub was emitted. Fix: register `write_sequence_to` as a prelude generic (`gimple_codegen._PRELUDE_GENERICS`, module `std.format._utils`), so `_register_imported_generics` registers it in every TU including instantiation TUs. Verified: `test_linked_list_format.py` PASS (real Mojo output), `compile_stdlib.py` 610/0, `build_stdlib_dylib.py` rc0 (254 modules, 0 skipped). One-line change in `gimple_codegen.py`.
+
 ### 2026-12-28: print / str / repr work end to end
 
 Pin `test_linked_list_format.py` (suite `linked-list-format`); output matches
