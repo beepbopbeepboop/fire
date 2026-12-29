@@ -1305,7 +1305,10 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
         # A slice of a name whose kind is unknown is a sequence the SAME KIND as
         # the name (a str, a bytes, a list): a pointer word, never a float, so it
         # can travel as a tagged word without boxing.
-        if env.get(expr.obj.name) in (None, 'w'):
+        # Membership first: compiled, a `.get` miss on this str|tuple dict is the
+        # int 0, which is not found in `(None, 'w')`.
+        _sliced = _cm_as_str(expr.obj.name)
+        if _sliced not in env or env[_sliced] in (None, 'w'):
             return 'w'
         return None
     # `os.fspath(x)` / `fsencode(x)`: a str or bytes -- a pointer word.
