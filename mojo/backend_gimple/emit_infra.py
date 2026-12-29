@@ -11367,8 +11367,10 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     # tuple-loop var read via get_str and boxed) — stringify as the string
     # it points to, not its decimal address. Without this, f-strings /
     # %s of such a value emitted `static char * <address> = "<address>"`.
+    # The word may also be a str BOX (a name that stored a `mojo_box_from_str`),
+    # which a cast would read as its magic bytes: the view unboxes it.
     if gimple_ctypes.TypeLattice.is_int_word(et) and gimple_ctypes.TypeLattice.is_cstr(gen._get_actual_type(et, ev)):
-        return gen._cast('char *', ev)
+        return gen._call_expr('char *', 'mojo_word_str_view', [('int64_t', _as_str(ev))])
     # A slot read at a non-constant index may be a float BOX: `str(t[i])` and `f'{t[i]}'` render it as `mojo_repr_boxed`
     # does, the same as print (print(t[i]) already did; str() printed the box's integer word, 1 for 1.5).
     if gimple_ctypes.TypeLattice.is_int_word(et) and gen._word_may_be_box(_as_str(ev)):
