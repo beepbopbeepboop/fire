@@ -2307,15 +2307,14 @@ def decode_c_escapes(s: str) -> str:
                 # `close > i + 3` is a NON-EMPTY name: `\N{}` and an unclosed
                 # brace (`close == -1`) fall to the permissive arm below.
                 if close > i + 3:
-                    # `unicodedata` through `_python_import`, not a top-level
-                    # `import`: a static import would add the module to the
-                    # self-host compile closure, while the dynamic one keeps it
-                    # a runtime lookup. An unknown name raises, exactly as
-                    # CPython's `unicodedata.lookup` does — a decoder that
-                    # invented a character would be a second wrong answer.
-                    _ud = _python_import('unicodedata')
+                    # Imported here and called by this exact spelling: the
+                    # compiled compiler has no module object to call through,
+                    # and lowers `unicodedata.lookup(...)` to its runtime. An
+                    # unknown name raises, exactly as CPython's does — a decoder
+                    # that invented a character would be a second wrong answer.
+                    import unicodedata
                     try:
-                        ch = _ud.lookup(s[i + 3:close])
+                        ch = unicodedata.lookup(s[i + 3:close])
                     except KeyError:
                         raise SyntaxError(
                             f"unknown Unicode character name in \\N{{...}}: "

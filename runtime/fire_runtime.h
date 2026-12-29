@@ -1797,6 +1797,8 @@ int64_t     mojo_bool_w(int64_t v);
 int64_t     mojo_list_w(int64_t v);
 int64_t     mojo_repr_w(int64_t v);
 char       *mojo_chr(int64_t code);
+/* unicodedata.lookup(name): the character as a str; KeyError for no such name. */
+char       *mojo_unicodedata_lookup(char *name);
 
 /* New string operations */
 MojoStr    *mojo_str_slice(MojoStr *s, int64_t start, int64_t stop);

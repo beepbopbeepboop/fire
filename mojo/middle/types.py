@@ -3533,6 +3533,12 @@ def _c_escape(s: str) -> str:
                         out.append('\\"')
                     elif dc == '\\':
                         out.append('\\\\')
+                    elif dc == '\n':
+                        out.append('\\n')
+                    elif dc == '\r':
+                        out.append('\\r')
+                    elif dc == '\x00':
+                        out.append('\\300\\200')
                     else:
                         out.append(dc)
                 i = close + 1

@@ -31538,6 +31538,84 @@ int mojo_cstr_region_eq_n(char *s, int64_t slen, int64_t start, int64_t stop,
 }
 
 
+/* ───────── unicodedata.lookup ─────────
+ * The names come from the system's ICU, loaded on first use so that no program
+ * that never asks links it or carries a name table. ICU answers every character
+ * name CPython does (algorithmic ones included) and the correction aliases; the
+ * remaining aliases are the small table below. */
+#include "fire_unicode_aliases.inc"
+
+typedef int32_t (*mojo_icu_from_name_t)(int choice, const char *name, int *status);
+
+static mojo_icu_from_name_t _mojo_icu_from_name(void) {
+    static mojo_icu_from_name_t fn = NULL;
+    if (fn) return fn;
+#ifdef __APPLE__
+    void *lib = dlopen("/usr/lib/libicucore.dylib", RTLD_LAZY);
+    if (lib) fn = (mojo_icu_from_name_t)dlsym(lib, "u_charFromName");
+#else
+    /* Elsewhere ICU suffixes each symbol with its major version. */
+    for (int v = 99; v >= 50 && !fn; v--) {
+        char so[32], sym[32];
+        snprintf(so, sizeof so, "libicuuc.so.%d", v);
+        void *lib = dlopen(so, RTLD_LAZY);
+        if (!lib) continue;
+        snprintf(sym, sizeof sym, "u_charFromName_%d", v);
+        fn = (mojo_icu_from_name_t)dlsym(lib, sym);
+    }
+#endif
+    return fn;
+}
+
+static int _mojo_uname_alias_cmp(const void *key, const void *elem) {
+    return strcmp((const char *)key, *(const char *const *)elem);
+}
+
+/* The code point named `name` (any letter case), or -1. */
+static int32_t _mojo_unicode_code(const char *name) {
+    char up[128];
+    size_t n = strlen(name);
+    /* No name is that long; '<' opens ICU's "<control-000A>" forms, which
+     * CPython does not accept. */
+    if (n == 0 || n >= sizeof up || name[0] == '<') return -1;
+    for (size_t i = 0; i <= n; i++) up[i] = (char)toupper((unsigned char)name[i]);
+
+    if (up[0] == 'V' && up[1] == 'S' && up[2] >= '1' && up[2] <= '9') {
+        char *end;
+        long v = strtol(up + 2, &end, 10);
+        if (!*end && v <= 256) return v <= 16 ? 0xFE00 + v - 1 : 0xE0100 + v - 17;
+    }
+    const void *hit = bsearch(up, mojo_uname_aliases,
+                              sizeof mojo_uname_aliases / sizeof *mojo_uname_aliases,
+                              sizeof *mojo_uname_aliases, _mojo_uname_alias_cmp);
+    if (hit) return (int32_t)((const __typeof__(*mojo_uname_aliases) *)hit)->code;
+
+    mojo_icu_from_name_t from_name = _mojo_icu_from_name();
+    if (!from_name) {
+        mojo_raise_value_error((char *)"unicodedata.lookup needs the ICU library, which could not be loaded");
+        return -1;
+    }
+    /* 2 = U_EXTENDED_CHAR_NAME, 3 = U_CHAR_NAME_ALIAS */
+    for (int choice = 2; choice <= 3; choice++) {
+        int status = 0;
+        int32_t code = from_name(choice, up, &status);
+        if (status <= 0) return code;
+    }
+    return -1;
+}
+
+char *mojo_unicodedata_lookup(char *name) {
+    int32_t code = _mojo_unicode_code(name);
+    if (code < 0) {
+        size_t cap = strlen(name) + 40;
+        char *msg = (char *)malloc(cap);
+        snprintf(msg, cap, "undefined character name '%s'", name);
+        mojo_raise_key_error_str(msg);
+        return mojo_char_to_str(0);  /* unreached */
+    }
+    return mojo_chr(code);
+}
+
 /* ───────── run-time regular expressions (re.compile of a pattern built at run time) ─────────
  * The engine is runtime/fire_re_engine.inc; this is its object model: a compiled
  * pattern and a match are heap objects whose address travels as a word and is
