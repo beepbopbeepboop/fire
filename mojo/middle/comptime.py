@@ -1664,7 +1664,12 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
         _cfn = node.func.name
         if _cfn == 'len':
             _lv = eval_const(node.args[0], bindings, platform, conforms_to_pred)
-            if isinstance(_lv, (list, tuple, str, dict)):
+            if isinstance(_lv, str):
+                # A typed `str` view: self-built, `len` of the untyped fold
+                # result counted bytes (`len("é")` folded to 2).
+                _ls: str = _as_str(_lv)
+                return len(_ls)
+            if isinstance(_lv, (list, tuple, dict)):
                 return len(_lv)
             return None
         if _cfn == 'ord':
@@ -2442,7 +2447,11 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
             and node.func.name == 'len' and len(node.args) == 1
             and not node.kwargs):
         _lv = eval_const(node.args[0], bindings)
-        if isinstance(_lv, (list, tuple, str, dict)):
+        if isinstance(_lv, str):
+            st[0] = 1
+            _ls: str = _as_str(_lv)  # code points, as above
+            return len(_ls)
+        if isinstance(_lv, (list, tuple, dict)):
             st[0] = 1
             return len(_lv)
         return 0
