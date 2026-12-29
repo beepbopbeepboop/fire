@@ -3400,6 +3400,9 @@ class GimpleGen:
         # `_lower_bound_method_value`), for the one receiver spelling it
         # cannot reach, a value erased to int64_t.
         self._getattr_method_arms: dict = {}
+        # Structs that reach a parameter carried as a boxed word (a polymorphic
+        # receiver); their instances must be heap objects.
+        self._boxed_receiver_structs: set = set()
         # Imported Python classes whose field layout only their own compile knows: this unit
         # must allocate them through the home unit's registered allocator.
         self._opaque_imported_classes: set = set()

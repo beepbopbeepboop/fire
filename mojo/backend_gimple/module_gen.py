@@ -12486,19 +12486,13 @@ def _gmp_struct_params_from_observations(self, _STRUCT_FALLBACKS: list[str], _fn
                         _all_struct_ptr = False
                         break
                 if _all_struct_ptr:
-                    # `_polym_names`, NOT `_names`: the name `_names` is also
-                    # bound to a SET elsewhere in this function (`_names =
-                    # set()`), so the hoisted declaration is `MojoSet *` —
-                    # assigning the join's char* into it, and the f-string's
-                    # `_mojo_repr_set(_names)`, both mis-type (gcc: implicit
-                    # decl + conflicting types). A fresh name sidesteps the
-                    # collision (the value here genuinely IS a str, so a
-                    # rename is the surgical fix, unlike D1/D3's rewrites).
-                    _polym_names = ', '.join(sorted(str(_t) for _t in types))
-                    raise RuntimeError(
-                        f"polymorphic struct parameter {pname!r} in {callee!r} "
-                        f"used as method receiver: types {_polym_names} have no single "
-                        f"C signature; fall back to interpreted execution")
+                    # A polymorphic struct receiver has no one C signature, so
+                    # the parameter stays the boxed word and its methods and
+                    # fields resolve from the object's tag at run time. The
+                    # tag is only readable on a heap object, so none of these
+                    # structs may be built in the caller's frame.
+                    for _t in types:
+                        self._boxed_receiver_structs.add(_gmi_as_str(_t)[:-2])
                 continue
             # `sorted(...)` + index, NOT `next(iter(...))`: iterating a
             # str-SET lowers to mojo_set_iter_val_int (0 for every string

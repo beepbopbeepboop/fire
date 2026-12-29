@@ -18410,7 +18410,7 @@ def maybe_stack_alloc_owned_ctor(gen, name: str, value, ann=None) -> bool:
             # A constructor call of a vetted struct: reserve frame storage for
             # the instance the same way (consumed by `_lower_struct_constructor`).
             _sname = _vetted_struct_ctor_name(gen, value)
-            if _sname == '':
+            if _sname == '' or _sname in gen._boxed_receiver_structs:
                 return False
             gen.temp_counter += 1
             gen.decls.append(f"  {_sname} _owned_storage{gen.temp_counter}_{name};")

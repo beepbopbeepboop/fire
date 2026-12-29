@@ -2,6 +2,37 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-29 (polymorphic struct receiver landed):** a parameter that
+receives two struct classes and calls methods on them is no longer refused; it
+stays the boxed word and dispatches on the object's tag, and structs that reach
+it are heap objects (a frame-built one has no readable tag, which was the wrong
+answer the 2026-12-24 lane measured). Pinned by
+`test_regression_polymorphic_struct_param.py`. The 2026-12-24 boxing guide
+below is done. `email._header_value_parser` now stops at its next refusal, the
+`MimeParameters.params` generator. Reduced:
+
+    from operator import itemgetter
+    class L(list):
+        @property
+        def params(self):
+            params = {}
+            for token in self:
+                name = token.strip()
+                if name not in params:
+                    params[name] = []
+                params[name].append((len(token), token))
+            for name, parts in params.items():
+                parts = sorted(parts, key=itemgetter(0))
+                yield name, len(parts)
+
+Three separate things in the C++ generator emitter, found by changing one at a
+time: `sorted(..., key=)` refuses a `parts` typed `int64_t`
+(`mojo/backend_gimple/cpp_core.py`; `mojo_iter_word` lists such a word);
+`itemgetter(0)` is an unresolved callee there; and with a literal
+`lambda p: p[0]` instead, the emitted C++ calls `.append` on the word
+`mojo_dict_get_int` returns, so `params[name] = []` must give the dict a list
+value type in that emitter.
+
 **Status 2026-12-24 (investigation, this lane; no code landed):** reproduced
 the tokenlist/polymorphic-struct-param locus on this checkout with the system
 Python `email._header_value_parser` (`compile_to_gimple_with_cpp(src,
