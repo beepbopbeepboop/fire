@@ -25239,12 +25239,15 @@ static MojoBytes *_bytes_path_join(MojoBytes *a, MojoBytes *b)
 /* os.path.<fn> as function VALUES (int64_t ABI, see mojo_fnptr_call_N): the
  * addresses `x = os.path.islink` / `join = path.join` evaluate to. */
 int64_t mojo_os_path_join_w(int64_t a, int64_t b) {
+    a = mojo_box_word(a);   /* a str BOX (mixed-type local) names its string */
+    b = mojo_box_word(b);
     int ab = mojo_is_registered_bytes(a), bb = mojo_is_registered_bytes(b);
     if (ab && bb) return (int64_t)(intptr_t)_bytes_path_join((MojoBytes *)(intptr_t)a, (MojoBytes *)(intptr_t)b);
     if (ab || bb) { mojo_raise_type_error("Can't mix strings and bytes in path components"); return 0; }
     return (int64_t)(intptr_t)mojo_path_join((char *)(intptr_t)a, (char *)(intptr_t)b);
 }
 MojoList *mojo_os_path_split_w(int64_t p) {
+    p = mojo_box_word(p);
     if (!mojo_is_registered_bytes(p))
         return int64_t_path_split((char *)(intptr_t)p);
     /* posixpath.split for bytes: split after the last b'/', then strip the
@@ -25264,6 +25267,7 @@ MojoList *mojo_os_path_split_w(int64_t p) {
     return l;
 }
 int64_t mojo_os_path_islink_w(int64_t p) {
+    p = mojo_box_word(p);
     struct stat st;
     return p && lstat((char *)(intptr_t)p, &st) == 0 && S_ISLNK(st.st_mode);
 }
@@ -25283,6 +25287,7 @@ static char *_bytes_path_cstr(int64_t p)
  * a bytes object (its own kind), a str one stays a heap C string. */
 int64_t mojo_os_path_isdir_w(int64_t p)
 {
+    p = mojo_box_word(p);
     if (!mojo_is_registered_bytes(p)) return int_isdir(0, p);
     char *c = _bytes_path_cstr(p);
     int64_t r = int_isdir(0, (int64_t)(intptr_t)c);
@@ -25291,6 +25296,7 @@ int64_t mojo_os_path_isdir_w(int64_t p)
 }
 int64_t mojo_os_path_isfile_w(int64_t p)
 {
+    p = mojo_box_word(p);
     if (!mojo_is_registered_bytes(p)) return int_isfile(0, p);
     char *c = _bytes_path_cstr(p);
     int64_t r = int_isfile(0, (int64_t)(intptr_t)c);
@@ -25299,6 +25305,7 @@ int64_t mojo_os_path_isfile_w(int64_t p)
 }
 int64_t mojo_os_path_exists_w(int64_t p)
 {
+    p = mojo_box_word(p);
     if (!mojo_is_registered_bytes(p)) return int_exists(0, p);
     char *c = _bytes_path_cstr(p);
     int64_t r = int_exists(0, (int64_t)(intptr_t)c);
@@ -25341,12 +25348,14 @@ MojoList *mojo_os_path_splitext_w(int64_t p)
 }
 int64_t mojo_os_path_basename_w(int64_t p)
 {
+    p = mojo_box_word(p);
     if (!mojo_is_registered_bytes(p))
         return (int64_t)(intptr_t)int64_t_basename((char *)(intptr_t)p);
     return mojo_list_get_int(mojo_os_path_split_w(p), 1);
 }
 int64_t mojo_os_path_dirname_w(int64_t p)
 {
+    p = mojo_box_word(p);
     if (!mojo_is_registered_bytes(p)) return int_dirname(0, p);
     return mojo_list_get_int(mojo_os_path_split_w(p), 0);
 }
