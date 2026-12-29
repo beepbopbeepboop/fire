@@ -18,7 +18,6 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md` | see doc | workers |
 | `FORMAL_PEP750_tstring_proof_model.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | see doc | workers |
-| `GATE_recover_land_remainder.md` | see doc | workers |
 | `GATE_red_recover-land_2026-11-02-part5-part2.md` | see doc | workers |
 | `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)` | see doc | workers |
 (part2-part1-part2 and part2-part1 rows removed: both closed - part1-part2 a20n440 1704e2ec3, part1 a20n433 8bf0e85cf)

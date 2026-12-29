@@ -51,8 +51,8 @@ Two independent checks on current master:
    python3 test_codegen_module_alias_function_value.py` --
    PASS: "a function VALUE read through a module alias is a real function value
    in the per-file compile (18 shapes)", peak 0.2 GB, child exit 0.
-2. The self-host whole-closure compile (`mojoc`, see
-   `bugs/focus/GATE_recover_land_remainder.md`) now gets PAST
+2. The self-host whole-closure compile (`mojoc`, the
+   recover-land remainder, fixed by 57470e80b) now gets PAST
    `mojo/middle/comptime.py` -- its failure is later, at
    `float8_dtype.py:249` (fixed in `27809e6ef`) and then a `WordFacts`
    reference. So `_fc._as_comptimevar_node` is no longer raised on that path.
@@ -1088,7 +1088,7 @@ still externally gated; no verdict is claimed for it here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -1211,7 +1211,7 @@ still externally gated; no verdict is claimed for it here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -1344,7 +1344,7 @@ still externally gated; no verdict is claimed for it here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -1470,7 +1470,7 @@ still externally gated; no verdict is claimed for it here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -1594,7 +1594,7 @@ still externally gated; no verdict is claimed for it here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -1721,7 +1721,7 @@ still externally gated; no verdict is claimed for it here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -1850,7 +1850,7 @@ still externally gated; no verdict is claimed for it here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -1991,7 +1991,7 @@ still externally gated; no verdict is claimed for it here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -2128,7 +2128,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -2267,7 +2267,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -2417,7 +2417,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -2575,7 +2575,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -2731,7 +2731,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -2886,7 +2886,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -3049,7 +3049,7 @@ still externally gated; no verdict is claimed for it here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -3214,7 +3214,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -3377,7 +3377,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -3540,7 +3540,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -3707,7 +3707,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -3873,7 +3873,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -4044,7 +4044,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -4231,7 +4231,7 @@ here.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -4383,7 +4383,7 @@ no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -4535,7 +4535,7 @@ and no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -4695,7 +4695,7 @@ and no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -4853,7 +4853,7 @@ is claimed for it here, and no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -5022,7 +5022,7 @@ is claimed for it here, and no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -5194,7 +5194,7 @@ is claimed for it here, and no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -5359,7 +5359,7 @@ is claimed for it here, and no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -5518,7 +5518,7 @@ is claimed for it here, and no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -5705,7 +5705,7 @@ gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
@@ -5884,7 +5884,7 @@ gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are
 edited): `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files,
@@ -6082,7 +6082,7 @@ and no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are
 edited): `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files,
@@ -6286,7 +6286,7 @@ gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are
 edited): `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit and post-census: `python3
 tools/dangling_doc_refs.py --ratchet` rc=0 (539
@@ -6499,7 +6499,7 @@ claimed for it here, and no gate/bootstrap was run.
 Citers re-verified live (this doc stays, so none are
 edited): `bugs/hard/README.md:32`,
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
-`bugs/focus/GATE_recover_land_remainder.md:390`,
+the recover-land remainder doc (deleted, fixed by 57470e80b),
 `the container-repr worklist doc (deleted, closed 2026-12-22)`.
 Ratchet pre-edit and post-census: `python3
 tools/dangling_doc_refs.py --ratchet` rc=0 (539
