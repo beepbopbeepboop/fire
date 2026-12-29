@@ -23493,6 +23493,25 @@ char *mojo_dict_setdefault_str(MojoDict *d, char *key, char *dflt) {
     return dflt;
 }
 
+/* `d.setdefault(key, default)` on a dict whose VALUE domain is only known at
+ * run time: the hit answered by the slot's OWN kind -- the same boxed word
+ * `mojo_dict_get_boxed` answers -- because the typed spellings above answer
+ * the RAW slot word, and a stored None's raw word IS 0, conflated with the
+ * integer 0 (the conflation the boxed read exists to avoid; the
+ * unknown-domain setdefault bug, doc deleted with the fix). The miss inserts `dflt`
+ * exactly as `mojo_dict_setdefault_int` does -- the codegen routes only a
+ * scalar int/bool default here, so the insertion needs no kind unboxing --
+ * and answers it: under the boxed convention the bare word a miss answers
+ * is a STORED value, never None, which is what the FLAG_INT_READ the codegen
+ * puts on this word records. */
+int64_t mojo_dict_setdefault_boxed(MojoDict *d, char *key, int64_t dflt) {
+    if (!d) return dflt;
+    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    if (sl) return _dict_slot_boxed(sl);
+    mojo_dict_set_int(d, key, dflt);
+    return dflt;
+}
+
 /* Remove the entry at slot `sl` (a pointer INTO d->slots) by rebuilding the
  * table without it. The slot is identified by address, not by comparing keys:
  * an integer slot and a string slot of the same characters cannot be told apart
@@ -23672,6 +23691,66 @@ int64_t mojo_dict_pop_none_key_tagged(MojoDict *d, int64_t dflt) {
 
 int64_t mojo_dict_pop_none_key_boxed(MojoDict *d) {
     return _dict_pop_boxed_k(d, "", 3 /* None key */);
+}
+
+/* `d.pop(key)` with NO default on a dict whose VALUE domain is only known at
+ * run time: CPython's no-default pop is an ERROR on a miss, not the absent
+ * box -- `mojo_dict_pop_boxed` above answers 0 on a miss, and 0 is a real
+ * value in this model, so a program that relies on the raise (a
+ * `try`/`except KeyError`, or the exit status alone) saw a plausible value
+ * with exit 0 where CPython raised (the unknown-domain typed path, doc
+ * deleted with the fix). A hit answers the slot's
+ * own BOXED word -- the same one `mojo_dict_get_boxed` answers -- so a
+ * kind-4 (None) slot answers the shared None box and `d.pop('n') is None`
+ * is True for a stored None and False for a stored 0, the conflation the
+ * raw slot word cannot escape (a None slot's raw word IS 0). A miss raises
+ * the real, catchable KeyError the bare subscript and `del` raise. The
+ * order is `_dict_del_k`'s: an absent dict and a frozen one are checked
+ * before the key, so a frozendict's TypeError is not shadowed by a KeyError
+ * from a key that happens to be absent. */
+static int64_t _dict_pop_boxed_raise_k(MojoDict *d, char *key, int64_t keykind) {
+    if (!d) {
+        if (keykind == 3) mojo_raise_key_error_none();
+        _raise_key_error_text(key);
+        return 0;
+    }
+    if (d->frozen)
+        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
+    _DictSlot *sl = _dict_lookup_k(d, key, keykind);
+    if (!sl) {
+        if (keykind == 3) mojo_raise_key_error_none();
+        _raise_key_error_text(key);
+        return 0;
+    }
+    int64_t word = _dict_slot_boxed(sl);
+    _dict_remove_slot(d, sl);
+    return word;
+}
+
+int64_t mojo_dict_pop_boxed_raise(MojoDict *d, char *key) {
+    return _dict_pop_boxed_raise_k(d, key, 0 /* str key */);
+}
+
+/* The bytes-key spelling: a bytes key lives in its own key domain
+ * (`_dict_lookup_bytes`), and its miss raises CPython's `KeyError: b'z'`
+ * (`_raise_key_error_bytes`), which the str-key text raise has no answer
+ * for. Same boxed read, same removal, same frozen order. */
+int64_t mojo_dict_pop_bytes_boxed_raise(MojoDict *d, MojoBytes *key) {
+    if (!d) { _raise_key_error_bytes(key); return 0; }
+    if (d->frozen)
+        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
+    _DictSlot *sl = _dict_lookup_bytes(d, key);
+    if (!sl) { _raise_key_error_bytes(key); return 0; }
+    int64_t word = _dict_slot_boxed(sl);
+    _dict_remove_slot(d, sl);
+    return word;
+}
+
+/* The None-key spelling (`d.pop(None)`): the keykind-3 domain, whose miss
+ * raises `KeyError: None` -- CPython names the key OBJECT, so the raise is
+ * the None one, not the probe's empty text repr. */
+int64_t mojo_dict_pop_none_key_boxed_raise(MojoDict *d) {
+    return _dict_pop_boxed_raise_k(d, "", 3 /* None key */);
 }
 
 /* `del d[k]` in the str-key domain. The deletion is CPython's item deletion,
@@ -27867,6 +27946,33 @@ int64_t mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw)
     return _dict_slot_boxed_or_none(_dict_lookup_ik(d, iw));
 }
 
+/* The raising boxed pop's `_kw` twin: the same three-arm `_kw_kind` dispatch
+ * as every other twin, with the boxed read AND its miss-raise as the answer,
+ * so an integer key reaches the int-domain slot the store wrote and a miss
+ * raises `KeyError: <decimal>` with the int as the args element -- CPython's
+ * own spelling for `{}.pop(5)`. The INT arm runs the lookup and the removal
+ * itself (the str-key spelling's miss raise has no answer for a raw int
+ * word), with the same frozen order `_dict_pop_boxed_raise_k` uses. */
+int64_t mojo_dict_pop_boxed_raise_kw(MojoDict *d, int64_t kw)
+{
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
+    if (k == _KW_STR) { return mojo_dict_pop_boxed_raise(d, (char *)(intptr_t)kw); }
+    if (k == _KW_CONT) {
+        int64_t v = mojo_dict_pop_boxed_raise(d, ck);
+        mojo_dict_key_free(ck);
+        return v;
+    }
+    if (k == _KW_BYTES) { return mojo_dict_pop_bytes_boxed_raise(d, (MojoBytes *)(intptr_t)kw); }
+    if (!d) { mojo_raise_key_error_int(iw); return 0; }
+    if (d->frozen)
+        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    if (!sl) { mojo_raise_key_error_int(iw); return 0; }
+    int64_t word = _dict_slot_boxed(sl);
+    _dict_remove_slot(d, sl);
+    return word;
+}
+
 /* The word-key twins of the two defaulted getters above: the same three key kinds as
  * every `_kw` read (a str key, a content key, an integer word). */
 int64_t mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt)
@@ -28341,6 +28447,43 @@ char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
     }
     if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_str_kw(d, kw);
     mojo_dict_set_str_kw(d, kw, dflt);
+    return dflt;
+}
+
+/* The boxed setdefault's `_kw` twin: the same arms `mojo_dict_setdefault_int_kw`
+ * dispatches and the same inserts it makes, with the hit answered by the
+ * slot's own kind (`mojo_dict_slot_boxed*`) so an integer/content key reads
+ * the same boxed value the char*-key spelling produces. The BYTES arm boxes
+ * the hit and delegates the insert to the typed bytes spelling. */
+int64_t mojo_dict_setdefault_boxed_kw(MojoDict *d, int64_t kw, int64_t dflt)
+{
+    if (!d) return dflt;
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
+    if (k == _KW_STR) {
+        if (mojo_dict_contains_kw(d, kw)) return mojo_dict_slot_boxed_kw(d, kw);
+        mojo_dict_set_int_kw(d, kw, dflt);
+        return dflt;
+    }
+    if (k == _KW_CONT) {
+        int64_t v;
+        if (mojo_dict_contains(d, ck)) v = mojo_dict_slot_boxed(d, ck);
+        else {
+            mojo_dict_set_int(d, ck, dflt);
+            /* The insert is a store, so the slot must get its tuple OBJECT
+             * too, exactly as `mojo_dict_setdefault_int_kw`'s own arm does. */
+            _dict_note_key_object(d, ck, 0, kw);
+            v = dflt;
+        }
+        mojo_dict_key_free(ck);
+        return v;
+    }
+    if (k == _KW_BYTES) {
+        if (mojo_dict_contains_bytes(d, (MojoBytes *)(intptr_t)kw))
+            return mojo_dict_slot_boxed_bytes(d, (MojoBytes *)(intptr_t)kw);
+        return mojo_dict_setdefault_bytes_int(d, (MojoBytes *)(intptr_t)kw, dflt);
+    }
+    if (mojo_dict_contains_kw(d, kw)) return mojo_dict_slot_boxed_kw(d, kw);
+    mojo_dict_set_int_kw(d, kw, dflt);
     return dflt;
 }
 

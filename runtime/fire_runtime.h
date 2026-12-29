@@ -2571,11 +2571,16 @@ int         mojo_dict_contains_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_pop_int_kw(MojoDict *d, int64_t kw, int64_t dflt);
 char       *mojo_dict_pop_str_kw(MojoDict *d, int64_t kw, char *dflt);
 double      mojo_dict_pop_double_kw(MojoDict *d, int64_t kw, double dflt);
+/* The `_kw` twin of the raising boxed pop: the same three key kinds, with the
+ * miss-raise (an integer key's miss raises `KeyError: <decimal>`, CPython's
+ * own spelling for `{}.pop(5)`). */
+int64_t     mojo_dict_pop_boxed_raise_kw(MojoDict *d, int64_t kw);
 /* The `_kw` twin of `mojo_dict_del_item`, with the same three key kinds every
  * other twin here dispatches on (see `_kw_kind`). */
 void        mojo_dict_del_item_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt);
 char       *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt);
+int64_t     mojo_dict_setdefault_boxed_kw(MojoDict *d, int64_t kw, int64_t dflt);
 void        mojo_dict_set_double(MojoDict *d, char *key, double v);
 void        mojo_dict_set_bytes_double(MojoDict *d, MojoBytes *key, double v);
 void        mojo_dict_set_str(MojoDict *d, char *key, char *v);
@@ -2696,6 +2701,10 @@ int64_t mojo_dict_slot_boxed(MojoDict *d, char *key);
 int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_setdefault_int(MojoDict *d, char *key, int64_t dflt);
 char       *mojo_dict_setdefault_str(MojoDict *d, char *key, char *dflt);
+/* The UNKNOWN-value-domain setdefault: the hit answered by the slot's own
+ * boxed kind (a stored None reads as None, a stored 0 does not), the miss
+ * inserting `dflt` as the typed spelling does. See the C definition. */
+int64_t     mojo_dict_setdefault_boxed(MojoDict *d, char *key, int64_t dflt);
 MojoList   *mojo_dict_keys(MojoDict *d);
 /* 1 when any key of `d` is not a str key (an int/bool/bytes/None/tuple key
  * domain slot), the `**`-spread key-kind validation the call binders emit
@@ -2731,6 +2740,15 @@ char       *mojo_dict_pop_none_key_str(MojoDict *d, char *dflt);
 double      mojo_dict_pop_none_key_double(MojoDict *d, double dflt);
 int64_t     mojo_dict_pop_none_key_tagged(MojoDict *d, int64_t dflt);
 int64_t     mojo_dict_pop_none_key_boxed(MojoDict *d);
+/* `d.pop(key)` with NO default on a dict whose value domain is only known at
+ * run time: the miss raises the real catchable KeyError (CPython's no-default
+ * pop is an error, not the absent box -- `mojo_dict_pop_boxed` answers 0),
+ * and the hit answers the slot's own boxed word, so a stored None reads as
+ * None and a stored 0 does not. The three key domains, one family; see the C
+ * definition's comment. */
+int64_t     mojo_dict_pop_boxed_raise(MojoDict *d, char *key);
+int64_t     mojo_dict_pop_bytes_boxed_raise(MojoDict *d, MojoBytes *key);
+int64_t     mojo_dict_pop_none_key_boxed_raise(MojoDict *d);
 /* `del d[k]` is CPython's item deletion, not `pop`: an ABSENT key raises the
  * same catchable KeyError `mojo_dict_subscript_*` raises, and a frozen dict
  * raises the item-deletion TypeError. Lowering it to `mojo_dict_pop_int(...,

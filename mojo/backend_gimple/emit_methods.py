@@ -9458,6 +9458,35 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
         return 'char *', gen._call_expr(
             'char *', 'mojo_dict_setdefault_str',
             [('MojoDict *', ov), (key_type, key_val), ('char *', dv)])
+    if (not gen._dict_val_is_known(ov) and len(args) >= 2
+            and gimple_ctypes.TypeLattice.is_int_word_or_bool(dt)
+            and not gen._is_none_literal(args[1])):
+        # An UNOBSERVED dict's scalar-default setdefault (the unknown-domain
+        # conflation bug, doc deleted with the fix): the typed spelling below answers the RAW slot
+        # word, and a stored None's raw word IS 0 -- conflated with the integer
+        # 0, so `v = d.setdefault('n', 0); v is None` read a stored 0 as None
+        # (the generic identity arm) and would read a stored None by the same
+        # coincidence. The boxed spelling answers the hit by the slot's OWN
+        # kind (a kind-4 slot answers the shared None box) and inserts the
+        # default exactly as the typed spelling does, so the miss answers the
+        # bare default word -- a STORED value under the boxed convention, never
+        # None. The word carries FLAG_INT_READ like every boxed dict read, so
+        # the `is None` test asks the box's kind (`_lbt_is_int_dict_read`).
+        # Only a scalar int/bool default rides here: a container/pointer
+        # default keeps the typed spelling's static type below, which a chained
+        # `.append(...)` / `[...]` resolves against.
+        _sd = gen._call_expr(
+            'int64_t', 'mojo_dict_setdefault_boxed',
+            [('MojoDict *', ov), (key_type, key_val),
+             ('int64_t', gen._to_int64(dt, dv))])
+        gen._word_mark_boxed(_sd)
+        gen._word_mark_tagged(_sd)
+        gen._word_mark_dyn(_sd)
+        gen._word_mark_int_read(_sd)
+        if getattr(gen, '_dict_get_boxed_temps', None) is None:
+            gen._dict_get_boxed_temps = set()
+        gen._dict_get_boxed_temps.add(_as_str(_sd))
+        return 'int64_t', _sd
     dv64 = gen._to_int64(dt, dv)
     raw = gen._call_expr(
         'int64_t', 'mojo_dict_setdefault_int',
@@ -9635,6 +9664,46 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     # a container, which has its own typed branch below. `_pop_tagged_ok` is
     # that judgement, and it is asked of BOTH the slot's type and the default's.
     _tagged_ok = (not _container_vt) and _pop_tagged_ok(val_type)
+    if (not val_known and not _dflt_given and not _pop_spread_done):
+        # An UNOBSERVED dict's no-default pop (the typed-path bug, doc
+        # deleted with the fix): CPython's pop without a default is an ERROR on a
+        # miss, not the absent box. The typed spelling below passes the
+        # domain's zero, so a miss answered a plausible value with exit 0
+        # where CPython raised (`KeyError`, caught by `except KeyError` or
+        # visible in the exit status alone), AND the raw slot word it answers
+        # conflates a stored 0 with a stored None (a kind-4 slot's raw word
+        # IS 0, so `v is None` took the generic identity arm and said True
+        # for the integer 0). The boxed spelling answers a hit by the slot's
+        # own kind -- a kind-4 slot answers the shared None box, so
+        # `d.pop('n') is None` is True for a stored None and False for a
+        # stored 0 -- and raises the real catchable KeyError on a miss, the
+        # same one `d[k]` and `del d[k]` raise. Every word it answers carries
+        # FLAG_INT_READ (the boxed convention: a bare 0 here is a STORED
+        # value, never None), so the `is None` test asks the box's kind
+        # (`_lbt_is_int_dict_read`), exactly as the no-default `.get` read
+        # above in `_ldm_get_lookup` does.
+        if _none_key:
+            _pr = gen._call_expr(
+                'int64_t', 'mojo_dict_pop_none_key_boxed_raise',
+                [('MojoDict *', ov)])
+        else:
+            _pr = gen._call_expr(
+                'int64_t',
+                'mojo_dict_pop_bytes_boxed_raise' if key_is_bytes
+                else 'mojo_dict_pop_boxed_raise',
+                [('MojoDict *', ov)] + _key_args)
+        gen._word_mark_boxed(_pr)
+        gen._word_mark_tagged(_pr)
+        gen._word_mark_dyn(_pr)
+        gen._word_mark_int_read(_pr)
+        # Store-side provenance, the same the boxed `.get` read registers: a
+        # word whose value domain is only `int64_t`-by-default may really be
+        # a container, and `emit_stmts` unwraps it instead of refusing when
+        # it lands in a container/pointer local.
+        if getattr(gen, '_dict_get_boxed_temps', None) is None:
+            gen._dict_get_boxed_temps = set()
+        gen._dict_get_boxed_temps.add(_as_str(_pr))
+        return 'int64_t', _pr
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
             and val_mixed and not _dflt_given):
         _pb = gen._call_expr(

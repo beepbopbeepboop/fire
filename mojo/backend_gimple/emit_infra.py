@@ -5062,6 +5062,13 @@ _KW_DICT_FNS = frozenset([
     # `del d[k]`: its miss raises, so it cannot be the defaulted pop. With the
     # twin here a word key keeps the integer/content-key domain the store used.
     'mojo_dict_del_item',
+    # The unknown-domain no-default pop (its miss raises the catchable
+    # KeyError, its hit answers the slot's boxed kind) and the unknown-domain
+    # setdefault: same rule as `del` above and the boxed read above -- without
+    # a twin an integer/content key is materialised as text and probed in the
+    # str domain, missing the entry the store wrote (the unknown-domain pop
+    # typed-path bug, doc deleted with the fix).
+    'mojo_dict_pop_boxed_raise', 'mojo_dict_setdefault_boxed',
     # The bool / None / struct setters. Absent from this set they were not
     # refused — `_apply_kw_keys` fell through to the "build the decimal string
     # now" arm, which stores the entry in the plain char* key DOMAIN while the
