@@ -17,7 +17,6 @@ from __future__ import annotations
 # anything reading this one). gimple_codegen is the module the rest of
 # the compiler imports the name from, so it stays the definition and
 # this is a re-export rather than the reverse.
-import hashlib
 import os
 import re
 import sys
@@ -2218,6 +2217,30 @@ def _is_copy_module_ref(obj) -> bool:
 _TUPLE_ANN_BY_NAME: dict = {}
 
 
+def _tuple_key_hex(key: str) -> str:
+    """12 hex digits of a polynomial hash of `key`. Hand-rolled, like
+    `_method_overload_id`: the self-hosted compiler has no `hashlib.blake2b`,
+    and named every tuple struct after the hash of nothing."""
+    _h = 0
+    _i = 0
+    _n = len(key)
+    while _i < _n:
+        _ch = key[_i]
+        _h = (_h * 131 + ord(_ch)) & 0xFFFFFFFFFFFF
+        _i = _i + 1
+    _out = ''
+    _k = 0
+    while _k < 12:
+        _d = _h % 16
+        _h = _h // 16
+        if _d < 10:
+            _out = chr(48 + _d) + _out
+        else:
+            _out = chr(87 + _d) + _out
+        _k = _k + 1
+    return _out
+
+
 def _tuple_cname(ann: str) -> str:
     """The C name of the SYNTHESIZED by-value struct representing a
     `Tuple[...]` value (measured 2026-10-21, part 4: the `chain`/`zip`
@@ -2236,8 +2259,7 @@ def _tuple_cname(ann: str) -> str:
     typedef emission and gives `_lower_subscript` the per-element ctypes."""
     elems = [' '.join(e.split()) for e in _split_top_level_commas(ann)]
     key = '|'.join(elems)
-    name = 'MojoTuple_' + hashlib.blake2b(key.encode('utf-8'),
-                                          digest_size=8).hexdigest()[:12]
+    name = 'MojoTuple_' + _tuple_key_hex(key)
     _TUPLE_ANN_BY_NAME.setdefault(name, ann)
     return name
 
