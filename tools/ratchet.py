@@ -218,13 +218,17 @@ def dump(argv, src, work):
         if os.path.exists(stale):
             os.unlink(stale)
     env = dict(os.environ, MOJO_HOME=ROOT, PYTHONPATH=ROOT)
+    # memcap does the timing: it kills the whole tree, while a timeout here would
+    # kill only memcap and leave the compiler running.
+    minutes = selfhost_probe.MAX_SECONDS / 60
     try:
         # Each compile has its own ceiling: one oversized module is one FAILED
         # line, not the end of the run.
         rc = subprocess.run([sys.executable, os.path.join(HERE, 'memcap.py'), '--limit-gb',
-                             str(DUMP_LIMIT_GB), '--', *argv, '--dump', src],
+                             str(DUMP_LIMIT_GB), '--time-limit-min', str(minutes),
+                             '--', *argv, '--dump', src],
                             cwd=work, env=env, capture_output=True,
-                            timeout=selfhost_probe.MAX_SECONDS)
+                            timeout=selfhost_probe.MAX_SECONDS + 300)
     except subprocess.TimeoutExpired:
         return 'timeout', None, ''
     if rc.returncode != 0:
