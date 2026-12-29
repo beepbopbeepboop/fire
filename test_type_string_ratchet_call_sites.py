@@ -130,6 +130,28 @@ is the deliberate loop-internal twin of `mojo_list_get_int` (00775d970c):
 identical semantics but inlinable, so a loop-controlled element load
 does not pay a registry-probing call per element.
 
+The same pin for the two sites migrated when the ratchet went red at f9f8be47a2:
+
+  - `emit_calls._lower_write_sequence_to`: the writer word test
+    `gen._quick_type(node.args[0]) != 'int64_t'` became
+    `TypeLattice.is_word(...)`;
+  - `emit_infra._comptime_call_probe`: the sig-ret test
+    `_comptime_sig_ret(fn_src, name) != 'char *'` became
+    `not TypeLattice.is_cstr(...)`.
+
+  - `emit_calls._lower_write_sequence_to(writer int64_t)` takes the arm;
+    `writer Type(int64_t)` takes the arm (the stage-4 bridge — an
+    `== 'int64_t'` comparison answers False for a `Type`, dropping the bits value);
+    `writer int` / `writer None` / `writer char *` decline.
+  - `emit_infra._comptime_call_probe(sig 'char *')` skips evaluation;
+    `sig Type(char *)` skips too; `sig 'int64_t'` evaluates to 42;
+    `sig MojoStr *` evaluates (an `is_str` swap would skip it and return
+    `[0, 0]`); missing source declines. The string cases pin that the
+    migration preserved the old answers: only the exact word takes the
+    write_sequence_to arm (an `is_int_word` swap would take an `int`
+    writer), and only the eager C string skips the comptime evaluation
+    (an `is_str` swap would skip a lazy `MojoStr *` too).
+
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
 """
@@ -144,8 +166,8 @@ import mojo.ir.types as gir_types
 from mojo.backend_gimple import cpp_core
 from mojo.backend_gimple.cpp_core import _cpp_global_assign_lines, _cpp_receiver_ctype
 from mojo.backend_gimple.emit_methods import _lower_float_bit_accessor, _lower_variadic_consume_elements, _lmc_scalar_receiver
-from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits
-from mojo.backend_gimple.emit_infra import _mg_arm_guard, _pv_annotation_class, _stringify_value
+from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits, _lower_write_sequence_to
+from mojo.backend_gimple.emit_infra import _mg_arm_guard, _pv_annotation_class, _stringify_value, _comptime_call_probe
 from mojo.backend_gimple.emit_resolve import _repr_value
 
 
@@ -789,6 +811,130 @@ def main() -> int:
           lambda: _consume_result('MojoList *', 'double',
                                   registered=False),
           (None, [], [], []))
+
+    # emit_calls._lower_write_sequence_to: `write_sequence_to(writer,
+    # element_fn)` lowers to the runtime's mojo_write_sequence_to only for
+    # the erased writer word. A fake gen answers the writer's quick type,
+    # lowers both args, and records the runtime call, so whether the arm
+    # is taken -- and how the writer and the element fn travel -- is
+    # observable without compiling anything.
+    class _WriteSeqGen:
+        def __init__(self, writer_ty):
+            self.writer_ty = writer_ty
+            self.imported_symbols = {
+                'write_sequence_to': {'module': 'std.format._utils'}}
+            self._local_top_level_func_names = ()
+            self.var_types = {}
+            self._global_var_types = {}
+            self.calls = []
+
+        def _quick_type(self, _node):
+            return self.writer_ty
+
+        def lower_expr(self, _node):
+            return self.writer_ty, 'w'
+
+        def _to_int64(self, _t, v):
+            return v
+
+        def _cast(self, _t, v):
+            return '(%s)' % v
+
+        def _new_val(self, _t, v):
+            return v
+
+        def _intern_string(self, s):
+            return '"%s"' % s
+
+        def _emit_call(self, ret, _name, fn, call_args):
+            self.calls.append((ret, fn, tuple(call_args)))
+
+    def _write_seq(writer_ty):
+        gen = _WriteSeqGen(writer_ty)
+        node = fc.CallExpr(func=fc.IdentExpr(name='write_sequence_to'),
+                           args=[fc.IdentExpr(name='writer'),
+                                 fc.IdentExpr(name='element_fn')],
+                           kwargs=[])
+        return _lower_write_sequence_to(gen, node), gen.calls
+
+    _WS_CALL = ('void', 'mojo_write_sequence_to',
+                (('int64_t', 'w'), ('void *', '(w)'),
+                 ('char *', '"["'), ('char *', '"]"'), ('char *', '", "')))
+    check("write_sequence_to(writer int64_t) takes the arm",
+          lambda: _write_seq('int64_t'), (('void', ''), [_WS_CALL]))
+    # The stage-4 bridge: a Type-form word writer takes the same arm. The
+    # pre-fix `!= 'int64_t'` answers True for a `Type` (a Type is not the
+    # string), so this declines on the pre-fix code -- it is the
+    # assertion that fails without the branch's change.
+    check("write_sequence_to(writer Type(int64_t)) takes the arm",
+          lambda: _write_seq(gir_types.I64), (('void', ''), [_WS_CALL]))
+    # Only the word takes the arm: an is_int_word swap at this site would
+    # lower a 4-byte `int` writer through the word arm.
+    check("write_sequence_to(writer int) declines",
+          lambda: _write_seq('int'), (None, []))
+    check("write_sequence_to(writer char *) declines",
+          lambda: _write_seq('char *'), (None, []))
+    # A missing writer type declines without crashing the predicate.
+    check("write_sequence_to(writer None) declines",
+          lambda: _write_seq(None), (None, []))
+
+    # emit_infra._comptime_call_probe: an imported call folds at compile
+    # time only when its source's declared return is not the eager C
+    # string. Fake `comptime`/`elaborate` modules (installed in
+    # sys.modules for the duration of one call, so the function's own
+    # importlib.import_module finds them) answer a controlled sig ret and
+    # a fixed evaluate(), so which ret spellings skip the evaluation --
+    # and which take it -- is observable without the comptime machinery.
+    import types as _pytypes
+
+    def _probe_with_sig(sig):
+        _saved_ct = sys.modules.get('comptime')
+        _saved_el = sys.modules.get('elaborate')
+        _ct = _pytypes.ModuleType('comptime')
+        _ct._comptime_sig_ret = lambda _src, _name: sig
+        _ct.evaluate = lambda _src, _name, _args: 42
+        _el = _pytypes.ModuleType('elaborate')
+        _el.extract_fn_source = lambda _src, _name: 'def probe_fn_xyz(a): pass'
+        sys.modules['comptime'] = _ct
+        sys.modules['elaborate'] = _el
+
+        class _ProbeGen:
+            _imported_fn_sources = {'probe_fn_xyz': __file__}
+
+        try:
+            return _comptime_call_probe(_ProbeGen(), 'probe_fn_xyz', [1])
+        finally:
+            if _saved_ct is None:
+                sys.modules.pop('comptime', None)
+            else:
+                sys.modules['comptime'] = _saved_ct
+            if _saved_el is None:
+                sys.modules.pop('elaborate', None)
+            else:
+                sys.modules['elaborate'] = _saved_el
+
+    check("_comptime_call_probe(sig 'char *') skips evaluation",
+          lambda: _probe_with_sig('char *'), [0, 0])
+    # The stage-4 bridge: a Type-form cstr sig ret skips too. The pre-fix
+    # `!= 'char *'` answers True for a `Type`, so this takes the
+    # evaluation (and returns [1, 42]) on the pre-fix code -- it is the
+    # assertion that fails without the branch's change.
+    check("_comptime_call_probe(sig Type(char *)) skips evaluation",
+          lambda: _probe_with_sig(gir_types.CHARP), [0, 0])
+    check("_comptime_call_probe(sig 'int64_t') evaluates",
+          lambda: _probe_with_sig('int64_t'), [1, 42])
+    # Only the eager C string skips: a lazy MojoStr return still folds (an
+    # is_str swap at this site would skip it and return [0, 0]).
+    check("_comptime_call_probe(sig 'MojoStr *') evaluates",
+          lambda: _probe_with_sig('MojoStr *'), [1, 42])
+    check("_comptime_call_probe(sig None) evaluates",
+          lambda: _probe_with_sig(None), [1, 42])
+    # A name with no registered source path declines before any of this.
+    class _NoSrcGen:
+        _imported_fn_sources = {}
+    check("_comptime_call_probe(no source) declines",
+          lambda: _comptime_call_probe(_NoSrcGen(), 'probe_fn_xyz', [1]),
+          [0, 0])
 
     for b in bad:
         print('  FAIL  ' + b)
