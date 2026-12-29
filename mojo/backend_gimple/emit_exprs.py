@@ -2855,6 +2855,15 @@ def _merge_forget_disagreeing_elem(gen, result: str, lval: str, rval: str) -> No
             _table.pop(result, None)
 
 
+def _ternary_null_is_none(gen, arm_type: str, res_type: str, result: str):
+    """A pointer arm beside a literal `None` arm, merged into a word: its NULL
+    (a `.get` miss on a dict of dicts) is the same None the other arm boxes."""
+    if (gimple_ctypes.TypeLattice.ends_in_star(arm_type)
+            and gimple_ctypes.TypeLattice.is_word(res_type)):
+        gen._copy(result, gen._call_expr('int64_t', 'mojo_box_none_if_null',
+                                         [('int64_t', result)]))
+
+
 def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # Real branching, not a C `?:` built from two already-evaluated
     # operands: the previous lowering unconditionally emitted code for
@@ -2926,6 +2935,8 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
         gen._copy(result, gen._call_expr('int64_t', 'mojo_box_none', []))
     else:
         gen._safe_coerce_emit(tt, res_type, tv, result)
+        if _te_none:
+            _ternary_null_is_none(gen, tt, res_type, result)
     gen._goto(bb_merge)
     gen._emit_label(bb_else)
     et, ev = gen.lower_expr(node.else_val)
@@ -2936,6 +2947,8 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
         gen._copy(result, gen._call_expr('int64_t', 'mojo_box_none', []))
     else:
         gen._safe_coerce_emit(et, res_type, ev, result)
+        if _tn_none:
+            _ternary_null_is_none(gen, et, res_type, result)
     gen._goto(bb_merge)
     gen._emit_label(bb_merge)
     _forget_unequal_arity(gen, result, node.then_val, tv, node.else_val, ev)

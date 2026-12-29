@@ -11553,7 +11553,8 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             # never runs (the file-lines arm of `for x in <word>`).
             _str_set = gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._elem_type_of(gen, ov))
             ginf.note_set_elem_kind(gen, ov, 'p' if _str_set else 'w')
-            return gen._void_call('mojo_set_add_word', [('MojoSet *', ov), ('int64_t', av)])
+            _wfn = 'mojo_set_add_strword' if _str_set else 'mojo_set_add_word'
+            return gen._void_call(_wfn, [('MojoSet *', ov), ('int64_t', av)])
         ginf.note_set_elem_kind(gen, ov, ginf.set_elem_kind_byte(at))
         av64 = gen._to_int64(at, av)
         return gen._void_call('mojo_set_add_int', [('MojoSet *', ov), ('int64_t', av64)])

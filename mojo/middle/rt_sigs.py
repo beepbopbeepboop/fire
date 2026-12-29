@@ -1107,6 +1107,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_set_add_none': ['void', 'MojoSet *'],
     'mojo_set_add_str': ['void', 'MojoSet *', 'char *'],
     'mojo_set_add_struct': ['void', 'MojoSet *', 'void *', 'int64_t', 'char *', 'void *', 'void *'],
+    'mojo_set_add_strword': ['void', 'MojoSet *', 'int64_t'],
     'mojo_set_add_word': ['void', 'MojoSet *', 'int64_t'],
     'mojo_set_argv': ['void', 'int', 'char **'],
     'mojo_set_bytes_slot_repr': ['char *', 'char *'],

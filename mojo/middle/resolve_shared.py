@@ -2678,14 +2678,7 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
         if gimple_ctypes.TypeLattice.is_bytes(it_t):
             return 'int64_t'
         if gimple_ctypes.TypeLattice.is_dict(it_t):
-            # Dict iteration yields keys; key type may be known.
-            try:
-                if isinstance(it, gimple_ctypes.IdentExpr):
-                    _dk = gimple_ctypes._dict_key_elem(gen, _as_str(it.name))
-                    if _dk and not gimple_ctypes.TypeLattice.is_word(_as_str(_dk)):
-                        return _as_str(_dk)
-            except Exception:
-                pass
+            # Dict iteration yields keys, whose type is not tracked here.
             return ''
         if gimple_ctypes.TypeLattice.is_list(it_t) or gimple_ctypes.TypeLattice.is_set(it_t):
             try:

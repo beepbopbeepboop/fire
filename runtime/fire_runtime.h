@@ -3202,6 +3202,7 @@ void     mojo_set_remove_word(MojoSet *s, int64_t w);
  * word that is soundly a string (`mojo_boxed_is_str`) is the string's own
  * element; anything else is the int element. See the definitions. */
 void     mojo_set_add_word(MojoSet *s, int64_t w);
+void     mojo_set_add_strword(MojoSet *s, int64_t w);
 int      mojo_set_contains_word(MojoSet *s, int64_t w);
 void     mojo_set_discard_word(MojoSet *s, int64_t w);
 
