@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-setdefault-typed-spell-f land?
+# Land: should finished branch bug-land-mid-codegen-dict-pop-no-default land?
 
-**Branch:** `work/bug-mid-codegen-setdefault-typed-spell-f` (task `bug-mid-codegen-setdefault-typed-spell-f`; its tip is also saved as `refs/archive/work/bug-mid-codegen-setdefault-typed-spell-f`, so dropping it loses nothing).
-**Age:** last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 17 behind it; task started 2026-12-29 07:03:33
-**Original work:** Fix the bug in bugs/mid/CODEGEN_setdefault_typed_spell_flattens_defaults.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinn
-**Original claims:** bug:CODEGEN_setdefault_typed_spell_flattens_defaults
+**Branch:** `work/bug-land-mid-codegen-dict-pop-no-default` (task `bug-land-mid-codegen-dict-pop-no-default`; its tip is also saved as `refs/archive/work/bug-land-mid-codegen-dict-pop-no-default`, so dropping it loses nothing).
+**Age:** last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 14 behind it; task started 2026-12-29 09:17:07
+**Original work:** Fix the bug in bugs/LAND-mid-codegen-dict-pop-no-default-miss.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
+**Original claims:** bug:LAND-mid-codegen-dict-pop-no-default-miss
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-29 08:05:56: conflicts with master (last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 17 behind it; task started 2026-12-29 07:03:33)
-  Branch: work/bug-mid-codegen-setdefault-typed-spell-f
-  Conflicting files: FORMAL.md, build_stdlib_dylib.py, formal/build.py, formal/model/builtins.py, test_dict_read_of_zero_is_none_remainder.py, test_runtime_header_scan.py
+- 2026-12-29 10:21:56: conflicts with master (last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 14 behind it; task started 2026-12-29 09:17:07)
+  Branch: work/bug-land-mid-codegen-dict-pop-no-default
+  Conflicting files: FORMAL.md, build_stdlib_dylib.py, formal/build.py, formal/model/builtins.py, test_runtime_header_scan.py

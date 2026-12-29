@@ -23550,6 +23550,43 @@ int64_t mojo_dict_setdefault_boxed(MojoDict *d, char *key, int64_t dflt) {
     return dflt;
 }
 
+/* `d.setdefault(key)` / `d.setdefault(key, None)`: insert None when the key
+ * is absent and answer the slot's boxed word (a None box on miss, the hit's
+ * own kind on hit). The boxed answer is what lets the caller tell a stored
+ * None from a stored 0. */
+int64_t mojo_dict_setdefault_none(MojoDict *d, char *key) {
+    if (!d) return mojo_box_none();
+    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    if (sl) return _dict_slot_boxed(sl);
+    mojo_dict_set_none(d, key);
+    return mojo_box_none();
+}
+
+/* `d.setdefault(key, 1.5)`: insert a double when the key is absent and
+ * answer the double. Mirrors `mojo_dict_setdefault_int` but for a float
+ * default, which must not be truncated to int64_t. */
+double mojo_dict_setdefault_double(MojoDict *d, char *key, double dflt) {
+    if (!d) return dflt;
+    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    if (sl) {
+        double v;
+        memcpy(&v, &sl->val, sizeof(v));
+        return v;
+    }
+    mojo_dict_set_double(d, key, dflt);
+    return dflt;
+}
+
+/* Unknown-domain double-default setdefault: the hit answered boxed by the
+ * slot's own kind, the miss inserting a double and answering its box. */
+int64_t mojo_dict_setdefault_boxed_double(MojoDict *d, char *key, double dflt) {
+    if (!d) return mojo_box_from_double(dflt);
+    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    if (sl) return _dict_slot_boxed(sl);
+    mojo_dict_set_double(d, key, dflt);
+    return mojo_box_from_double(dflt);
+}
+
 /* Remove the entry at slot `sl` (a pointer INTO d->slots) by rebuilding the
  * table without it. The slot is identified by address, not by comparing keys:
  * an integer slot and a string slot of the same characters cannot be told apart
@@ -28559,6 +28596,105 @@ int64_t mojo_dict_setdefault_boxed_kw(MojoDict *d, int64_t kw, int64_t dflt)
     if (mojo_dict_contains_kw(d, kw)) return mojo_dict_slot_boxed_kw(d, kw);
     mojo_dict_set_int_kw(d, kw, dflt);
     return dflt;
+}
+
+int64_t mojo_dict_setdefault_none_kw(MojoDict *d, int64_t kw)
+{
+    if (!d) return mojo_box_none();
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
+    if (k == _KW_STR) {
+        _DictSlot *sl = _dict_lookup_k(d, (char *)(intptr_t)kw, 0);
+        if (sl) return _dict_slot_boxed(sl);
+        mojo_dict_set_none(d, (char *)(intptr_t)kw);
+        return mojo_box_none();
+    }
+    if (k == _KW_CONT) {
+        _DictSlot *sl = _dict_lookup_k(d, ck, 0);
+        int64_t v;
+        if (sl) v = _dict_slot_boxed(sl);
+        else {
+            mojo_dict_set_none(d, ck);
+            _dict_note_key_object(d, ck, 0, kw);
+            v = mojo_box_none();
+        }
+        mojo_dict_key_free(ck);
+        return v;
+    }
+    if (k == _KW_BYTES) {
+        _DictSlot *sl = _dict_lookup_bytes(d, (MojoBytes *)(intptr_t)kw);
+        if (sl) return _dict_slot_boxed(sl);
+        mojo_dict_set_bytes_none(d, (MojoBytes *)(intptr_t)kw);
+        return mojo_box_none();
+    }
+    if (mojo_dict_contains_kw(d, kw)) return mojo_dict_slot_boxed_kw(d, kw);
+    mojo_dict_set_none_kw(d, kw);
+    return mojo_box_none();
+}
+
+double mojo_dict_setdefault_double_kw(MojoDict *d, int64_t kw, double dflt)
+{
+    if (!d) return dflt;
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
+    if (k == _KW_STR) {
+        _DictSlot *sl = _dict_lookup_k(d, (char *)(intptr_t)kw, 0);
+        if (sl) { double v; memcpy(&v, &sl->val, sizeof(v)); return v; }
+        mojo_dict_set_double(d, (char *)(intptr_t)kw, dflt);
+        return dflt;
+    }
+    if (k == _KW_CONT) {
+        _DictSlot *sl = _dict_lookup_k(d, ck, 0);
+        double v;
+        if (sl) { memcpy(&v, &sl->val, sizeof(v)); }
+        else {
+            mojo_dict_set_double(d, ck, dflt);
+            _dict_note_key_object(d, ck, 0, kw);
+            v = dflt;
+        }
+        mojo_dict_key_free(ck);
+        return v;
+    }
+    if (k == _KW_BYTES) {
+        _DictSlot *sl = _dict_lookup_bytes(d, (MojoBytes *)(intptr_t)kw);
+        if (sl) { double v; memcpy(&v, &sl->val, sizeof(v)); return v; }
+        mojo_dict_set_bytes_double(d, (MojoBytes *)(intptr_t)kw, dflt);
+        return dflt;
+    }
+    if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_double_kw(d, kw);
+    mojo_dict_set_double_kw(d, kw, dflt);
+    return dflt;
+}
+
+int64_t mojo_dict_setdefault_boxed_double_kw(MojoDict *d, int64_t kw, double dflt)
+{
+    if (!d) return mojo_box_from_double(dflt);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
+    if (k == _KW_STR) {
+        _DictSlot *sl = _dict_lookup_k(d, (char *)(intptr_t)kw, 0);
+        if (sl) return _dict_slot_boxed(sl);
+        mojo_dict_set_double(d, (char *)(intptr_t)kw, dflt);
+        return mojo_box_from_double(dflt);
+    }
+    if (k == _KW_CONT) {
+        _DictSlot *sl = _dict_lookup_k(d, ck, 0);
+        int64_t v;
+        if (sl) v = _dict_slot_boxed(sl);
+        else {
+            mojo_dict_set_double(d, ck, dflt);
+            _dict_note_key_object(d, ck, 0, kw);
+            v = mojo_box_from_double(dflt);
+        }
+        mojo_dict_key_free(ck);
+        return v;
+    }
+    if (k == _KW_BYTES) {
+        _DictSlot *sl = _dict_lookup_bytes(d, (MojoBytes *)(intptr_t)kw);
+        if (sl) return _dict_slot_boxed(sl);
+        mojo_dict_set_bytes_double(d, (MojoBytes *)(intptr_t)kw, dflt);
+        return mojo_box_from_double(dflt);
+    }
+    if (mojo_dict_contains_kw(d, kw)) return mojo_dict_slot_boxed_kw(d, kw);
+    mojo_dict_set_double_kw(d, kw, dflt);
+    return mojo_box_from_double(dflt);
 }
 
 

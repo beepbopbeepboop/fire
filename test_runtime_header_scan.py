@@ -846,7 +846,18 @@ def test_every_declaration_is_seen():
     # Box-shaped by the live rule (MojoDict * in, MojoList * out), so box
     # 650 -> 651 and total 1313 -> 1314; `--fix` wrote every quoted figure
     # from the live scan.
-    for header, want in (('fire_runtime.h', 1193),   # --fix writes the live figure
+    # 1193 -> 1199 (2026-12-29, setdefault no-arg/None/double default):
+    # SIX names — the no-arg/None-default setdefault (inserts None, answers
+    # the slot's boxed word) and the double-default setdefault (typed and
+    # boxed-for-unknown-domain), over the str key plus their word-key twins:
+    # `mojo_dict_setdefault_none` / `mojo_dict_setdefault_double` /
+    # `mojo_dict_setdefault_boxed_double` /
+    # `mojo_dict_setdefault_none_kw` / `mojo_dict_setdefault_double_kw` /
+    # `mojo_dict_setdefault_boxed_double_kw`. All six are box-shaped by the
+    # live rule (the `MojoDict *` receiver crosses as a box), so box 651 ->
+    # 657 and total 1314 -> 1320, the word figure unmoved; `--fix` wrote every
+    # quoted figure from the live scan.
+    for header, want in (('fire_runtime.h', 1199),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
     # `MojoList *` parameter), the box-shaped sibling of the int/str/double

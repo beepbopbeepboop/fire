@@ -9443,8 +9443,10 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
     key_type, key_val, key_is_bytes = _dict_key_probe(gen, _sd_kt, _sd_kv, args[0])
     if len(args) >= 2:
         dt, dv = gen.lower_expr(args[1])
+        _none_default = gen._is_none_literal(args[1])
     else:
         dt, dv = 'int64_t', '0'
+        _none_default = True
     if key_is_bytes:
         # bytes keys live in their own dict key domain — see
         # _DictSlot.keykind. `_char_to_cstr` would have cast the
@@ -9454,13 +9456,41 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
         return 'int64_t', gen._call_expr(
             'int64_t', 'mojo_dict_setdefault_bytes_int',
             [('MojoDict *', ov), ('MojoBytes *', key_val), ('int64_t', dv64)])
+    if _none_default:
+        # No-arg / None default: insert None and answer the slot's boxed
+        # word (a None box on miss, the hit's own kind on hit). The boxed
+        # answer keeps a stored None distinct from a stored 0.
+        _sd = gen._call_expr(
+            'int64_t', 'mojo_dict_setdefault_none',
+            [('MojoDict *', ov), (key_type, key_val)])
+        gen._word_mark_boxed(_sd)
+        gen._word_mark_tagged(_sd)
+        gen._word_mark_dyn(_sd)
+        if getattr(gen, '_dict_get_boxed_temps', None) is None:
+            gen._dict_get_boxed_temps = set()
+        gen._dict_get_boxed_temps.add(_as_str(_sd))
+        return 'int64_t', _sd
+    if gimple_ctypes.TypeLattice.is_double(dt):
+        # Double default: insert a kind-1 slot and answer the boxed
+        # double. The boxed answer works for both known- and unknown-
+        # domain dicts and avoids the old int64 truncation of float
+        # defaults.
+        _sd = gen._call_expr(
+            'int64_t', 'mojo_dict_setdefault_boxed_double',
+            [('MojoDict *', ov), (key_type, key_val), ('double', dv)])
+        gen._word_mark_boxed(_sd)
+        gen._word_mark_tagged(_sd)
+        gen._word_mark_dyn(_sd)
+        if getattr(gen, '_dict_get_boxed_temps', None) is None:
+            gen._dict_get_boxed_temps = set()
+        gen._dict_get_boxed_temps.add(_as_str(_sd))
+        return 'int64_t', _sd
     if gimple_ctypes.TypeLattice.is_cstr(dt):
         return 'char *', gen._call_expr(
             'char *', 'mojo_dict_setdefault_str',
             [('MojoDict *', ov), (key_type, key_val), ('char *', dv)])
-    if (not gen._dict_val_is_known(ov) and len(args) >= 2
-            and gimple_ctypes.TypeLattice.is_int_word_or_bool(dt)
-            and not gen._is_none_literal(args[1])):
+    if (not gen._dict_val_is_known(ov)
+            and gimple_ctypes.TypeLattice.is_int_word_or_bool(dt)):
         # An UNOBSERVED dict's scalar-default setdefault (the unknown-domain
         # conflation bug, doc deleted with the fix): the typed spelling below answers the RAW slot
         # word, and a stored None's raw word IS 0 -- conflated with the integer
@@ -9498,7 +9528,7 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
         _elem_put(gen, typed, gen._elem_types.get(dv, gen._elem_types.get(_gmm_as_str(raw))))
         return dt, typed
     if len(args) >= 2 and gimple_ctypes.TypeLattice.is_int_word_or_bool(dt) \
-            and not gen._is_none_literal(args[1]):
+            and not _none_default:
         _mark_int_dict_read(gen, ov, gen._dict_val_of(ov), raw)
     return 'int64_t', raw
 
