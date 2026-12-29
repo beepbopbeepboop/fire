@@ -2524,11 +2524,19 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # (CODEGEN_none_literal_unboxed_positions remainders 1 and 2).
         _box_global_dest = (_will_global_store
                             and _as_str(tname) in getattr(gen, '_box_global_names', ()))
+        # `x = self.d.get(k)` on an int-valued dict: a miss is the None box,
+        # and unwrapping it below would store 0, a value of the dict. The
+        # receiver is a field here, which `tagged_next_bind_name` (a plain
+        # name receiver) does not see.
+        _int_read_bind = (gen._word_is_int_read(v)
+                          and not _will_global_store
+                          and ginf.every_binding_is_dict_read(gen, _as_str(tname)))
         _keep_tagged_box = (gimple_ctypes.TypeLattice.is_word(vtype)
                             and (gen._word_bind_tagged(v)
                                  or _for_copy or _call_tagged or _untyped_elem_box)
                             and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tname, 'int64_t'))
                             and (_call_tagged or _untyped_elem_box or _tern_none_rhs
+                                 or _int_read_bind
                                  or _as_str(tname) in getattr(gen, '_tuple_none_targets', ())
                                  or ginf.tagged_next_bind_name(gen, _as_str(tname))
                                  or ginf.tagged_recv_name(gen, _as_str(tname))

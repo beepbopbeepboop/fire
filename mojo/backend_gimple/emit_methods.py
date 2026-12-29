@@ -9409,6 +9409,9 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
         typed = gen._cast(dt, raw)
         _elem_put(gen, typed, gen._elem_types.get(dv, gen._elem_types.get(_gmm_as_str(raw))))
         return dt, typed
+    if len(args) >= 2 and gimple_ctypes.TypeLattice.is_int_word_or_bool(dt) \
+            and not gen._is_none_literal(args[1]):
+        _mark_int_dict_read(gen, ov, gen._dict_val_of(ov), raw)
     return 'int64_t', raw
 
 
@@ -9600,6 +9603,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         gen._word_mark_boxed(_pt)
         gen._word_mark_tagged(_pt)
         gen._word_mark_dyn(_pt)
+        _mark_int_dict_read(gen, ov, val_type, _pt)
         return 'int64_t', _pt
     if val_known and not _tagged_ok and not dflt_is_none and _dflt_given \
             and _dict_val_domain(val_type) != _dict_val_domain(dflt_ty):
@@ -9710,9 +9714,12 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
             else:
                 _elem_put(gen, t, _nd)
         return val_type, t
-    return val_type, gen._call_expr(
+    _popped = gen._call_expr(
         _rt[1], f'{_pop_base}_{_rt[0]}',
         [('MojoDict *', ov)] + _key_args + [(dflt_ct, dflt_expr)])
+    if not dflt_is_none:
+        _mark_int_dict_read(gen, ov, val_type, _popped)
+    return val_type, _popped
 
 
 def _free_fresh_read_receiver(gen, node, ov: str, method: str, is_dict: bool) -> None:
@@ -9744,6 +9751,16 @@ def _free_fresh_read_receiver(gen, node, ov: str, method: str, is_dict: bool) ->
     gen._rt_void(fn, [ov])
     gen._fresh_vals.discard(ov)
     gen._owned_str_elem_vals.discard(ov)
+
+
+def _mark_int_dict_read(gen, ov: str, val_type: str, word: str) -> None:
+    """Mark `word`, read out of dict `ov`, when the dict is KNOWN to hold ints
+    or bools: its 0 is then the integer and not an absent key
+    (`valueinfo.FLAG_INT_READ`). An unknown value domain is left alone, since
+    such a slot may hold a NULL pointer stored as the word 0."""
+    if (gen._dict_val_is_known(ov) and not gen._dict_val_mixed(ov)
+            and gimple_ctypes.TypeLattice.is_int_word_or_bool(val_type)):
+        gen._word_mark_int_read(word)
 
 
 def _ldm_get(gen, ov: str, args: list) -> tuple:
@@ -9801,6 +9818,14 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
         gen._word_mark_tagged(_gt)
         gen._word_mark_dyn(_gt)
         return 'int64_t', _gt
+    # A literal `None` default on a dict whose values are known scalars is the
+    # no-default read: a miss must be None, and the typed getters below would
+    # spell it 0 (or 0.0), which is a value of the dict.
+    if (default_val is not None and gen._is_none_literal(args[1])
+            and gen._dict_val_is_known(ov) and not gen._dict_val_mixed(ov)
+            and (gimple_ctypes.TypeLattice.is_int_word_or_bool(val_type)
+                 or gimple_ctypes.TypeLattice.is_double(val_type))):
+        default_val = None
     # An int-valued dict with an int default: ONE lookup answers the stored value or the default.
     # The getter-then-test below reads the value 0 as absent, so a stored 0 took the default.
     if (default_val is not None and not key_is_bytes and not gen._is_none_literal(args[0])
@@ -9808,8 +9833,10 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
             and gimple_ctypes.TypeLattice.is_int_word_or_bool(val_type)
             and gimple_ctypes.TypeLattice.is_int_word_or_bool(default_ty)):
         _gdv = gen._to_int64(default_ty, default_val)
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_dict_get_int_or',
-                                         [('MojoDict *', ov), (key_type, key_val), ('int64_t', _gdv)])
+        _got = gen._call_expr('int64_t', 'mojo_dict_get_int_or',
+                              [('MojoDict *', ov), (key_type, key_val), ('int64_t', _gdv)])
+        gen._word_mark_int_read(_got)
+        return 'int64_t', _got
     # The runtime keeps a bytes key in its own domain, so the VALUE
     # accessor has to be the bytes one too — the `_bytes` suffixed
     # helpers are the only ones that probe that domain at all. Pairing
@@ -9856,6 +9883,7 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
         if getattr(gen, '_dict_get_boxed_temps', None) is None:
             gen._dict_get_boxed_temps = set()
         gen._dict_get_boxed_temps.add(_as_str(_boxed))
+        _mark_int_dict_read(gen, ov, val_type, _boxed)
         return 'int64_t', _boxed
     if gen._is_none_literal(args[0]):
         # `d.get(None)`: the None-key entry (keykind 3), which the integer 0

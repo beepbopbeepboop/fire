@@ -7406,6 +7406,10 @@ class GimpleGen:
         self._words.mark_refs_none(name)
     def _word_is_refs_none(self, name: str) -> bool:
         return self._words.is_refs_none(name)
+    def _word_mark_int_read(self, name: str) -> None:
+        self._words.mark_int_read(name)
+    def _word_is_int_read(self, name: str) -> bool:
+        return self._words.is_int_read(name)
     def _word_mark_maybe_none(self, name: str) -> None:
         self._words.mark_maybe_none(name)
     def _word_is_maybe_none(self, name: str) -> bool:

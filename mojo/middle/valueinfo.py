@@ -88,6 +88,11 @@ FLAG_RUNTIME_KINDED = 256  # a container whose slot kinds are known only at
                           # lives on the value as well as in its
                           # `_struct_slot_kinds` row.
 
+FLAG_INT_READ = 512       # a word read out of a dict known to hold ints
+                          # (`.get`/`.pop`/`.setdefault`): a 0 is the stored
+                          # integer, and an absent key or a stored None is the
+                          # shared None box, never the bare 0. `carry` moves it.
+
 
 class ValueInfo:
     """One temp's value facts (see the module docstring).
@@ -270,6 +275,8 @@ class WordFacts:
             _d.flags = _d.flags | FLAG_REFS_NONE
         if (_s.flags & FLAG_MAYBE_NONE) != 0:
             _d.flags = _d.flags | FLAG_MAYBE_NONE
+        if (_s.flags & FLAG_INT_READ) != 0:
+            _d.flags = _d.flags | FLAG_INT_READ
         if (_s.flags & FLAG_STRUCT_UNION) != 0:
             _d.flags = _d.flags | FLAG_STRUCT_UNION
             if _d.kind == KIND_PLAIN or _d.kind == KIND_ERASED:
@@ -413,6 +420,14 @@ class WordFacts:
     def is_refs_none(self, name: str) -> bool:
         _rec = self._info(name, False)
         return _rec is not None and (_rec.flags & FLAG_REFS_NONE) != 0
+
+    def mark_int_read(self, name: str) -> None:
+        _rec = self._info(name, True)
+        _rec.flags = _rec.flags | FLAG_INT_READ
+
+    def is_int_read(self, name: str) -> bool:
+        _rec = self._info(name, False)
+        return _rec is not None and (_rec.flags & FLAG_INT_READ) != 0
 
     def mark_maybe_none(self, name: str) -> None:
         _rec = self._info(name, True)

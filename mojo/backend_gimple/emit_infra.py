@@ -5698,6 +5698,25 @@ def _local_bindings(gen, name) -> list:
     return []
 
 
+def every_binding_is_dict_read(gen, name: str) -> bool:
+    """Whether `name` is a local whose every binding in THIS function is a
+    `.get`/`.pop`/`.setdefault` call or `None`, so a word it holds came out of
+    a dict and follows the dict read's None convention."""
+    if name in cur_func_param_set(gen):
+        return False
+    _binds = _local_bindings(gen, name)
+    for _b in _binds:
+        if _b is None:
+            return False
+        if is_none_literal_expr(_b):
+            continue
+        if not (isinstance(_b, gimple_ctypes.CallExpr)
+                and isinstance(_b.func, gimple_ctypes.MemberExpr)
+                and _as_str(_b.func.member) in ('get', 'pop', 'setdefault')):
+            return False
+    return len(_binds) > 0
+
+
 def cur_func_param_set(gen) -> set:
     """The parameter names of the function being lowered, as a SET.
 

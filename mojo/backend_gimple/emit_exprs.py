@@ -9848,6 +9848,18 @@ def _lbt_struct_store_arm(gen, struct_name: str, member: str, classes: list) -> 
     return 2
 
 
+def _lbt_is_int_dict_read(gen, node, word: str) -> bool:
+    """Whether the compared operand is an int-dict read (`FLAG_INT_READ`). The
+    fact on a NAME is flow-insensitive, so a name also needs every binding to
+    be a dict read or None: another binding could hold a NULL-is-None word."""
+    if not isinstance(node, gimple_ctypes.IdentExpr):
+        return gen._word_is_int_read(_as_str(word))
+    _name = _as_str(node.name)
+    if not (gen._word_is_int_read(_name) or gen._word_is_int_read(_as_str(word))):
+        return False
+    return ginf.every_binding_is_dict_read(gen, _name)
+
+
 def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_node, rt: str, rv: str) -> tuple[str, str] | None:
     """x == None / is None on a boxed or tagged word: the answer is the box kind, which the plain word compare cannot see.
 
@@ -9876,6 +9888,15 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _dres = gen._new_temp('_Bool')
         build.assign(gen, f'{_dres}', f'{_dis_none} {"!= 0" if op in ("==", "is") else "== 0"}')
         return '_Bool', _dres
+    # A word read out of an int-valued dict (`d.get(k)`): absent and None are
+    # the shared box, so only the box kind answers. The `== 0` half of the
+    # union below read a stored 0 as None.
+    if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
+            and _lbt_is_int_dict_read(gen, _other_node, _other)):
+        _ir_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
+        _ires = gen._new_temp('_Bool')
+        build.assign(gen, f'{_ires}', f'{_ir_none} {"!= 0" if op in ("==", "is") else "== 0"}')
+        return '_Bool', _ires
     # A for-loop target over a tagged generator (`for v in g()`) holds the
     # loop's box in `_boxed_vals` but is not in `_tagged_word_vals`; the
     # per-name rule `tagged_for_target_name` is what says every value the
