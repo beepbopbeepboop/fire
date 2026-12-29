@@ -492,6 +492,9 @@ def _emit_boxed_slot_bind(gen, cvn: str, ptr: str, idx: str) -> None:
     gen._word_mark_boxed(cvn)
     gen._word_mark_boxed_container(cvn)
     gen._word_mark_maybe_none(cvn)
+    # A rebind ends what an earlier assignment said the word holds: kept, a
+    # `char *` record cast the box itself to a string (`'G.' + fn`).
+    gen._actual_types.pop(_as_str(cvn), None)
     gen._copy(f"{cvn}", f"{_raw}")
 
 
