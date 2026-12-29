@@ -14936,9 +14936,11 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
             'func': 'int64_t',
             'args': 'MojoList *',
             'kwargs': 'MojoList *',
-            'comptime_args': 'int64_t',
         'line': 'int64_t',
         'col': 'int64_t',
+            # After `line`/`col`, as the dataclass declares it: this order is
+            # the field order the compiled compiler's `.ast` repr prints.
+            'comptime_args': 'int64_t',
         }
         self.struct_field_types['BinaryOp'] = {
             'op': 'char *',
