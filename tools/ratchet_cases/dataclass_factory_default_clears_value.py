@@ -1,5 +1,5 @@
 # `field(default_factory=list)`: each instance gets its own empty list. The
-# compiler clears the fieldx27s written default while desugaring.
+# compiler clears the field's written default while desugaring.
 from dataclasses import dataclass, field
 
 
