@@ -2411,8 +2411,13 @@ MojoDict   *mojo_sys_modules(void);
  * registers per-name get/set accessors over its OWN globals, and
  * `sys.modules[name]` answers a handle whose attribute reads and writes
  * reach those live cells (the `_wm.filters` contract in Lib/_py_warnings.py).
- * Declared here, with the MojoDict API, because the registry returns one. */
-void        mojo_register_module_object(const char *name,
+ * `path` is the module's own source file as the compiler resolved it at
+ * build time (NULL when no source is known): it is what the handle's repr
+ * spells CPython's ` from '<source path>'` qualifier from -- for a compiled
+ * module the compile-time source file is the only "loaded from" there ever
+ * was. Declared here, with the MojoDict API, because the registry returns
+ * one. */
+void        mojo_register_module_object(const char *name, const char *path,
                                         int (*get)(char *, int64_t *),
                                         int (*set)(char *, int64_t));
 int         mojo_is_module_object(int64_t w);

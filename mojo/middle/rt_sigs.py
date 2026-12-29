@@ -1039,7 +1039,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_register_listsub_data': ['void', 'int64_t', 'void *'],
     'mojo_register_listsub_owner': ['void', 'int64_t', 'int64_t'],
     'mojo_register_module_global': ['void', 'char *', 'char *', 'void *', 'int64_t'],
-    'mojo_register_module_object': ['void', 'char *', '<fn> *', '<fn> *'],
+    'mojo_register_module_object': ['void', 'char *', 'char *', '<fn> *', '<fn> *'],
     'mojo_register_setattr_dispatch': ['void', '<fn> *'],
     'mojo_register_struct_alloc': ['void', 'int64_t', 'void *'],
     'mojo_register_struct_repr': ['void', '<fn> *'],

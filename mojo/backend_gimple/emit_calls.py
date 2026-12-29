@@ -16258,6 +16258,60 @@ def _callee_is_fnptr_value(gen, fname_raw: str) -> bool:
         and fname_raw not in gen.func_return_types)
 
 
+def _bound_func_callee(gen, node) -> str | None:
+    """The function NAME this call's callee value is monomorphically bound to
+    (`infra_infer.monomorphic_func_value_bindings`), or None when the compile
+    cannot prove a single callee.
+
+    The binding is keyed by the ENCLOSING function's own name and the callee
+    value's source name (a nested dict — a tuple key hashes by heap address
+    once self-hosted), so a chained callee (`factory()(5)`, no IdentExpr)
+    and a binding consumed inside a NESTED def (a lifted closure's current
+    name is the lifted one) both answer None -- today's unknown-kind answer.
+    A `.get()` miss answers an int word once self-hosted, so every read is a
+    falsy test, never `is None`.
+    """
+    if not isinstance(node.func, gimple_ctypes.IdentExpr):
+        return None
+    _tbl = getattr(gen, '_bound_func_values', None) or {}
+    _per = _tbl.get(_as_str(gen.current_func_name))
+    if not _per:
+        return None
+    _b = _per.get(_as_str(node.func.name))
+    return _b if _b else None
+
+
+def _mark_bound_fnptr_result(gen, t: str, callee: str) -> None:
+    """Mark an indirect-call result temp with the bound callee's return facts
+    -- the same word marks the direct-call path gives a call to it (the
+    `_emit_named_call` word block, in its order): a mixed return slot is the
+    tagged box, a struct-union slot the union mark, a proven plain-int callee
+    the int_word mark the `is None` fold answers on, a refs-only slot the
+    refs-none mark, a pass-through-None slot the maybe-none mark. A bound
+    callee that proves nothing keeps the unknown-kind dyn this path answers
+    today."""
+    if callee in getattr(gen, '_ret_may_hold_mixed', ()):
+        gen._word_mark_boxed(t)
+        gen._word_mark_tagged(t)
+        if gen._multi_kind_return_funcs.get(callee):
+            gen._word_mark_boxed_container(t)
+        return
+    if callee in getattr(gen, '_ret_struct_union', ()):
+        gen._word_mark_struct_union(t)
+        return
+    if (callee not in getattr(gen, '_ret_refs_names', ())
+            and _callee_returns_plain_int(gen, callee)):
+        gen._word_mark_int_word(t)
+        return
+    if callee in getattr(gen, '_ret_refs_names', ()):
+        gen._word_mark_refs_none(t)
+        return
+    if callee in getattr(gen, '_ret_may_be_none', ()):
+        gen._word_mark_maybe_none(t)
+        return
+    gen._word_mark_dyn(t)
+
+
 def _lower_fnptr_call(gen, fname_raw: str, var_ctype: str,
                       node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Emit a call through a function pointer stored in a local/captured variable.
@@ -16511,7 +16565,13 @@ def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         return gmp._mutator_none_value(gen)
     if gimple_ctypes.TypeLattice.is_word(ret_type):
-        gen._word_mark_dyn(raw_t)
+        # The same bound-callee facts as the arity-based twin: a spread
+        # argument list does not change what the callee RETURNS.
+        _bnd = _bound_func_callee(gen, node)
+        if _bnd is not None:
+            _mark_bound_fnptr_result(gen, raw_t, _bnd)
+        else:
+            gen._word_mark_dyn(raw_t)
     return 'int64_t', raw_t
 
 
@@ -16756,8 +16816,18 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         # funcs/17 regressed before this). Unbox, keeping the old contract.
         _unb = gen._rt_call('int64_t', 'mojo_box_int', [f"{raw_t}"])
         return '_Bool', gen._cast('_Bool', _unb)
+    _bnd_callee = _bound_func_callee(gen, node)
     if gimple_ctypes.TypeLattice.is_word(ret_type):
-        if _as_str(fp_raw) in getattr(gen, '_callable_tagged', ()):
+        if _bnd_callee is not None:
+            # The callee value is monomorphically bound to a function of this
+            # compile: the result carries THAT callee's return facts, the same
+            # marks a direct call to it would (the indirect-call callee name
+            # of the selfhost-workarounds doc's item-5 remainder). Without
+            # it the word kept the unknown-kind answer below, and the
+            # `is None` question fell to the word compare -- an integer 0
+            # read as None.
+            _mark_bound_fnptr_result(gen, raw_t, _bnd_callee)
+        elif _as_str(fp_raw) in getattr(gen, '_callable_tagged', ()):
             # Stage 5c: the callee's lifted body returns a scalar beside None,
             # so the word is a tagged box (None on one path), not an unknown
             # plain word.
@@ -16794,7 +16864,15 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         if gimple_ctypes.TypeLattice.is_double(_cpt):
             return 'double', gen._call_expr('double', 'mojo_box_double', [('int64_t', raw_t)])
         if not gimple_ctypes.TypeLattice.is_void(_cpt):
-            return _cpt, gen._cast(_cpt, raw_t)
+            _ct_t = gen._cast(_cpt, raw_t)
+            # The cast mints a fresh temp, and the bound callee's marks (applied
+            # to raw_t above) do not travel through it: a default-bound
+            # parameter (`def show(fn=pick)`) would lose them exactly where
+            # its return type IS known. Re-apply them to the cast temp.
+            if (_bnd_callee is not None
+                    and gimple_ctypes.TypeLattice.is_word(_cpt)):
+                _mark_bound_fnptr_result(gen, _ct_t, _bnd_callee)
+            return _cpt, _ct_t
     _cap_api = (getattr(gen, '_callable_param_gen_api', None) or {}).get(fp_raw)
     if _cap_api is not None:
         _gen_t = gen._cast('MojoGenerator *', raw_t)
