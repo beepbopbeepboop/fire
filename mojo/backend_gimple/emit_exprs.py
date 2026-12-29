@@ -11481,10 +11481,13 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # literal, so no `os.environ` rewrite ever fired in the binary.
     if (op in ('==', '!=')
             and (gimple_ctypes.TypeLattice.is_word(lt) or gimple_ctypes.TypeLattice.is_word(rt))
-            # The other side must be INTEGER-ish: `word == 0`, `word == flag`.
-            # A word against a `char *` / double keeps its own arm below, whose
-            # rules are the string/float ones.
-            and (gimple_ctypes.TypeLattice.is_c_int(lt)
+            # The other side must be INTEGER-ish (`word == 0`, `word == flag`)
+            # or a word too (`left == right` over two untyped parameters, which
+            # compared two equal strings' addresses). A word against a `char *`
+            # / double keeps its own arm below, whose rules are the string/float
+            # ones.
+            and ((gimple_ctypes.TypeLattice.is_word(lt) and gimple_ctypes.TypeLattice.is_word(rt))
+                 or gimple_ctypes.TypeLattice.is_c_int(lt)
                  or gimple_ctypes.TypeLattice.is_bool(lt)
                  or gimple_ctypes.TypeLattice.is_c_int(rt)
                  or gimple_ctypes.TypeLattice.is_bool(rt))
