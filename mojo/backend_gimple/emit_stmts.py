@@ -1969,14 +1969,16 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         try:
             _ct_target = _as_str(node.target.name) if hasattr(node.target, 'name') else _as_str(node.target)
             _ctv = gen._eval_const(node.value)
-            # A zero is not recorded: self-built, `_eval_const`'s 0 reads as its
-            # None. Either way the previous record of this local is stale.
-            if isinstance(_ctv, (int, float)) and _ctv == 0:
-                _ctv = None
-            if _ctv is None and _ct_target in getattr(gen, '_comptime_propagated', ()):
+            # Only a string or a truthy value is recorded. Self-built, a folded
+            # zero and "did not fold" are the same word, so no test may tell them
+            # apart. And `_ctv` is never rebound to None: that makes the
+            # compiled `is not None` take the raw 0 of "did not fold" for a
+            # value, and every such local was then recorded as 0.
+            _record = isinstance(_ctv, str) or bool(_ctv)
+            if not _record and _ct_target in getattr(gen, '_comptime_propagated', ()):
                 del gen._comptime_vals[_ct_target]
                 gen._comptime_propagated.discard(_ct_target)
-            if _ctv is not None:
+            if _record:
                 if hasattr(gen, '_comptime_vals'):
                     if isinstance(_ctv, str):
                         if hasattr(gen, '_comptime_str_names'):
@@ -1999,7 +2001,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     _rhs_name = _as_str(_rhs.name)
                     if hasattr(gen, '_comptime_vals') and _rhs_name in gen._comptime_vals:
                         _aliased = gen._comptime_vals[_rhs_name]
-                        if _aliased is not None:
+                        if isinstance(_aliased, str) or bool(_aliased):
                             gen._comptime_vals[_ct_target] = _aliased
                             # Same record for the alias copy: `_ct_target` is
                             # a runtime local too, whatever value it copied.
