@@ -3279,7 +3279,7 @@ def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 
                 return _raw
     return ()
 
-def _module_attr_module(gen, module: str, attr: str):
+def _module_attr_module(gen, module: str, attr: str) -> str:
     """The MODULE ref that `module`'s own namespace binds `attr` to, or
     None when `attr` is not a module binding of `module`.
 
@@ -3363,7 +3363,7 @@ def _module_attr_module(gen, module: str, attr: str):
                     return _ref
     return None
 
-def resolve_module_attr_ref(gen, base_ref: str, attr: str):
+def resolve_module_attr_ref(gen, base_ref: str, attr: str) -> str:
     """The module ref that `base_ref` binds `attr` to, registered in this
     generation unit as a module namespace, or None.
 
@@ -3382,11 +3382,16 @@ def resolve_module_attr_ref(gen, base_ref: str, attr: str):
     entry with `return_type: 'unknown'` is the exact module-marker shape
     `_gen_stmt_ImportStmt` writes, and the imported-symbol stub pass skips
     that shape.
+
+    The `-> str` on this and on `_module_attr_module` is load-bearing: an
+    unannotated `str | None` return is a tagged BOX compiled, and the box went
+    into the re-dispatched `IdentExpr.name`, which matched no module alias
+    (`python_objects.R.EXCEPTIONS` read the placeholder 0).
     """
     try:
-        ref = gen._module_attr_module(base_ref, attr)
+        ref: str = _as_str(gen._module_attr_module(base_ref, attr))
     except Exception:
-        ref = None
+        ref = ''
     if not ref:
         return None
     if ref not in gen._module_alias_names:

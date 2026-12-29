@@ -17157,8 +17157,8 @@ def _bind_star_callee_spread(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
     Called from both dispatch points inside `_expand_sole_spread_into_fixed_slots`
     (the early route for any spread, and the late route after the fixed-arity
     checks), so the layout lookup lives in one place."""
-    _kwslot_x = gen._func_kwargs_slot.get(fname)
-    if _kwslot_x is None:
+    _kwslot_x = gen._func_kwargs_slot.get(fname, -1)
+    if _kwslot_x < 0:
         _kwslot_x = gen._func_kwargs_slot.get(fname_raw, -1)
     _layout_n = _kwslot_x + 1 if _kwslot_x >= 0 else len(expected_params)
     _layout_x = _callee_slot_layout(gen, fname_raw, _layout_n)
@@ -17443,8 +17443,8 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         # below is only for a callee with NO kwargs slot (fixed arity),
         # which is the shape that change was fixing. `_func_kwargs_slot`
         # is the record (the `_bind_star_callee_spread` lookup above).
-        _kwslot_decl = gen._func_kwargs_slot.get(fname)
-        if _kwslot_decl is None:
+        _kwslot_decl = gen._func_kwargs_slot.get(fname, -1)
+        if _kwslot_decl < 0:
             _kwslot_decl = gen._func_kwargs_slot.get(fname_raw, -1)
         if _kwslot_decl >= 0:
             return arg_pairs
@@ -18038,15 +18038,15 @@ def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
     """
     if not (getattr(node, 'args', None) and arg_pairs):
         return []
-    _kwslot = gen._func_kwargs_slot.get(fname)
-    if _kwslot is None:
+    _kwslot = gen._func_kwargs_slot.get(fname, -1)
+    if _kwslot < 0:
         _kwslot = gen._func_kwargs_slot.get(fname_raw, -1)
     if _kwslot < 0:
         return []
-    _vslot = gen._func_vararg_slot.get(fname)
-    if _vslot is None:
-        _vslot = gen._func_vararg_slot.get(fname_raw)
-    if _vslot is None:
+    _vslot = gen._func_vararg_slot.get(fname, -1)
+    if _vslot < 0:
+        _vslot = gen._func_vararg_slot.get(fname_raw, -1)
+    if _vslot < 0:
         return []
     # `lower_call_args` expands a `*<literal>` into ONE PAIR PER ELEMENT, so
     # the node -> pair mapping is a span per argument node, not 1:1.
@@ -19240,8 +19240,8 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     (`funcs/26_kwargs_sorted_items`). Guarded on the forwarded dict being
     EXACTLY at the kwargs slot, so a literal keyword that names a fixed
     parameter is still bound to that parameter by the padding path."""
-    _kwslot_for_pack = gen._func_kwargs_slot.get(fname)
-    if _kwslot_for_pack is None:
+    _kwslot_for_pack = gen._func_kwargs_slot.get(fname, -1)
+    if _kwslot_for_pack < 0:
         _kwslot_for_pack = gen._func_kwargs_slot.get(fname_raw, -1)
     if (call_has_spread and kwarg_dict and _kwslot_for_pack >= 0
             and len(arg_pairs) == _kwslot_for_pack + 1
@@ -20015,8 +20015,8 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
     # MojoDict (see _func_kwargs_slot). `f(**d)` forwarding is a
     # different shape — the parser flattens the spread into a single
     # positional arg, so it never reaches this padding loop.
-    _kw_slot = gen._func_kwargs_slot.get(fname)
-    if _kw_slot is None:
+    _kw_slot = gen._func_kwargs_slot.get(fname, -1)
+    if _kw_slot < 0:
         _kw_slot = gen._func_kwargs_slot.get(fname_raw, -1)
     # `f(a, b, **fwd)` forwarding shape: `fwd` already landed as the
     # LAST arg_pairs entry (a real MojoDict*, not literal kwargs --
@@ -21463,8 +21463,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # twice (`f(g(), **d)` called `g` twice).
     _spread_bound = None
     if _call_has_double_star_spread(node):
-        _sb_kwslot = gen._func_kwargs_slot.get(fname)
-        if _sb_kwslot is None:
+        _sb_kwslot = gen._func_kwargs_slot.get(fname, -1)
+        if _sb_kwslot < 0:
             _sb_kwslot = gen._func_kwargs_slot.get(fname_raw, -1)
         _spread_bound = _try_lower_call_with_dict_spreads(
             gen, node, fname, fname_raw,
