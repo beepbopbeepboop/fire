@@ -507,6 +507,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_exc_msg_set': ['void', 'char *'],
     'mojo_exc_new': ['MojoExc *', 'int64_t', 'char *', 'MojoList *'],
     'mojo_exc_obj_get': ['void *'],
+    'mojo_exc_obj_or_msg': ['void *'],
     'mojo_exc_obj_set': ['void', 'void *'],
     'mojo_exc_pending_get': ['int'],
     'mojo_exc_pending_set': ['void', 'int'],

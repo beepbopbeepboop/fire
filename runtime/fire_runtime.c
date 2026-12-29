@@ -1064,6 +1064,14 @@ char *mojo_exc_msg_get(void) { return _mojo_exc_msg ? _mojo_exc_msg : ""; }
 void *_mojo_exc_obj = NULL;
 void mojo_exc_obj_set(void *obj) { _mojo_exc_obj = obj; }
 void *mojo_exc_obj_get(void) { return _mojo_exc_obj; }
+/* What `except Exception as e` binds as its text. An exception class with
+ * fields is raised as the instance (a typed handler reads it); read as a
+ * string that is its raw header bytes, so the text is the recorded message. */
+void *mojo_exc_obj_or_msg(void) {
+    if (_mojo_exc_obj && mojo_is_struct_instance((int64_t)(intptr_t)_mojo_exc_obj))
+        return mojo_exc_msg_get();
+    return _mojo_exc_obj;
+}
 
 /* The type tag of an exception raised WITHOUT a message (`raise StopIteration`,
  * a list iterator's exhaustion, a generator's). Its text is the empty string

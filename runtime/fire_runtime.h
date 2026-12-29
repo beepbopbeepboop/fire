@@ -988,6 +988,7 @@ char *mojo_exc_msg_get(void);
 extern void *_mojo_exc_obj;
 void        mojo_exc_obj_set(void *obj);
 void *      mojo_exc_obj_get(void);
+void *      mojo_exc_obj_or_msg(void);
 
 /* Exception type tag (see fire_runtime.c for the dispatch rationale). */
 extern int64_t _mojo_exc_type;
