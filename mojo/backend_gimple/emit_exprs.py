@@ -6076,7 +6076,7 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                 from mojo.backend_gimple.emit_stmts import _list_store_suffix, _note_list_store_kinds
                 elem = gen._elem_of(obj_v)
                 suf  = _list_store_suffix(gen, vtype, elem, vv)
-                idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+                idx64 = ginf.index_int64(gen, idx_v)
                 ev_cast = gen._cast_for_list(vtype, vv, suf)
                 _note_list_store_kinds(gen, obj_v, elem, vtype, vv, suf)
                 gen._rt_void(f"mojo_list_set_{suf}", [obj_v, idx64, ev_cast])
@@ -13942,7 +13942,7 @@ def _lower_mlir_mem(gen, kind: str, arg_pairs: list) -> tuple[str, str]:
     et = gimple_ctypes._elem_type(pt)
     cn = gimple_ctypes._c_id(et)
     gen._ptr_helpers_needed.add(et)
-    idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+    idx64 = ginf.index_int64(gen, iv)
     addr = gen._rt_call(pt, f"_mojo_at_{cn}", [f"{pv}", idx64])
     return pt, addr
 

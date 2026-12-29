@@ -11549,7 +11549,10 @@ def _known_field_elem_type(gen, member: str) -> str | None:
     """Element C type of `member` when it is a container field whose element
     type is recorded identically by every struct that has one — the
     `_known_field_type` treatment ONE LEVEL DOWN, for a boxed receiver whose
-    own struct isn't statically known.
+    own struct isn't statically known. A list field with NO recorded element
+    type (`CallExpr.args: list` beside `Ex.args: list[Ex]`) disagrees too:
+    the receiver may be that struct, and reading its elements through the
+    other's layout loads the wrong offset.
 
     Without this a boxed `node.methods` resolved to `MojoList *` (via
     `_known_field_type`) but with NO element type, so `for m in node.methods:`
@@ -11563,9 +11566,15 @@ def _known_field_elem_type(gen, member: str) -> str | None:
             _v = _fm[member]
             if _v not in _ets:
                 _ets.append(_v)
-    if len(_ets) == 1:
-        return _ets[0]
-    return None
+    if len(_ets) != 1:
+        return None
+    for _sn in gen.struct_field_types:
+        _ft: dict = gen.struct_field_types[_sn]
+        if member in _ft and _ft[member] == 'MojoList *':
+            _em: dict = gen._field_elem_types.get(_sn, {})
+            if member not in _em:
+                return None
+    return _ets[0]
 
 
 def _known_field_nested_elem_type(gen, member: str) -> str | None:
@@ -11730,6 +11739,15 @@ def struct_instance_truthiness(gen, sn: str, ctype: str, val: str):
             return _b
         return gen._ensure_bool_cond(_ret, _call)
     return None
+
+
+def index_int64(gen, val: str) -> str:
+    """`val` as a sequence index, in an `int64_t` temp. An int word may be a
+    box (the tagged read of a zero in a tuple), whose address is not the
+    index."""
+    if gen._word_may_be_box(val):
+        return _to_int64(gen, 'int64_t', val)
+    return gen._new_val('int64_t', f"(int64_t) {val}")
 
 
 def _to_int64(gen, ctype: str, val: str) -> str:

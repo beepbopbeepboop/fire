@@ -1287,6 +1287,7 @@ int     mojo_re_getattr_ex(int64_t obj, char *name, int64_t *out);  /* 1 = answe
 int64_t mojo_listiter_new(MojoList *l);   /* iter(<list>) that escapes into a call: a {list, position} iterator word */
 int     mojo_is_listiter(int64_t v);
 int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt);   /* next(x[, d]) on a word: a noted generator handle */
+int64_t mojo_next_iter_word(int64_t w, int has_default, int64_t dflt);  /* next(iter(word)[, d]) */
 int64_t mojo_getitem_word(int64_t w, int64_t i);   /* list element / string character of an unknown-kind word */
 void    mojo_chain_extend(MojoList *dst, int64_t src);   /* itertools.chain, one argument */
 int64_t mojo_add_words(int64_t a, int64_t b);   /* str+str concatenates, else integer add */
@@ -1729,6 +1730,7 @@ int mojo_list_contains_none(MojoList *l);
  * definitions. */
 int mojo_list_contains_value(MojoList *l, int64_t v);
 int64_t mojo_list_index_value(MojoList *l, int64_t v);
+int64_t mojo_list_index_word(MojoList *l, int64_t w);
 int64_t mojo_list_count_value(MojoList *l, int64_t v);
 void mojo_list_remove_value(MojoList *l, int64_t v);
 /* `l.count(x)` — occurrence COUNT, not membership; see each definition.

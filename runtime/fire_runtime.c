@@ -15334,6 +15334,8 @@ void mojo_set_add_int(MojoSet *s, int64_t v)
 
 void mojo_set_add_str(MojoSet *s, char *v)
 {
+    /* A NULL `char *` is the value None (`str | None`), not the empty str. */
+    if (!v) { mojo_set_add_none(s); return; }
     if (s->used * 2 >= s->cap) _set_grow(s);
     int64_t idx = _set_slot_str(s, v);
     if (idx < 0) { _set_grow(s); idx = _set_slot_str(s, v); }
@@ -15486,6 +15488,7 @@ void mojo_set_discard_int(MojoSet *s, int64_t v)
 void mojo_set_discard_str(MojoSet *s, char *v)
 {
     if (!s) return;
+    if (!v) { mojo_set_discard_none(s); return; }
     int64_t idx = _set_slot_str(s, v);
     if (idx < 0 || s->slots[idx].tag != 1) return;
     _set_erase_slot(s, idx);
@@ -15569,6 +15572,7 @@ int mojo_set_contains_int(MojoSet *s, int64_t v)
 int mojo_set_contains_str(MojoSet *s, char *v)
 {
     if (!s) return 0;
+    if (!v) return mojo_set_contains_none(s);
     int64_t idx = _set_slot_str(s, v);
     return idx >= 0 && s->slots[idx].tag == 1;
 }
@@ -21700,6 +21704,9 @@ int64_t mojo_sub_words(int64_t a, int64_t b)
      * CPython's TypeError. */
     if (mojo_word_is_text(a) || mojo_word_is_text(b))
         mojo_raise_type_error(_mojo_arith_type_error_msg("-", a, b));
+    if (mojo_is_registered_set(a) && mojo_is_registered_set(b))
+        return (int64_t)(intptr_t)mojo_set_difference(
+            (MojoSet *)(intptr_t)a, (MojoSet *)(intptr_t)b);
     {
         int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
         int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
@@ -22153,6 +22160,15 @@ static MojoBigInt *_bi_bit_op_bi(const MojoBigInt *a, const MojoBigInt *b, int o
 
 static int64_t _bi_bit_word(int64_t a, int64_t b, int op, char opname)
 {
+    /* Two sets held as words (`d['k'] | d['j']`): the set operator. */
+    if (mojo_is_registered_set(a) && mojo_is_registered_set(b)) {
+        MojoSet *sa = (MojoSet *)(intptr_t)a, *sb = (MojoSet *)(intptr_t)b;
+        MojoSet *r = op == 0 ? mojo_set_intersection(sa, sb)
+            : op == 1 ? mojo_set_union(sa, sb)
+            : mojo_set_union(mojo_set_difference(sa, sb),
+                             mojo_set_difference(sb, sa));
+        return (int64_t)(intptr_t)r;
+    }
     int64_t ua = 0, ub = 0;
     int ka = _bi_bit_operand(a, &ua);
     int kb = _bi_bit_operand(b, &ub);
@@ -25234,6 +25250,30 @@ int64_t mojo_list_index_none(MojoList *l) {
         if (mojo_list_slot_kind(l, i) == 'n') return i;
     }
     return -1;
+}
+
+/* `list.index(w)` for an `int64_t` WORD of unknown kind: the same
+ * classification as mojo_list_contains_word, so `x in l` and `l.index(x)`
+ * agree. Comparing the word as an integer missed every equal string held at
+ * another address. */
+int64_t mojo_list_index_word(MojoList *l, int64_t w)
+{
+    if (!l) return -1;
+    if (_range_is_lazy_ptr(l)) return _range_index_of_word(l, w);
+    if (mojo_is_str_box(w))
+        return mojo_list_index_str(l, (char *)(intptr_t)mojo_str_box_word(w));
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'n') return mojo_list_index_none(l);
+        if (bx->kind == 'd')
+            return mojo_list_index_double(l, mojo_double_from_bits(bx->bits));
+        w = bx->bits;
+    }
+    if (mojo_boxed_is_str(w)) {
+        int64_t at = mojo_list_index_str(l, (char *)(intptr_t)w);
+        if (at >= 0) return at;
+    }
+    return mojo_list_index_int(l, w);
 }
 /* Missing stubs for imported modules */
 /* tokenize is provided by compiled mojo_compiler code, not the runtime */
@@ -34112,6 +34152,27 @@ int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
         return 0;
     }
     return _gen_sig_value(sg, h, 0);
+}
+
+/* `next(iter(w))`: `iter` on a word is the word itself, so a list or set held
+ * that way has no position to step; its first element is the answer. */
+int64_t mojo_next_iter_word(int64_t w, int has_default, int64_t dflt)
+{
+    int64_t u = mojo_box_word(w);
+    MojoList *l;
+    if (mojo_is_registered_set(u))
+        l = mojo_set_to_list((MojoSet *)(intptr_t)u);
+    else if (mojo_is_registered_list(u))
+        l = (MojoList *)(intptr_t)u;
+    else
+        return mojo_next_word(w, has_default, dflt);
+    if (mojo_list_len(l) == 0) {
+        if (has_default) return dflt;
+        mojo_exc_set_empty(_MOJO_EXC_TAG_STOPITERATION);
+        mojo_raise();
+        return 0;
+    }
+    return mojo_box_word(mojo_list_get_boxed(l, 0));
 }
 
 /* ── csv.reader (tabled foreign callable) ────────────────────────────── */

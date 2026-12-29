@@ -3803,7 +3803,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         if gimple_ctypes.TypeLattice.is_list(ot):
             elem = gen._elem_of(obj_v)
             suf  = _list_store_suffix(gen, vtype, elem, v)
-            idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+            idx64 = ginf.index_int64(gen, idx_v)
             ev_cast = gen._cast_for_list(vtype, v, suf)
             _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
             gen._rt_void(f"mojo_list_set_{suf}", [f"{obj_v}", f"{idx64}", ev_cast])
@@ -3811,7 +3811,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # `ba[i] = v` — bytearray element store (bytes is immutable in
             # Python, but the C type is shared; a store to a genuine
             # `bytes` value is a TypeError real code never reaches).
-            idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+            idx64 = ginf.index_int64(gen, idx_v)
             v64 = gen._to_int64(vtype, v)
             gen._rt_void('mojo_bytearray_setitem', [f"{obj_v}", idx64, v64])
         elif gimple_ctypes.TypeLattice.is_dict(ot):
@@ -4728,7 +4728,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
         if gimple_ctypes.TypeLattice.is_list(ot):
             elem = gen._elem_of(obj_v)
             suf  = _list_store_suffix(gen, vtype, elem, v)
-            idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+            idx64 = ginf.index_int64(gen, idx_v)
             # The cast the AssignStmt arm applies: the suffix now follows
             # the VALUE's kind, so a raw result temp of another C type
             # (a double result into an int list, a word result) must
@@ -4790,7 +4790,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
                 elem = gen._elem_of(obj_v)
                 suf = _list_store_suffix(gen, vtype, elem, v)
-                idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+                idx64 = ginf.index_int64(gen, idx_v)
                 ev_cast = gen._cast_for_list(vtype, v, suf)
                 _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
                 gen._rt_void(f"mojo_list_set_{suf}", [lp, idx64, ev_cast])
@@ -4829,7 +4829,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 elem_t = gimple_ctypes._elem_type(ot)
                 cn = gimple_ctypes._c_id(elem_t)
                 gen._ptr_helpers_needed.add(elem_t)
-                idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+                idx64 = ginf.index_int64(gen, idx_v)
                 ptr_t = gen._cast(ot, f"{obj_v}")
                 addr = gen._rt_call(ot, f"_mojo_at_{cn}", [f"{ptr_t}", idx64])
                 v_cast = gen._new_temp(elem_t)
@@ -7718,7 +7718,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
             if gimple_ctypes.TypeLattice.is_list(ot):
                 elem = gen._elem_of(obj_v)
                 suf  = _list_store_suffix(gen, vtype, elem, v)
-                idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+                idx64 = ginf.index_int64(gen, idx_v)
                 ev_cast = gen._cast_for_list(vtype, v, suf)
                 _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
                 gen._rt_void(f"mojo_list_set_{suf}", [obj_v, f"{idx64}", ev_cast])
@@ -7765,7 +7765,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                     elem_t = gimple_ctypes._elem_type(ot)
                     cn = gimple_ctypes._c_id(elem_t)
                     gen._ptr_helpers_needed.add(elem_t)
-                    idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+                    idx64 = ginf.index_int64(gen, idx_v)
                     ptr_t = gen._cast(ot, obj_v)
                     addr = gen._rt_call(ot, f"_mojo_at_{cn}", [f"{ptr_t}", f"{idx64}"])
                     v_cast = gen._new_temp(elem_t)

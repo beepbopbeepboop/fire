@@ -435,6 +435,7 @@ from mojo.middle.types import (
     _compute_exc_descendants, _unpack_target_leaf_names, _declared_vars_body,
     dispatch_table_global_ctype, _tuple_cname,
 )
+from mojo.middle.global_ctypes import reset_dispatch_homonyms, note_global_container
 from mojo.middle.solvers import (
     _find_idents, _scan_for_escaping, _find_escaping, EscapeAnalyzer,
     LayoutSolver, DispatchTable, DispatchPattern, DispatchSolver,
@@ -4633,6 +4634,7 @@ class GimpleGen:
         'mojo_class_getattr':  ('int64_t', ['int64_t', 'char *']),
         'mojo_getattr_any':    ('int64_t', ['void *', 'char *']),
         'mojo_next_word':      ('int64_t', ['int64_t', 'int', 'int64_t']),
+        'mojo_next_iter_word': ('int64_t', ['int64_t', 'int', 'int64_t']),
         'mojo_class_setattr':  ('void', ['int64_t', 'char *', 'int64_t']),
         'mojo_class_hasattr':  ('int', ['int64_t', 'char *']),
         'mojo_class_getattr_default': ('int64_t', ['int64_t', 'char *', 'int64_t']),
@@ -8209,6 +8211,15 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     gfn._selfhost_begin_compile()
     tokens = py_tokenize(mojo_src)
     stmts = Parser(tokens).with_filename(filename).parse_module()
+    reset_dispatch_homonyms()
+    for _s in stmts:
+        if isinstance(_s, AssignStmt) and isinstance(_s.target, IdentExpr):
+            if isinstance(_s.value, DictExpr):
+                note_global_container(_s.target.name, 'MojoDict *')
+            elif isinstance(_s.value, SetExpr):
+                note_global_container(_s.target.name, 'MojoSet *')
+            elif isinstance(_s.value, ListExpr):
+                note_global_container(_s.target.name, 'MojoList *')
     _check_ownership(stmts, filename)
     # The multi-slot comprehension/`for` refusals ride BEFORE the unknown-
     # declaration pass for the same reason the ownership check does: they are
