@@ -708,7 +708,9 @@ def _folded_const_default_pair(gen, node, cxx: bool):
     if isinstance(_v, str):
         return _str_default_pair(gen, _v, cxx)
     if isinstance(_v, float):
-        return ('double', _float_c_literal(_v))
+        # Through `float`: the bare word, passed to the `float` parameter,
+        # is converted as an integer (the box's address).
+        return ('double', _float_c_literal(float(_v)))
     if isinstance(_v, int):
         return ('int', str(_v))
     return None
