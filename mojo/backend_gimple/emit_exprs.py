@@ -15206,6 +15206,9 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
     # Decided from the key's lowered type BEFORE the conversion chain below,
     # because two of those arms re-type `kt` and one of them is this one.
     _bytes_key = gimple_ctypes.TypeLattice.is_bytes(kt)
+    # A float key is converted to a char* spelling but must keep its float
+    # repr (1.5 not '1.5', 2.0 not 2). The flag survives the conversion below.
+    _key_is_float = False
     # Did the key conversion chain below hand out a `_char_to_cstr`
     # placeholder for `_apply_kw_keys` to resolve? Only the CONTAINER arm
     # does, so this is what tells the three setter arms whether they must go
@@ -15350,11 +15353,13 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
             # an INTEGRAL float is the same key as its int (`1.0` == 1), so
             # it spells as the integer decimal the dict's integer domain
             # normalises; `repr`'s "1.0" spelled a key no integer lookup
-            # could reach. Non-integral floats are unchanged.
+            # could reach. Non-integral floats are unchanged. key_is_float
+            # tells the store to record the float key object for repr.
             kv = gen._call_expr('char *', 'mojo_double_key_str',
                                 [('double', gen._coerce_to_type(
                                     kt, 'double', kv))])
             kt = 'char *'
+            _key_is_float = True
         else:
             kv = gen._repr_value(kt, kv)
             kt = 'char *'
@@ -15380,7 +15385,7 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
     # uses `_emit_call` and not a raw emit, and it is why handing the `char *`
     # case to it changed no generated text — the raw emit this arm used for a
     # non-container key and `_emit_call` agree there.
-    gen._emit_dict_int_value_store(t, kt, kv, vt, vv, val_expr, key_expr)
+    gen._emit_dict_int_value_store(t, kt, kv, vt, vv, val_expr, key_expr, _key_is_float)
     # The KEY DOMAIN this pair contributes, through the one store-side writer —
     # read by `.keys()`/`.items()`/`sorted(<dict>)` to type the list they build
     # (see `_dict_key_store_kind`). Recorded from the PRE-conversion operand

@@ -13560,7 +13560,7 @@ def emit_dict_none_key_store(gen, dict_val: str, val_ctype: str, val: str, val_n
 
 def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
                               val_ctype: str, val: str, val_node,
-                              key_node=None) -> None:
+                              key_node=None, key_is_float: bool = False) -> None:
     """The one dict store, for EVERY value kind, shared by the dict literal
     (`_emit_dict_pair_store`), the dict comprehension (`_gen_compr_append`), the
     subscript store `d[k] = v`, the same store under a bytes key, and the two
@@ -13623,6 +13623,9 @@ def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
     gen._note_container_callable_ret(dict_val, val, val_ctype, val_node,
                                      key_text=_key_text)
     _bs = 'bytes_' if gimple_ctypes.TypeLattice.is_bytes(key_ctype) else ''
+    # A float key stores in the str key domain but must keep its float repr
+    # (`1.5` not `'1.5'`, `2.0` not `2`). Only str-domain keys (never bytes).
+    _fk = 'floatkey_' if (key_is_float and not _bs) else ''
     # A `char *` value, through `mojo_dict_set_str`, which tags the slot
     # `kind == 2`. This arm is why the function is not named for the int case
     # any more: it used to be documented as "the one dict store of a NON-STRING
@@ -13645,16 +13648,16 @@ def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
     if gimple_ctypes.TypeLattice.is_cstr(val_ctype):
         if val.startswith('_slit_'):
             val = gen._new_val('char *', f"{val}")
-        gen._emit_call('void', '', 'mojo_dict_set_' + _bs + 'str',
+        gen._emit_call('void', '', 'mojo_dict_set_' + _fk + _bs + 'str',
                        [('MojoDict *', dict_val), (key_ctype, key_val),
                         ('char *', val)])
         return
     if gen._is_none_literal(val_node):
-        gen._emit_call('void', '', 'mojo_dict_set_' + _bs + 'none',
+        gen._emit_call('void', '', 'mojo_dict_set_' + _fk + _bs + 'none',
                        [('MojoDict *', dict_val), (key_ctype, key_val)])
         return
     if val_ctype in gimple_ctypes._FLOAT_TYPES:
-        gen._emit_call('void', '', 'mojo_dict_set_' + _bs + 'double',
+        gen._emit_call('void', '', 'mojo_dict_set_' + _fk + _bs + 'double',
                        [('MojoDict *', dict_val), (key_ctype, key_val),
                         ('double', val)])
         return
@@ -13689,12 +13692,12 @@ def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
             # A second struct type: its own repr goes on the slot, since the
             # dict's recorded function describes only the first one. The bytes-
             # keyed setter is the `_bs` twin of the str one.
-            gen._emit_call('void', '', f'mojo_dict_set_{_bs}other_struct_repr',
+            gen._emit_call('void', '', f'mojo_dict_set_{_fk}{_bs}other_struct_repr',
                            [('MojoDict *', dict_val), (key_ctype, key_val),
                             (val_ctype, val),
                             ('void *', elem_repr_operand(gen, _shim))])
             return
-        gen._emit_call('void', '', 'mojo_dict_set_' + _bs + _st,
+        gen._emit_call('void', '', 'mojo_dict_set_' + _fk + _bs + _st,
                        [('MojoDict *', dict_val), (key_ctype, key_val),
                         (val_ctype, val)])
         return
@@ -13707,7 +13710,7 @@ def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
     # holding `None` and `{'k': <address>}` for one holding a string.
     if gimple_ctypes.TypeLattice.is_word(val_ctype) \
             and is_box_word_expr(gen, val_node, val):
-        gen._emit_call('void', '', 'mojo_dict_set_' + _bs + 'word',
+        gen._emit_call('void', '', 'mojo_dict_set_' + _fk + _bs + 'word',
                        [('MojoDict *', dict_val), (key_ctype, key_val),
                         ('int64_t', val)])
         return
@@ -13728,13 +13731,13 @@ def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
                  or gen._word_is_refs_none(val))):
         _nbw = gen._rt_call('int64_t', 'mojo_box_none_if_null',
                             [gen._to_int64(val_ctype, val)])
-        gen._emit_call('void', '', 'mojo_dict_set_' + _bs + 'word',
+        gen._emit_call('void', '', 'mojo_dict_set_' + _fk + _bs + 'word',
                        [('MojoDict *', dict_val), (key_ctype, key_val),
                         ('int64_t', _nbw)])
         return
     vv64 = gen._to_int64(val_ctype, val)
     _suffix = 'bool' if gimple_exprtypes.is_python_bool_expr(gen, val_node) else 'int'
-    gen._emit_call('void', '', 'mojo_dict_set_' + _bs + _suffix,
+    gen._emit_call('void', '', 'mojo_dict_set_' + _fk + _bs + _suffix,
                    [('MojoDict *', dict_val), (key_ctype, key_val),
                     ('int64_t', vv64)])
 
