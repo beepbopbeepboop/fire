@@ -2121,25 +2121,63 @@ def _mul_within(a: int, b: int) -> bool:
     return ma == q + 1 and _i64_lim() % mb == mb - 1
 
 
-def _pow_within(base: int, exp: int) -> bool:
-    """Is |base ** exp| <= 2**63 (exp >= 0), by stepwise multiplication that stops at the
-    first step past the bound, so it is exact and at most 64 steps for |base| >= 2."""
-    if base == 0 or base == 1 or base == -1 or exp == 0:
+def _mul_fits(a: int, b: int) -> bool:
+    """Is a * b an int64, decided without forming the product? Unlike
+    `_mul_within`, a product of exactly +2**63 does not fit."""
+    if a == 0 or b == 0:
         return True
-    if base == -_i64_lim() - 1:
-        return exp == 1
-    m: int = base
-    if m < 0:
-        m = -m
+    if (a < 0) != (b < 0):
+        return _mul_within(a, b)
+    if a == -_i64_lim() - 1 or b == -_i64_lim() - 1:
+        return False
+    ma: int = a
+    if ma < 0:
+        ma = -ma
+    mb: int = b
+    if mb < 0:
+        mb = -mb
+    return ma <= _i64_lim() // mb
+
+
+def _pow_fits(base: int, exp: int) -> bool:
+    """Is base ** exp (exp >= 0) an int64, by stepwise multiplication that stops at the
+    first step that is not, so it is exact and at most 64 steps for |base| >= 2."""
+    if base == 0 or base == 1 or base == -1:
+        return True
     r: int = 1
     i: int = 0
     while i < exp:
-        q: int = _i64_lim() // m
-        if r > q:
-            return r == q + 1 and _i64_lim() % m == m - 1 and i == exp - 1
-        r = r * m
+        if not _mul_fits(r, base):
+            return False
+        r = r * base
         i += 1
     return True
+
+
+def _shl_fits(left: int, right: int) -> bool:
+    """Is left << right (right >= 0) an int64, one doubling at a time?"""
+    r: int = left
+    i: int = 0
+    while i < right:
+        if not _mul_fits(r, 2):
+            return False
+        r = r * 2
+        i += 1
+    return True
+
+
+def _add_fits(a: int, b: int) -> bool:
+    """Is a + b an int64, decided without forming the sum?"""
+    if b > 0:
+        return a <= _i64_lim() - b
+    return a >= -_i64_lim() - 1 - b
+
+
+def _sub_fits(a: int, b: int) -> bool:
+    """Is a - b an int64, decided without forming the difference?"""
+    if b > 0:
+        return a >= -_i64_lim() - 1 + b
+    return a <= _i64_lim() + b
 
 
 def _cio(op: str, left: int, right: int, st: list, strict: int) -> int:
@@ -2147,13 +2185,14 @@ def _cio(op: str, left: int, right: int, st: list, strict: int) -> int:
     there is one (0 when the fold is declined). The caller reads the flag, never the
     value, because a declined fold and a folded 0 are the same word compiled.
 
-    `strict` = 1 also declines a result (`*`, `**`) past 2**63, which a compiled int
-    cannot hold: the gimple fold is the only user. Unbounded (0) everywhere else."""
+    `strict` = 1 also declines a result (`*`, `**`, `<<`) outside int64, which a
+    compiled int cannot hold: the gimple fold is the only user. Unbounded (0)
+    everywhere else."""
     st[0] = 0
     if op == '*':
         if _bit_length(left) + _bit_length(right) > CONST_INT_MAX_BITS:
             return 0
-        if strict == 1 and not _mul_within(left, right):
+        if strict == 1 and not _mul_fits(left, right):
             return 0
         st[0] = 1
         return left * right
@@ -2168,7 +2207,7 @@ def _cio(op: str, left: int, right: int, st: list, strict: int) -> int:
         # |left ** right| <= 2**(c * right) and has at most c * right + 1 bits.
         if _bit_length(abs(left) - 1) * right + 1 > CONST_INT_MAX_BITS:
             return 0
-        if strict == 1 and not _pow_within(left, right):
+        if strict == 1 and not _pow_fits(left, right):
             return 0
         st[0] = 1
         return left ** right
@@ -2179,6 +2218,8 @@ def _cio(op: str, left: int, right: int, st: list, strict: int) -> int:
             st[0] = 1
             return 0
         if _bit_length(left) + right > CONST_INT_MAX_BITS:
+            return 0
+        if strict == 1 and not _shl_fits(left, right):
             return 0
         st[0] = 1
         return left << right
@@ -2266,6 +2307,9 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
         uv: int = _eci(node.operand, bindings, call_hook, conforms_to_pred, st, strict, hk)
         if st[0] == 0:
             return 0
+        if strict == 1 and node.op == '-' and uv == -_i64_lim() - 1:
+            st[0] = 0
+            return 0
         st[0] = 1
         return fold_unary_sign(node.op, uv)
     if isinstance(node, BinaryOp):
@@ -2319,6 +2363,17 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
         r: int = _eci(node.right, bindings, call_hook, conforms_to_pred, st, strict, hk)
         if st[0] == 0:
             return 0
+        if strict == 1:
+            # A result past int64 wraps, or is a bignum box, when compiled.
+            if op == '+' and not _add_fits(l, r):
+                st[0] = 0
+                return 0
+            if op == '-' and not _sub_fits(l, r):
+                st[0] = 0
+                return 0
+            if op == '//' and r == -1 and l == -_i64_lim() - 1:
+                st[0] = 0
+                return 0
         st[0] = 1
         if op == '+': return l + r
         if op == '-': return l - r
