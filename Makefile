@@ -303,6 +303,13 @@ ratchet-markers:
 	@python3 tools/ratchet.py markers $(FIRE_CI) $(RATCHET_UPDATE)
 identity:
 	@tools/identity_round.sh $(if $(OUT),$(OUT),build/identity)
+
+# Every .py under ROOTS through both compilers; resumable, see the tool's help.
+#   make identity-corpus BINARY=... OUT=... ROOTS='. ../Python-3.15.2' [TREE=...]
+identity-corpus:
+	@python3 tools/memslot.py --gb 36 --minutes 900 --label identity-corpus -- \
+	    python3 tools/identity_corpus.py $(if $(TREE),--tree $(TREE)) run $(BINARY) $(OUT) $(ROOTS)
+	@python3 tools/identity_corpus.py $(if $(TREE),--tree $(TREE)) report $(OUT)
 ratchet-diffs:
 	@python3 tools/ratchet.py diffs
 ratchet-files:
