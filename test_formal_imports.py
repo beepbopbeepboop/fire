@@ -6211,8 +6211,8 @@ def test_every_run_is_cpu_bounded(tmpdir, _shared):
 
 
 def test_a_bare_builtin_print_beside_a_stdlib_import_is_the_builtin(tmpdir, _shared):
-    """`print(w >> 32)` next to `from std.hashlib._fnv1a import Fnv1a` must
-    lower as the builtin `print`, not as an instantiation of `std.io`'s
+    """`print(w >> 32)` next to a `std.hashlib._fnv1a` import must lower as the
+    builtin `print`, not as an instantiation of `std.io`'s
     `print[*Ts]`.
 
     `std/io/io.mojo` is in the import's re-export closure, so its template
@@ -6223,10 +6223,18 @@ def test_a_bare_builtin_print_beside_a_stdlib_import_is_the_builtin(tmpdir, _sha
     provides. A bare name reaches an imported template only when the file
     imports that name (`formal/monomorph.py::imported_bare_names`).
 
+    Both the explicit form (`from ... import Fnv1a`) and the star form
+    (`from ... import *`) are pinned: a star import makes its module's
+    own namespace visible, but it does not make an unrelated module's
+    `print` template a name this file imported.
+
     The oracle is CPython's own arithmetic: `Fnv1a()` with no data finishes to
     the FNV-1a offset basis, and `>> 32` of it is the expected output.
     """
-    root = os.path.join(tmpdir, "bare_print_beside_stdlib_import")
+    expected = str(0xCBF29CE484222325 >> 32)
+
+    # Explicit form: builds and runs (CPython oracle).
+    root = os.path.join(tmpdir, "bare_print_explicit")
     os.makedirs(root)
     write_tree(root, {"prog.mojo": (
         "from std.hashlib._fnv1a import Fnv1a\n"
@@ -6240,10 +6248,47 @@ def test_a_bare_builtin_print_beside_a_stdlib_import_is_the_builtin(tmpdir, _sha
     fresh_cas()
     _result, out = build(root, "prog.aout")
     code, text = run(out)
-    check(code == 0, f"program returned {code}; output: {text!r}")
-    expected = str(0xCBF29CE484222325 >> 32)
+    check(code == 0,
+          f"explicit: program returned {code}; output: {text!r}")
     check(text.strip() == expected,
-          f"printed {text.strip()!r}, expected {expected!r}")
+          f"explicit: printed {text.strip()!r}, expected {expected!r}")
+
+    # Star form: the same source shape, but with a wildcard import. The
+    # print-demand is the bug; the full star-form build of this stdlib
+    # program is pre-existingly slow (>600s, see the bug doc) for reasons
+    # unrelated to the demand, so the star case pins the root cause
+    # directly: no spurious bare `print` demand is produced.
+    star_src = (
+        "from std.hashlib._fnv1a import *\n"
+        "\n"
+        "def show(w: UInt64):\n"
+        "    print(w >> 32)\n"
+        "\n"
+        "def main():\n"
+        "    var h = Fnv1a()\n"
+        "    show(h.finish())\n")
+    from formal.imports import _instantiation_demands_with_provenance
+    star_path = os.path.join(tmpdir, "star_prog.mojo")
+    with open(star_path, "w") as f:
+        f.write(star_src)
+    demands, bare = _instantiation_demands_with_provenance(
+        star_path, star_src, project_root=tmpdir)
+    for owner, wanted in demands.items():
+        check("print" not in wanted,
+              f"star: spurious print demand on {owner}: {wanted}")
+    for owner, wanted in bare.items():
+        check("print" not in wanted,
+              f"star: spurious bare print demand on {owner}: {wanted}")
+    # And the star import still makes the module's own names visible.
+    from formal.monomorph import imported_bare_names
+    visible = imported_bare_names(
+        star_src, relative_to=star_path, project_root=tmpdir)
+    check(visible is not None,
+          "star: star import fell back to unrestricted (None)")
+    check("Fnv1a" in visible,
+          f"star: expected Fnv1a visible via *, got {sorted(visible)[:10]}")
+    check("print" not in visible,
+          "star: unrelated template name 'print' became visible via *")
 
 
 TESTS = [
