@@ -6496,7 +6496,7 @@ class GimpleGen:
                 self._number_globals.append(_as_str(name))
     def _parsed_import(self, module: str):
         return gfn._parsed_import(self, module)
-    def _module_attr_module(self, module: str, attr: str):
+    def _module_attr_module(self, module: str, attr: str) -> str:
         return gfn._module_attr_module(self, module, attr)
     def _home_signature_ctypes(self, module: str, fs) -> list:
         return gfn._home_signature_ctypes(self, module, fs)

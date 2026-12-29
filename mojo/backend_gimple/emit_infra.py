@@ -15051,14 +15051,17 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
         return arg_pairs
     _pnames = (pnames if pnames is not None
                else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
-    _vs = gen._func_vararg_slot.get(_as_str(callee))
+    # `-1` for "no `*args`", never None: slot 0 (`def __init__(self, *items,
+    # tail=None)`) reads as None compiled, so the pack's slot took the name of
+    # the parameter after it and the pack list was boxed as that parameter.
+    _vs: int = gen._func_vararg_slot.get(_as_str(callee), -1)
     # A VARIADIC callee's name list has the `*args`/`**kwargs` entries removed,
     # so it is one short from the `*args` slot on and every later parameter
     # answers the wrong name — `def configure(name, retries=3, *extra,
     # verbose=False, **options)` had `verbose`'s slot answered None, so its
     # padded `False` was never boxed and the callee printed the integer 0
     # (params/30). Re-index by C slot with the pack's own (nameless) slot.
-    if _vs is not None and _pnames:
+    if _vs >= 0 and _pnames:
         _slot_names = []
         for _sj in range(len(_pnames) + 1):
             if _sj == _vs:
@@ -15087,7 +15090,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # below by skipping the spread pairs (`params/30`'s
             # `configure("g", *[9, 8], **{"x": 1})` padded a bare 0 for
             # `verbose` and printed the integer).
-            if _vs is None:
+            if _vs < 0:
                 _preserve_tagged_arg_vals(gen, arg_pairs)
                 return arg_pairs
     _by_slot: dict = {}
@@ -15097,7 +15100,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
         # wrong parameter (params/30's `configure("c", 1, 2, 3, ...)` mapped
         # the pack element 3 onto `verbose`'s slot). A spread node itself is
         # not a value for a slot either.
-        if _vs is not None and _i >= _vs:
+        if _vs >= 0 and _i >= _vs:
             break
         _an = arg_nodes[_i]
         if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) in ('*', '**'):
@@ -15121,7 +15124,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # bailing out here left every OTHER keyword of the same call
             # unboxed — `configure("f", verbose=False, z=[])` (params/30)
             # passed the bare `0` for `verbose` and printed the integer.
-            if gen._func_kwargs_slot.get(_as_str(callee)) is not None:
+            if _as_str(callee) in gen._func_kwargs_slot:
                 continue
             _preserve_tagged_arg_vals(gen, arg_pairs)
             return arg_pairs
