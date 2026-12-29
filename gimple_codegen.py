@@ -6906,7 +6906,7 @@ class GimpleGen:
     # ---- delegates via gcc_ ----
     def _cpp_short_circuit_bool(self, node) -> int:
         return gcc_._cpp_short_circuit_bool(self, node)
-    def _cpp_in_link(self, a: str, a_node, b: str, b_node, negate: bool) -> str:
+    def _cpp_in_link(self, a: Ex, a_node, b: Ex, b_node, negate: bool) -> Ex:
         return gcc_._cpp_in_link(self, a, a_node, b, b_node, negate)
     def _cpp_try_kwargs_forward_call(self, e) -> Ex:
         return gcc_._cpp_try_kwargs_forward_call(self, e)
@@ -6930,7 +6930,7 @@ class GimpleGen:
         return gcc_._cpp_for_generator_delegate(self, target, call, body, declared, indent, index_var, index_start_expr)
     def _cpp_for_stmt(self, s: 'ForStmt', declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_for_stmt(self, s, declared, indent)
-    def _cpp_build_container_from_iterable(self, kind: str, iter_node, target_name: str, elem_node, cond_nodes: list) -> str:
+    def _cpp_build_container_from_iterable(self, kind: str, iter_node, target_name: str, elem_node, cond_nodes: list) -> Ex:
         return gcc_._cpp_build_container_from_iterable(self, kind, iter_node, target_name, elem_node, cond_nodes)
     def _cpp_async_for_stmt(self, s: 'ForStmt', declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_async_for_stmt(self, s, declared, indent)
