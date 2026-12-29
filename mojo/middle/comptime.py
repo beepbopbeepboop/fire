@@ -1018,7 +1018,7 @@ def _conforms_to_conjunct_names(node, bindings):
 
 
 def _fold_conforms_to_call(node, conforms_to_pred, bindings=None):
-    if conforms_to_pred is None:
+    if not conforms_to_pred:
         return None
     if not isinstance(node, CallExpr) or not isinstance(node.func, IdentExpr):
         return None
@@ -2415,7 +2415,9 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
     if isinstance(_dq, int):
         st[0] = 1
         return _dq
-    if call_hook is not None and isinstance(node, CallExpr) and isinstance(
+    # Truthiness, not `is not None`: compiled, the None a caller passes for a
+    # hook arrives as 0, which `is not None` answers True for.
+    if call_hook and isinstance(node, CallExpr) and isinstance(
             node.func, IdentExpr):
         argvals: list = []
         for _ai in range(len(node.args)):
@@ -2627,7 +2629,7 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
                 lv = eval_const(node.left, bindings, None, conforms_to_pred)
             except Exception:
                 lv = None
-            if lv is None and call_hook is not None:
+            if lv is None and call_hook:
                 # `eval_const` carries no hook: a call only the backend's
                 # hook can fold (a zero-arg target query, `is_amd_gpu()`)
                 # reads as not-false here, and the whole `and` would then
@@ -2649,7 +2651,7 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
                 lv = eval_const(node.left, bindings, None, conforms_to_pred)
             except Exception:
                 lv = None
-            if lv is None and call_hook is not None:
+            if lv is None and call_hook:
                 # Mirror of the `and` case: a hook-foldable truthy left
                 # settles the whole condition.
                 try:
@@ -2667,7 +2669,7 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
             if not _const_foldable(_operand, bindings, call_hook, conforms_to_pred):
                 return False
         return True
-    if (call_hook is not None and isinstance(node, CallExpr)
+    if (call_hook and isinstance(node, CallExpr)
             and isinstance(node.func, IdentExpr)):
         return eval_const_int(node, bindings, call_hook, conforms_to_pred) is not None
     return False
@@ -2923,7 +2925,7 @@ def eval_const_call(node, bindings: dict, call_hook=None,
     (formal/comptime_runner.py). Both run the callee rather than interpreting
     it, so a folded constant and the code emitted for the same expression come
     from one implementation."""
-    if call_hook is None:
+    if not call_hook:
         return None
     if not isinstance(node, _fc.CallExpr) or not isinstance(node.func,
                                                              _fc.IdentExpr):
