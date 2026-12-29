@@ -2159,29 +2159,25 @@ def dataclass_defaults(sdef) -> list:
             continue
         _kind = ''
         _value = _f.value
-        # Truth tests, never `is None`, below: a default is an AST node (or a
-        # (kind, expr) pair) or None, and the None `desugar_field_defaults` STORES through an untyped
-        # node reads back in the compiled compiler as the word 0, which
-        # `is None` does not answer for.
         _res = ast_rewriter._field_call_default(_value)
-        if _res:
+        if _res is not None:
             _kind = _as_str(_res[0])
             _value = ast_rewriter.factory_method_name(_name) if _kind == 'make' else _res[1]
-        elif not _value and isinstance(_f, AssignStmt):
+        elif _value is None and isinstance(_f, AssignStmt):
             # A desugared `default_factory` (`ast_rewriter.desugar_field_defaults`).
             for _c in ('list', 'dict', 'set'):
                 if _ann.lower().startswith(_c):
                     _kind = _c
         if _kind == '' or _kind == 'value':
-            if not _value:
+            if _value is None:
                 _kind = ''
             else:
                 _kind = 'value' if _is_constant_expr(_value) else 'class'
         if _name in names:
-            rows[names.index(_name)] = (_name, _kind, _value, not _res)
+            rows[names.index(_name)] = (_name, _kind, _value, _res is None)
         else:
             names.append(_name)
-            rows.append((_name, _kind, _value, not _res))
+            rows.append((_name, _kind, _value, _res is None))
     return [_r for _r in rows if _r[1] != '']
 
 
