@@ -22788,6 +22788,11 @@ static int _mojo_instance_class_attr(void *obj, const char *attr, int64_t *out) 
 }
 
 int64_t mojo_obj_getattr(void *obj, char *attr) {
+    /* The `logging` shim's logger is the word 1 (or the NULL module marker) and
+     * has no handler registry: it writes straight to stderr, so "no handlers
+     * configured" is the truthful answer for `logger.handlers`. */
+    if ((uintptr_t)obj <= 1 && strcmp(attr, "handlers") == 0)
+        return (int64_t)(intptr_t)mojo_list_new();
     { int64_t _mw; if (_mojo_moduleobj_getattr(obj, attr, &_mw)) return _mw; }
     { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
     { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) return _cw; }
