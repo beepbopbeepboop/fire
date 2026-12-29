@@ -24091,8 +24091,17 @@ void mojo_dict_update_any(MojoDict *dst, int64_t src) {
 static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64_t vkind) {
     if (!out || !keys) return;
     const char *kinds = mojo_list_get_kinds(keys);
+    /* An all-int key list carries NO kinds row (see the row invariant in
+     * mojo_list_get_kinds): the row is omitted whenever every slot is 'i'.
+     * Treat that absence as "all integer keys" rather than falling through
+     * to the legacy string path, which would read each int word as a
+     * `char *` and dereference it (SIGSEGV on the first int key). This is
+     * the root cause of frozendict/dict.fromkeys crashing on int keys in
+     * the compiled path. */
+    int all_int_keys = (kinds == NULL);
     for (int64_t i = 0; i < keys->len; i++) {
-        char kk = (kinds && kinds[i]) ? kinds[i] : 0;
+        char kk = all_int_keys ? MOJO_KIND_INT
+                : ((kinds && kinds[i]) ? kinds[i] : 0);
         int64_t kraw = keys->data[i];
         /* Honor per-slot kind metadata when present. Without metadata, keep
          * the legacy string-key behavior (mojo_list_get_str) so existing
