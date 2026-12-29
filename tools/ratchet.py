@@ -178,7 +178,7 @@ def import_closure(start):
     return seen
 
 
-DUMP_LIMIT_GB = 14
+DUMP_LIMIT_GB = 20  # mojo/middle/comptime.py peaks at 13.5 GiB self-built
 
 
 def default_files():
