@@ -5037,7 +5037,8 @@ _KW_DICT_FNS = frozenset([
     'mojo_dict_set_int', 'mojo_dict_set_double', 'mojo_dict_set_str',
     'mojo_dict_contains', 'mojo_dict_pop_int', 'mojo_dict_pop_str',
     'mojo_dict_pop_double', 'mojo_dict_setdefault_int',
-    'mojo_dict_setdefault_str',
+    'mojo_dict_setdefault_str', 'mojo_dict_setdefault_none',
+    'mojo_dict_setdefault_double', 'mojo_dict_setdefault_boxed_double',
     # The BOXED read. It is the one dict read that keeps a slot's own kind
     # (`_dict_slot_boxed`: a bool stays a boxed bool, a None stays None), so it
     # cannot be swapped for `mojo_dict_get_int_kw` on an int key -- that hands
