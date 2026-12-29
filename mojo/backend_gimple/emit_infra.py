@@ -838,7 +838,7 @@ def _reset_func(gen, body: list = None, params: list = None,
     for _gek in gen._global_elem_types:
         _gek_s = _as_str(_gek)
         if _gek_s not in _reset_locally_bound:
-            _elem_put(gen, _gek_s, _elem_name(gen._global_elem_types[_gek]))
+            _elem_put(gen, _gek_s, _as_str(gen._global_elem_types[_gek]))
     gen._nested_elem_types: dict[str, str] = {}
     # locals whose PythonObject box holds a double LITERAL's bits (part 4,
     # further, test_python_object): `var py_float = PythonObject(0.123...)`
@@ -5070,13 +5070,6 @@ _KW_DICT_FNS = frozenset([
     # str domain, missing the entry the store wrote (the unknown-domain pop
     # typed-path bug, doc deleted with the fix).
     'mojo_dict_pop_boxed_raise', 'mojo_dict_setdefault_boxed',
-    # The no-default pop of a TYPED value domain (the known/mixed-domain half
-    # of the no-default miss bug, doc deleted with the fix): same rule again --
-    # its `_kw` twins answer the raw slot word on a hit and raise on a miss,
-    # so a word key must reach the int-domain slot the store wrote, not a text
-    # probe in the str domain.
-    'mojo_dict_pop_int_raise', 'mojo_dict_pop_str_raise',
-    'mojo_dict_pop_double_raise',
     # The bool / None / struct setters. Absent from this set they were not
     # refused — `_apply_kw_keys` fell through to the "build the decimal string
     # now" arm, which stores the entry in the plain char* key DOMAIN while the
@@ -11579,7 +11572,7 @@ def _known_field_elem_type(gen, member: str) -> str | None:
         return None
     for _sn in gen.struct_field_types:
         _ft: dict = gen.struct_field_types[_sn]
-        if member in _ft and _ft[member] == 'MojoList *':
+        if member in _ft and gimple_ctypes.TypeLattice.is_list(_ft[member]):
             _em: dict = gen._field_elem_types.get(_sn, {})
             if member not in _em:
                 return None

@@ -55,7 +55,6 @@ from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _var_spelling
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
-import mojo.middle.comptime as comptime_eval
 
 
 def _lower_stmt_arg(gen, a):
@@ -1975,11 +1974,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # apart. And `_ctv` is never rebound to None: that makes the
             # compiled `is not None` take the raw 0 of "did not fold" for a
             # value, and every such local was then recorded as 0.
-            # `folded_truth_state`, not `bool(_ctv)`: compiled, that was
-            # `_ctv != 0`, true for a boxed False, so `x = False` was recorded
-            # here and only the self-built compiler folded later reads of `x`.
-            _record = (isinstance(_ctv, str)
-                       or comptime_eval.folded_truth_state(_ctv) == 1)
+            _record = isinstance(_ctv, str) or bool(_ctv)
             if not _record and _ct_target in getattr(gen, '_comptime_propagated', ()):
                 del gen._comptime_vals[_ct_target]
                 gen._comptime_propagated.discard(_ct_target)
