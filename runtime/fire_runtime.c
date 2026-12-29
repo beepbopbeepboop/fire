@@ -7154,6 +7154,8 @@ int64_t mojo_list_len(MojoList *l)
     return l ? l->len : 0;
 }
 
+static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v);
+
 int mojo_list_contains_int(MojoList *l, int64_t v)
 {
     /* Membership in a lazy range is arithmetic, not a scan: `v` is in
@@ -7162,9 +7164,15 @@ int mojo_list_contains_int(MojoList *l, int64_t v)
     if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v);
     /* A None slot holds the NULL word, which is 0, so `0 in [1, None]` would
      * match it. Only the word 0 can be a None slot, so the kinds row is
-     * consulted only for that needle and costs nothing on the common path. */
+     * consulted only for that needle and costs nothing on the common path.
+     *
+     * A heterogeneous list stored under an `int64_t` storage type (e.g.
+     * `[1.0, "a"]`) can carry a 'd' slot whose word is the double's bits,
+     * which a plain `l->data[i] == v` never matches. Compare each slot in
+     * its own domain (see _list_slot_equals_int), so an int/bool needle
+     * matches a float slot by numeric equality, as CPython's `==` says. */
     for (int64_t i = 0; i < l->len; i++) {
-        if (l->data[i] == v && !(v == 0 && mojo_list_slot_kind(l, i) == 'n'))
+        if (_list_slot_equals_int(l, i, v) && !(v == 0 && mojo_list_slot_kind(l, i) == 'n'))
             return 1;
         /* `obj in [other, ...]` is membership by `==`, not by address, so an
          * INSTANCE of a user class is compared through its own `__eq__` (see
