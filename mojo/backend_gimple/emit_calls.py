@@ -3235,7 +3235,10 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
                 # the public MojoList representation only
                 if not gimple_ctypes.TypeLattice.is_list(_cont_t):
                     return None
-                _elem = gen._elem_types.get(_cont_v) or _ainf['elem_ctype']
+                # `_elem_of`, not the table row: the row is a `Type` object, which
+                # the compiled compiler formats as `<... Type object>` in C text.
+                _elem = (gen._elem_of(_cont_v) if _cont_v in gen._elem_types
+                         else _as_str(_ainf['elem_ctype']))
                 _data = gen._new_val(f'{_elem} *',
                                      f'({_elem} *){_cont_v}->data')
                 _ln = gen._new_val('int64_t', f'{_cont_v}->len')
@@ -3332,7 +3335,10 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
             else:
                 if not gimple_ctypes.TypeLattice.is_list(_cont_t):
                     return None
-                _elem = gen._elem_types.get(_cont_v) or _ainf['elem_ctype']
+                # `_elem_of`, not the table row: the row is a `Type` object, which
+                # the compiled compiler formats as `<... Type object>` in C text.
+                _elem = (gen._elem_of(_cont_v) if _cont_v in gen._elem_types
+                         else _as_str(_ainf['elem_ctype']))
                 _data = gen._new_val(f'{_elem} *',
                                      f'({_elem} *){_cont_v}->data')
                 _ln = gen._new_val('int64_t', f'{_cont_v}->len')
@@ -3456,7 +3462,10 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
             # of guessing at field names.
             if not gimple_ctypes.TypeLattice.is_list(cont_t):
                 return None
-            _elem = gen._elem_types.get(cont_v) or rec['elem_ctype']
+            # `_elem_of`, not the table row: the row is a `Type` object, which
+            # the compiled compiler formats as `<... Type object>` in C text.
+            _elem = (gen._elem_of(cont_v) if cont_v in gen._elem_types
+                     else _as_str(rec['elem_ctype']))
             # `cont->data` is an `int64_t *` (the runtime list's word
             # slots); the `_data` field is `<elem> *` — an explicit cast,
             # because a non-Int element (`char *`, `_Bool`) makes a bare
