@@ -29650,17 +29650,26 @@ def gen_module_impl(self, stmts: list):
     # to inherited methods (e.g. self._metavar_formatter() in a subclass)
     # resolve to the correct return type during local variable type inference.
     _struct_bases = getattr(self, '_struct_bases', {})
+    # One key list for every (subclass, base) pair, extended with what each
+    # pair adds: an `items()` snapshot per pair is pairs x signatures of fresh
+    # tuples, which ran the self-built compiler out of memory on a module of
+    # many classes.
+    _ret_keys: list = [_as_str(_k) for _k in self.func_return_types]
     for _sub, _bases in _struct_bases.items():
         for _base in _bases:
-            _base = _as_str(_base)
             _sub = _as_str(_sub)
+            _base_prefix = _as_str(_base) + '_'
+            _sub_prefix = _sub + '_'
             # Copy method return types from base to sub if sub doesn't have its own
-            for _key, _rt in list(self.func_return_types.items()):
-                if _key.startswith(_base + '_') and not _key.startswith(_sub + '_'):
-                    _method = _key[len(_base) + 1:]
-                    _sub_key = _sub + '_' + _method
+            _added: list = []
+            for _key in _ret_keys:
+                _key = _as_str(_key)
+                if _key.startswith(_base_prefix) and not _key.startswith(_sub_prefix):
+                    _sub_key = _sub_prefix + _key[len(_base_prefix):]
                     if _sub_key not in self.func_return_types:
-                        self.func_return_types[_sub_key] = _rt
+                        self.func_return_types[_sub_key] = self.func_return_types[_key]
+                        _added.append(_sub_key)
+            _ret_keys.extend(_added)
 
     # Refresh Pass 2b-bis's precomputed per-overload signature ctypes for
     # methods whose parameters the pass above just resolved. Pass 2b-bis
