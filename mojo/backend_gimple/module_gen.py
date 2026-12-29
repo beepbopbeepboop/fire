@@ -7119,14 +7119,18 @@ def _subst_ident_tree(node, mapping: dict):
     if isinstance(node, tuple):
         return tuple([_subst_ident_tree(x, mapping) for x in node])
     if gimple_ctypes.dataclasses.is_dataclass(node) and not isinstance(node, type):
-        _changes: dict = {}
+        # `copy.copy` plus `setattr`, not `dataclasses.replace(node, **changes)`:
+        # compiled, that replace returns `node` unchanged, so the self-built
+        # compiler never rewrote a nested class's reads of its enclosing locals.
+        _out = node
         for _f in gimple_ctypes.dataclasses.fields(node):
             _v = getattr(node, _f.name)
             _nv = _subst_ident_tree(_v, mapping)
             if _nv is not _v:
-                _changes[_f.name] = _nv
-        if _changes:
-            return gimple_ctypes.dataclasses.replace(node, **_changes)
+                if _out is node:
+                    _out = copy.copy(node)
+                setattr(_out, _f.name, _nv)
+        return _out
     return node
 
 

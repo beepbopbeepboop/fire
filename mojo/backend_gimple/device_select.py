@@ -406,10 +406,14 @@ def _struct_bases_text(sdef) -> list:
     return names
 
 
-def _is_device_passable_struct(name, raw_bases, seen) -> bool:
+def _is_device_passable_struct(name: str, raw_bases, seen) -> bool:
     """Whether struct `name` is, or transitively through this module's own
     structs inherits, `DevicePassable` (name-based, like the interpreter:
-    the spelling is the stable identity across modules)."""
+    the spelling is the stable identity across modules).
+
+    `name: str` is what makes `name in seen` compare text when compiled: an
+    untyped word is compared by address, and `class X(mod.X)` (its own base
+    by name) then recursed until the machine ran out of memory."""
     if name == 'DevicePassable':
         return True
     if name in seen:

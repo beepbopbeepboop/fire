@@ -4232,8 +4232,11 @@ def _emit_fieldwise_copy_into(gen, dst, src_local, sname, depth):
         _cpy = _IMPLICIT_COPY_RUNTIME.get(_ft)
         if _cpy is not None:
             _fv = gen._call_expr(_ft, _cpy, [(_ft, _fv)])
+        # `''`, not None: compiled, a str-or-None local is a box, and the
+        # struct was registered under the box's bytes (an empty-named
+        # `_alloc_` in the self-built compiler's output).
         _fsn = (gimple_exprtypes._struct_name_of(_ft)
-                if gimple_ctypes.TypeLattice.ends_in_star(_ft) else None)
+                if gimple_ctypes.TypeLattice.ends_in_star(_ft) else '')
         if (_fsn and depth < 4
                 and _fsn in getattr(gen, '_intu_prereg_structs', ())):
             _sub = gen._new_temp(_ft)
@@ -11296,13 +11299,17 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             if gimple_ctypes.TypeLattice.is_word_or_none(gimple_ctypes._elem_type_of(gen, ov)):
                 _elem_put(gen, ov, 'MojoBytes *')
             return gen._void_call('mojo_set_add_bytes', [('MojoSet *', ov), ('MojoBytes *', av)])
-        at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
             ginf.note_set_elem_kind(gen, ov, 'p')
             return gen._void_call('mojo_set_add_str', [('MojoSet *', ov), ('char *', av)])
         if gimple_ctypes.TypeLattice.is_word(at) and not gen._word_is_int_word(av):
-            # A word of unknown kind: see mojo_set_add_word.
-            ginf.note_set_elem_kind(gen, ov, 'w')
+            # A word of unknown kind: see mojo_set_add_word. It classifies
+            # at run time, so a set statically typed `str` takes this arm too:
+            # casting the word to `char *` stored an `id()` in such a set as
+            # the text at that address. The type can come from a loop arm that
+            # never runs (the file-lines arm of `for x in <word>`).
+            _str_set = gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._elem_type_of(gen, ov))
+            ginf.note_set_elem_kind(gen, ov, 'p' if _str_set else 'w')
             return gen._void_call('mojo_set_add_word', [('MojoSet *', ov), ('int64_t', av)])
         ginf.note_set_elem_kind(gen, ov, ginf.set_elem_kind_byte(at))
         av64 = gen._to_int64(at, av)
@@ -11316,7 +11323,6 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         if (gimple_ctypes.TypeLattice.ends_in_star(at)
                 and ginf.emit_set_probe_struct(gen, 'discard', ov, at, av)):
             return _mutator_none_value(gen)
-        at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return gen._void_call('mojo_set_discard_str', [('MojoSet *', ov), (at, av)])
         if gimple_ctypes.TypeLattice.is_word(at) and not gen._word_is_int_word(av):
@@ -11338,7 +11344,6 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         if (gimple_ctypes.TypeLattice.ends_in_star(at)
                 and ginf.emit_set_probe_struct(gen, 'remove', ov, at, av)):
             return _mutator_none_value(gen)
-        at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return gen._void_call('mojo_set_remove_str', [('MojoSet *', ov), (at, av)])
         if gimple_ctypes.TypeLattice.is_word(at) and not gen._word_is_int_word(av):
@@ -11457,21 +11462,6 @@ def is_none_needle(gen, e) -> bool:
         except Exception:
             pass
     return False
-
-
-def _set_str_elem_arg(gen, ov: str, at: str, av: str) -> tuple:
-    """`(at, av)` for an element handed to a set whose element type is
-    statically `str` (`self.names: set[str]`): a WORD argument (an
-    `int64_t` read out of a heterogeneous dict, `m['body_name']`) is the
-    string's own pointer, and it has to go in under the string tag -- an
-    int-tagged slot holding a pointer is a different element from the same
-    text added as a `char *`, so `name in s` missed it. The self-hosted
-    compiler's `_extra_no_mangle.add(m['body_name'])` (coro.register) lost
-    every generator body that way, and each one was then overload-mangled
-    under a name its trampoline does not call."""
-    if gimple_ctypes.TypeLattice.is_word(at) and gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._elem_type_of(gen, ov)):
-        return 'char *', gen._cast('char *', av)
-    return at, av
 
 
 _SCALAR_ELEM_CTYPES = frozenset(
@@ -14013,7 +14003,7 @@ def _lmc_struct_defines_method(gen, sname, method) -> bool:
     return False
 
 
-def _lmc_defining_struct(gen, struct_name, method):
+def _lmc_defining_struct(gen, struct_name, method) -> str:
     """The struct in `struct_name`'s MRO that DEFINES `method`, or '' when
     none this unit knows does. Walks `_struct_bases` depth-first in
     declaration order (the `_gm_api_via_mro` walk); the first defining
