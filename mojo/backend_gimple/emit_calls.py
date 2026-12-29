@@ -10634,6 +10634,15 @@ def _isinstance_alternative(gen, node, obj_type: str, obj_val: str, alt,
             ('int', found)])
         return gen._cast('_Bool', r)
     name = _isinstance_type_name(alt)
+    if name is None and isinstance(alt, gimple_ctypes.MemberExpr):
+        # `f().Class` / `a.b.Class`: `_isinstance_names_value` has already said
+        # the member is a class this unit knows, so the qualifier only matters
+        # for its effects (a lazy-import accessor).
+        member = _as_str(alt.member)
+        if member in gen.struct_field_types:
+            if isinstance(alt.obj, gimple_ctypes.CallExpr):
+                gen.lower_expr(alt.obj)
+            name = member
     if name is None:
         return gen._new_val('_Bool', '0')
     if name == 'object':
