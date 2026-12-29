@@ -432,6 +432,17 @@ def _ml_radix_digit_value(c: str) -> int:
     return ord(c) - 55
 
 
+_ML_C_INT_MAX = 2147483647
+_ML_C_INT_MIN = -2147483648
+# The largest signed 64-bit word. Both constants fit a C int64_t, which matters
+# because this file is compiled by the self-hosted compiler: `0x10000000000000000`
+# (2**64) does NOT fit and would arrive here as 0, and `0xFFFFFFFFFFFFFFFF`
+# arrives as -1 -- see `_ml_int_literal_ctype` for why that is harmless.
+_ML_I64_MAX = 0x7FFFFFFFFFFFFFFF
+_ML_I64_MIN = -0x8000000000000000
+_ML_U64_MASK = 0xFFFFFFFFFFFFFFFF
+
+
 def _ml_int_literal_ctype(text: str, i: int, end: int, radix: int) -> str:
     """`int` / `int64_t` for the literal digits `text[i:end]` in `radix`,
     decided by VALUE the way the defining module decides it: the digits are
@@ -442,19 +453,21 @@ def _ml_int_literal_ctype(text: str, i: int, end: int, radix: int) -> str:
     `0x8000000000000000` -> int64_t, `0xffffffff80000000` -> int,
     `0xffffffff7fffffff` -> int64_t.
 
-    Decided from the bits above bit 30 alone, with no 64-bit constant: this
-    file is compiled by the self-hosted compiler, where a module constant past
-    int64 does not hold its value (`0xFFFFFFFFFFFFFFFF` as a mask answered 0,
-    so every large literal read as `int`)."""
+    The two worlds this runs in read the same expression differently, and both
+    readings are the answer: `_ML_U64_MASK` truncates to the low 64 bits under
+    CPython's arbitrary-precision ints, while the SELF-HOSTED build's ints are
+    already 64-bit, so the mask is `& -1` (a no-op) and `v` is already the
+    signed reading. That is also why the re-reading below is guarded by
+    `v > _ML_I64_MAX`: only CPython can get there."""
     v = 0
     for k in range(i, end):
         c = text[k]
         if c == '_':
             continue
-        v = v * radix + _ml_radix_digit_value(c)
-    hi = v >> 31
-    # Non-negative and small; or all ones, read unsigned or (self-built) signed.
-    return 'int' if hi == 0 or hi == 0x1FFFFFFFF or hi == -1 else 'int64_t'
+        v = (v * radix + _ml_radix_digit_value(c)) & _ML_U64_MASK
+    if v > _ML_I64_MAX:
+        v = _ML_I64_MIN + (v - _ML_I64_MAX - 1)
+    return 'int' if _ML_C_INT_MIN <= v <= _ML_C_INT_MAX else 'int64_t'
 
 
 def _ml_digit_span(text: str, i: int, radix: int) -> int:

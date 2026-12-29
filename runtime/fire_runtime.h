@@ -1287,7 +1287,6 @@ int     mojo_re_getattr_ex(int64_t obj, char *name, int64_t *out);  /* 1 = answe
 int64_t mojo_listiter_new(MojoList *l);   /* iter(<list>) that escapes into a call: a {list, position} iterator word */
 int     mojo_is_listiter(int64_t v);
 int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt);   /* next(x[, d]) on a word: a noted generator handle */
-int64_t mojo_next_iter_word(int64_t w, int has_default, int64_t dflt);  /* next(iter(word)[, d]) */
 int64_t mojo_getitem_word(int64_t w, int64_t i);   /* list element / string character of an unknown-kind word */
 void    mojo_chain_extend(MojoList *dst, int64_t src);   /* itertools.chain, one argument */
 int64_t mojo_add_words(int64_t a, int64_t b);   /* str+str concatenates, else integer add */
@@ -1730,7 +1729,6 @@ int mojo_list_contains_none(MojoList *l);
  * definitions. */
 int mojo_list_contains_value(MojoList *l, int64_t v);
 int64_t mojo_list_index_value(MojoList *l, int64_t v);
-int64_t mojo_list_index_word(MojoList *l, int64_t w);
 int64_t mojo_list_count_value(MojoList *l, int64_t v);
 void mojo_list_remove_value(MojoList *l, int64_t v);
 /* `l.count(x)` — occurrence COUNT, not membership; see each definition.
@@ -2583,9 +2581,6 @@ void        mojo_dict_del_item_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt);
 char       *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt);
 int64_t     mojo_dict_setdefault_boxed_kw(MojoDict *d, int64_t kw, int64_t dflt);
-int64_t     mojo_dict_setdefault_none_kw(MojoDict *d, int64_t kw);
-double      mojo_dict_setdefault_double_kw(MojoDict *d, int64_t kw, double dflt);
-int64_t     mojo_dict_setdefault_boxed_double_kw(MojoDict *d, int64_t kw, double dflt);
 void        mojo_dict_set_double(MojoDict *d, char *key, double v);
 void        mojo_dict_set_bytes_double(MojoDict *d, MojoBytes *key, double v);
 void        mojo_dict_set_str(MojoDict *d, char *key, char *v);
@@ -2710,14 +2705,6 @@ char       *mojo_dict_setdefault_str(MojoDict *d, char *key, char *dflt);
  * boxed kind (a stored None reads as None, a stored 0 does not), the miss
  * inserting `dflt` as the typed spelling does. See the C definition. */
 int64_t     mojo_dict_setdefault_boxed(MojoDict *d, char *key, int64_t dflt);
-/* No-arg / None-default setdefault: insert None when absent and answer the
- * slot's boxed word (a kind-4 None box on miss, the hit's own kind on hit). */
-int64_t     mojo_dict_setdefault_none(MojoDict *d, char *key);
-/* Double-default setdefault: insert a double when absent and answer it. */
-double      mojo_dict_setdefault_double(MojoDict *d, char *key, double dflt);
-/* Unknown-domain double-default setdefault: the hit answered boxed by the
- * slot's own kind, the miss inserting a double and answering its box. */
-int64_t     mojo_dict_setdefault_boxed_double(MojoDict *d, char *key, double dflt);
 MojoList   *mojo_dict_keys(MojoDict *d);
 /* 1 when any key of `d` is not a str key (an int/bool/bytes/None/tuple key
  * domain slot), the `**`-spread key-kind validation the call binders emit
@@ -2726,9 +2713,6 @@ int         mojo_dict_has_non_str_key(MojoDict *d);
 MojoList   *mojo_dict_values(MojoDict *d);
 MojoList   *mojo_dict_items(MojoDict *d);
 MojoList   *mojo_dict_items_int(MojoDict *d);
-/* Remove and return the last-inserted (key, value) pair as a 2-element tuple.
- * Raises KeyError('popitem(): dictionary is empty') on an empty dict. */
-MojoList   *mojo_dict_popitem(MojoDict *d);
 void        mojo_dict_update(MojoDict *dst, MojoDict *src);
 /* `d.pop(k[, default])` on a str-keyed dict. Three value domains off ONE
  * int64_t slot, and a MISS answers `dflt` rather than 0: only the int spelling

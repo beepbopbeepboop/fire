@@ -2136,13 +2136,6 @@ def main():
     try:
         with open(input_file) as f:
             src = f.read()
-        # Strictly UTF-8 (a coding cookie is not honoured). The self-built text
-        # read keeps any bytes, so decode them once more.
-        src.encode('utf-8').decode('utf-8')
-    except UnicodeDecodeError:
-        print(f"compile_to_gimple failed: {input_file}: the source is not "
-              f"valid UTF-8", file=sys.stderr)
-        sys.exit(1)
     except Exception as e:
         print(f"Error reading {input_file}: {e}", file=sys.stderr)
         # Nonzero: this used to `return`, i.e. exit 0, so every caller that

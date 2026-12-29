@@ -9,7 +9,7 @@ needed hundreds of GB for ~10 GB of live data (the fresh-operand free census (co
 Our collector is **conservative, non-moving mark-sweep on top of libc `malloc`**, **always on**: every C
 translation unit that includes `fire_alloc_census.h` defines `MOJO_GC` unless it says `-DMOJO_NO_GC` (or is the
 allocation census build), and at run time collection happens unless `MOJO_GC=0` is in the environment
-(`MOJO_GC_STRESS=n` overrides `MOJO_GC=0`). With the default 256 MB first threshold a small program never actually
+(`MOJO_GC_STRESS=n` overrides `MOJO_GC=0`). With the default 1 GB first threshold a small program never actually
 collects; use `MOJO_GC_MB` or `MOJO_GC_STRESS` to exercise it. Values here are untyped `int64_t` words, so it needs no type information: any
 word equal to (or pointing into) a tracked block is a reference. A false positive keeps garbage; it never
 frees live data.
@@ -18,7 +18,7 @@ Code: `runtime/fire_gc.inc` (collector, included by `fire_runtime.c`), redirect 
 `runtime/fire_alloc_census.h`, weak-table registrations in `fire_runtime.c` (`_pr_*`, `_kinds_*`), coroutine
 roots in `fire_coro.c`. Every `malloc/calloc/realloc/free/strdup/strndup` from a C unit goes to a block table
 (address -> size, flags). Collection runs inside an allocation once bytes-since-last reach
-`max(MOJO_GC_MB, MOJO_GC_FACTOR x live bytes)` (factor default 2: a collection costs time proportional to the live heap, and on the full self-compile 72% of the wall clock was collecting at factor 1). The first threshold is 256 MB (it was 1024): the threshold counts requested bytes, not the block table, malloc rounding or the kinds rows of dead lists, so for small blocks the footprint is several times it; self-hosted `--dump` of `mojo/middle/comptime.py` peaked at 5.8 GB with 1024 and 3.2 GB with 256, in the same CPU time.
+`max(MOJO_GC_MB, MOJO_GC_FACTOR x live bytes)` (factor default 2: a collection costs time proportional to the live heap, and on the full self-compile 72% of the wall clock was collecting at factor 1).
 
 ## Roots
 
@@ -53,7 +53,7 @@ The default (ordinary redirected allocation) is safe; weak is an opt-in optimisa
 
 ## Environment
 
-`MOJO_GC=0` off · `MOJO_GC_MB=n` first threshold (default 256) · `MOJO_GC_FACTOR=n` (default 2) · `MOJO_GC_STRESS=n` collect every nth
+`MOJO_GC=0` off · `MOJO_GC_MB=n` first threshold (default 1024) · `MOJO_GC_FACTOR=n` (default 2) · `MOJO_GC_STRESS=n` collect every nth
 allocation · `MOJO_GC_STATS=1` per-collection line · `MOJO_GC_DEBUG=1` list every freed block · `MOJO_GC_POISON=1` fill dead blocks with 0xDD and keep them (a premature free faults at its first use, with the user's backtrace) ·
 `MOJO_GC_ZERO=0` skip zero-fill ·
 `-DMOJO_NO_GC` build a unit without the redirect. Knobs are read once, at the first tracked allocation.

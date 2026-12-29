@@ -39,7 +39,7 @@
 
    Environment:
      MOJO_GC=0            disable collection (it is on by default)
-     MOJO_GC_MB=n         first threshold in MB (default 256); afterwards
+     MOJO_GC_MB=n         first threshold in MB (default 1024); afterwards
                           max(n, MOJO_GC_FACTOR x live bytes after the last collection)
      MOJO_GC_FACTOR=n     that multiplier (default 2): a bigger heap, fewer collections
      MOJO_GC_STRESS=n     collect on every n-th allocation (test mode)
@@ -535,7 +535,7 @@ static void _gc_init(void) {
     if (st && *st) _gc_stress = strtoull(st, 0, 10);
     if (e && *e == '0' && !_gc_stress) return;      /* MOJO_GC=0 turns it off */
     const char *mb = getenv("MOJO_GC_MB");
-    _gc_min_threshold = (mb && *mb ? strtoull(mb, 0, 10) : 256ull) << 20;
+    _gc_min_threshold = (mb && *mb ? strtoull(mb, 0, 10) : 1024ull) << 20;
     _gc_threshold = _gc_min_threshold;
     const char *s = getenv("MOJO_GC_STATS");
     _gc_stats = s && *s && *s != '0';

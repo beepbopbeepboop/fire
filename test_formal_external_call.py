@@ -714,6 +714,30 @@ def main():
     printf("%d %d %d\\n", n, p[0], p[1])
 """
 
+# The dead arm's call is in a LIBRARY and names an imported template, which has
+# no boundary symbol of its own (`std.sys.intrinsics.readfirstlane`'s shape).
+GPU_BRANCH_IN_A_LIBRARY = {
+    "gpu_lib_tmpl.mojo": """\
+def rf[T: AnyType](v: Int) -> Int:
+    return v + 100
+""",
+    "gpu_lib.mojo": """\
+from std.sys import is_amd_gpu
+from gpu_lib_tmpl import rf
+
+def g(v: Int) -> Int:
+    comptime if is_amd_gpu():
+        return rf(v)
+    return v + 1
+""",
+    "main": """\
+from gpu_lib import g
+
+def main():
+    print(g(1))
+""",
+}
+
 # (name, source, arguments, stdout) -- built and RUN on both architectures.
 BOTH_ARCH_CASES = [
     ("compiler_rt_get_argv", GET_ARGV, ["one", "two words", "", "\u00e9"],
@@ -722,6 +746,8 @@ BOTH_ARCH_CASES = [
     ("dialect_aligned_alloc_is_aligned", ALIGNED_ALLOC, [], "0\n"),
     ("gpu_target_branches_are_not_compiled", GPU_BRANCHES, [], "4\n"),
     ("a_files_own_is_gpu_is_its_own", OWN_GPU_PREDICATE, [], "1\n"),
+    ("gpu_branch_in_a_library_is_not_asked", GPU_BRANCH_IN_A_LIBRARY, [],
+     "2\n"),
     ("printf_family_doubles", PRINTF_FAMILY_DOUBLES, [],
      "0.10000000000000001|5|0.100\n0.1 after\n-2.5|5|-2.500\n-2.5 after\n"),
     ("sscanf_stores_through_its_arguments", SSCANF, [], "2 12 -7\n"),
@@ -729,9 +755,13 @@ BOTH_ARCH_CASES = [
 
 
 def run_both_arches(name, source, argv, want_stdout, tmpdir, verbose):
+    # A dict is a program of several files; its "main" entry is the one built.
+    files = source if isinstance(source, dict) else {"main": source}
     src = os.path.join(tmpdir, name + ".mojo")
-    with open(src, "w") as f:
-        f.write(source)
+    for filename, text in files.items():
+        with open(src if filename == "main"
+                  else os.path.join(tmpdir, filename), "w") as f:
+            f.write(text)
     for backend in ("arm64", "x86_64"):
         out = os.path.join(tmpdir, f"{name}.{backend}")
         rc, text = build_formal(src, out, backend=backend)

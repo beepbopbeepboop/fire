@@ -122,25 +122,7 @@ def dispatch_table_global_ctype(name) -> str | None:
     cross-module ATTRIBUTE read of one does not, and a `tuple(<dict>)` /
     `set(<tuple>)` derived view of the table does not either, so neither this
     function nor its callers may be "simplified" into either."""
-    if name in _HOMONYMS:
-        return None
     return _DISPATCH_TABLE_GLOBAL_CTYPES.get(name)
-
-
-# Names the program being compiled binds, at its top level, to a container of
-# another kind than the table's: its own global, not the compiler's table.
-_HOMONYMS: dict = {}
-
-
-def reset_dispatch_homonyms() -> None:
-    _HOMONYMS.clear()
-
-
-def note_global_container(name, ctype: str) -> None:
-    """The compiled program binds `name` to a container of C type `ctype`."""
-    table = _DISPATCH_TABLE_GLOBAL_CTYPES.get(name)
-    if table is not None and table != ctype:
-        _HOMONYMS[name] = 1
 
 
 def _DISPATCH_TABLE_GLOBAL_CTYPES_get(name) -> str | None:

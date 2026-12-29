@@ -73,14 +73,14 @@ UnaryOp = _fc.UnaryOp
 BinaryOp = _fc.BinaryOp
 CompareChain = _fc.CompareChain
 CallExpr = _fc.CallExpr
-TupleExpr = _fc.TupleExpr
-ListExpr = _fc.ListExpr
-DictExpr = _fc.DictExpr
-DottedLiteral = _fc.DottedLiteral
-SubscriptExpr = _fc.SubscriptExpr
-SliceExpr = _fc.SliceExpr
-Comprehension = _fc.Comprehension
-TernaryExpr = _fc.TernaryExpr
+TupleExpr = getattr(_fc, 'TupleExpr', None)
+ListExpr = getattr(_fc, 'ListExpr', None)
+DictExpr = getattr(_fc, 'DictExpr', None)
+DottedLiteral = getattr(_fc, 'DottedLiteral', None)
+SubscriptExpr = getattr(_fc, 'SubscriptExpr', None)
+SliceExpr = getattr(_fc, 'SliceExpr', None)
+Comprehension = getattr(_fc, 'Comprehension', None)
+TernaryExpr = getattr(_fc, 'TernaryExpr', None)
 ComptimeVarStmt = _fc.ComptimeVarStmt
 # Static ComptimeVarStmt view of a boxed handle, for the same reason
 # fire_compiler._as_comptimevar_node exists: a field read straight off a
@@ -1664,12 +1664,7 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
         _cfn = node.func.name
         if _cfn == 'len':
             _lv = eval_const(node.args[0], bindings, platform, conforms_to_pred)
-            if isinstance(_lv, str):
-                # A typed `str` view: self-built, `len` of the untyped fold
-                # result counted bytes (`len("é")` folded to 2).
-                _ls: str = _as_str(_lv)
-                return len(_ls)
-            if isinstance(_lv, (list, tuple, dict)):
+            if isinstance(_lv, (list, tuple, str, dict)):
                 return len(_lv)
             return None
         if _cfn == 'ord':
@@ -2447,11 +2442,7 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
             and node.func.name == 'len' and len(node.args) == 1
             and not node.kwargs):
         _lv = eval_const(node.args[0], bindings)
-        if isinstance(_lv, str):
-            st[0] = 1
-            _ls: str = _as_str(_lv)  # code points, as above
-            return len(_ls)
-        if isinstance(_lv, (list, tuple, dict)):
+        if isinstance(_lv, (list, tuple, str, dict)):
             st[0] = 1
             return len(_lv)
         return 0
@@ -2681,17 +2672,11 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
     if SliceExpr is not None and isinstance(node, SliceExpr):
         if not _const_foldable(node.obj, bindings, call_hook, conforms_to_pred):
             return False
-        # One test per bound, not a loop over a tuple of them: self-built, an
-        # absent bound stored in a tuple comes back as the integer 0, not None.
-        _lo = getattr(node, 'start', None)
-        if _lo is not None and not _const_foldable(_lo, bindings, call_hook, conforms_to_pred):
-            return False
-        _hi = getattr(node, 'stop', None)
-        if _hi is not None and not _const_foldable(_hi, bindings, call_hook, conforms_to_pred):
-            return False
-        _by = getattr(node, 'step', None)
-        if _by is not None and not _const_foldable(_by, bindings, call_hook, conforms_to_pred):
-            return False
+        for _part in (getattr(node, 'start', None),
+                      getattr(node, 'stop', None),
+                      getattr(node, 'step', None)):
+            if _part is not None and not _const_foldable(_part, bindings, call_hook, conforms_to_pred):
+                return False
         return True
     if TernaryExpr is not None and isinstance(node, TernaryExpr):
         return (_const_foldable(node.condition, bindings, call_hook, conforms_to_pred)

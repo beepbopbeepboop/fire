@@ -2103,11 +2103,6 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
         work.enqueue(('struct', cont['sname'], tuple(cont['sargs'])), 0,
                      queue)
         work.enqueue(('struct', inner_base, tuple(inner['args'])), 0, queue)
-    elif cont['kind'] == 'struct':
-        work.refuse(
-            f'{base}(...): a {cont["sname"]!r} instance as the container is '
-            'not lowered here')
-        return None
     else:   # nested factory: its wrapper is the container (its own
             # `comptime IteratorType[...] = Self`), so the inner is that
             # wrapper's mangled name, registered by the recursion below.

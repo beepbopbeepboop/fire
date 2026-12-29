@@ -19027,15 +19027,11 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                     # `find`, not a match object: compiled, `.end()` here is
                     # a dynamic call that answers the whole length, and the
                     # extern lost its parameter list.
-                    # `str()`: self-built, both can arrive as string boxes,
-                    # which `find` does not look inside.
-                    _sig_s = str(signature)
-                    _safe_s = str(safe)
-                    _rt_at_name = _sig_s.find(_safe_s)
+                    _rt_at_name = signature.find(safe)
                     if _rt_at_name >= 0:
-                        _rt_tail = _sig_s[_rt_at_name + len(_safe_s):]
+                        _rt_tail = signature[_rt_at_name + len(safe):]
                         if _rt_tail:
-                            signature = _home_ret_hit + ' ' + _safe_s + _rt_tail
+                            signature = _home_ret_hit + ' ' + safe + _rt_tail
                 signature = gimple_ctypes.c_client_sanitize_signature_text(signature)
                 # a20n446 (warnings TU): two spellings here are invalid C
                 # in a TU that neither defines the symbol nor typedefs
@@ -31599,9 +31595,7 @@ def gen_module_impl(self, stmts: list):
     # below needs; the single-answer `_ctor_scalar_obs` cannot hold both.
     _ctor_struct_cands: dict = {}        # "<struct>::<pname>" -> [ "<Struct> *", ... ]
 
-    # Typed: unannotated, `_t` is a word self-built, so `not in` compared
-    # addresses and one struct was listed (and dispatched on) twice.
-    def _note_struct_cand(_k: str, _t: str):
+    def _note_struct_cand(_k, _t):
         if not gimple_ctypes.TypeLattice.ends_in_star(_t):
             return
         _cl = _ctor_struct_cands.get(_k)

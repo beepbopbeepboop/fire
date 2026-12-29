@@ -9908,15 +9908,12 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
     def _has_nested_gen(_fn):
         return bool(_collect_scoped_inner_gens(_fn.body))
 
-    def _descendants(_base_name, _above):
+    def _descendants(_base_name):
         out = []
         for _sd in _structs.values():
-            # `_above`: two classes of one name can make the by-name base graph
-            # cyclic (a local `class It(It)`).
-            if (_sd.name not in _above
-                    and _base_name in (getattr(_sd, 'bases', None) or [])):
+            if _base_name in (getattr(_sd, 'bases', None) or []):
                 out.append(_sd)
-                out.extend(_descendants(_sd.name, _above + [_sd.name]))
+                out.extend(_descendants(_sd.name))
         return out
 
     for _st in list(_structs.values()):
@@ -9924,7 +9921,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             if not (isinstance(_m, N.FunctionDef) and method_receiver_kind(_m) == 'self'
                     and _has_nested_gen(_m)):
                 continue
-            for _d in _descendants(_st.name, [_st.name]):
+            for _d in _descendants(_st.name):
                 if any(getattr(_dm, 'name', None) == _m.name for _dm in (_d.methods or [])):
                     continue
                 _d.methods.append(_deep_copy_stmt(_m))

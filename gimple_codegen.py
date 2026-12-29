@@ -176,18 +176,12 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_dict_get_boxed_kw':     'int64_t',
     'mojo_dict_setdefault_int':   'int64_t',
     'mojo_dict_setdefault_str':   'char *',
-    'mojo_dict_setdefault_none':  'int64_t',
-    'mojo_dict_setdefault_double': 'double',
-    'mojo_dict_setdefault_boxed_double': 'int64_t',
     'mojo_dict_contains':         'int',
     'mojo_dict_get_int_kw':       'int64_t',
     'mojo_dict_get_double_kw':    'double',
     'mojo_dict_get_str_kw':       'char *',
     'mojo_dict_setdefault_int_kw': 'int64_t',
     'mojo_dict_setdefault_str_kw': 'char *',
-    'mojo_dict_setdefault_none_kw': 'int64_t',
-    'mojo_dict_setdefault_double_kw': 'double',
-    'mojo_dict_setdefault_boxed_double_kw': 'int64_t',
     'mojo_dict_contains_kw':      'int',
     'mojo_dict_pop_int_kw':       'int64_t',
     'mojo_dict_pop_str_kw':       'char *',
@@ -195,7 +189,6 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_dict_pop_int':          'int64_t',
     'mojo_dict_pop_str':          'char *',
     'mojo_dict_pop_double':       'double',
-    'mojo_dict_popitem':          'MojoList *',
     # The unknown-domain no-default pop (raises KeyError on a miss, answers the
     # slot's own boxed kind on a hit) and the unknown-domain setdefault (hit by
     # kind), with their word-key twins (the unknown-domain pop typed-path bug,
@@ -435,7 +428,6 @@ from mojo.middle.types import (
     _compute_exc_descendants, _unpack_target_leaf_names, _declared_vars_body,
     dispatch_table_global_ctype, _tuple_cname,
 )
-from mojo.middle.global_ctypes import reset_dispatch_homonyms, note_global_container
 from mojo.middle.solvers import (
     _find_idents, _scan_for_escaping, _find_escaping, EscapeAnalyzer,
     LayoutSolver, DispatchTable, DispatchPattern, DispatchSolver,
@@ -4634,7 +4626,6 @@ class GimpleGen:
         'mojo_class_getattr':  ('int64_t', ['int64_t', 'char *']),
         'mojo_getattr_any':    ('int64_t', ['void *', 'char *']),
         'mojo_next_word':      ('int64_t', ['int64_t', 'int', 'int64_t']),
-        'mojo_next_iter_word': ('int64_t', ['int64_t', 'int', 'int64_t']),
         'mojo_class_setattr':  ('void', ['int64_t', 'char *', 'int64_t']),
         'mojo_class_hasattr':  ('int', ['int64_t', 'char *']),
         'mojo_class_getattr_default': ('int64_t', ['int64_t', 'char *', 'int64_t']),
@@ -4969,9 +4960,6 @@ class GimpleGen:
         'mojo_dict_get_boxed_none': ('int64_t', ['MojoDict *']),
         'mojo_dict_setdefault_int': ('int64_t', ['MojoDict *', 'char *', 'int64_t']),
         'mojo_dict_setdefault_str': ('char *',  ['MojoDict *', 'char *', 'char *']),
-        'mojo_dict_setdefault_none': ('int64_t', ['MojoDict *', 'char *']),
-        'mojo_dict_setdefault_double': ('double', ['MojoDict *', 'char *', 'double']),
-        'mojo_dict_setdefault_boxed_double': ('int64_t', ['MojoDict *', 'char *', 'double']),
         'mojo_dict_contains':    ('int',       ['MojoDict *', 'char *']),
         'mojo_dict_get_int_kw':     ('int64_t',  ['MojoDict *', 'int64_t']),
         'mojo_dict_get_boxed_kw':   ('int64_t',  ['MojoDict *', 'int64_t']),
@@ -5000,9 +4988,6 @@ class GimpleGen:
         'mojo_dict_pop_boxed_raise_kw': ('int64_t', ['MojoDict *', 'int64_t']),
         'mojo_dict_setdefault_boxed': ('int64_t', ['MojoDict *', 'char *', 'int64_t']),
         'mojo_dict_setdefault_boxed_kw': ('int64_t', ['MojoDict *', 'int64_t', 'int64_t']),
-        'mojo_dict_setdefault_none_kw': ('int64_t', ['MojoDict *', 'int64_t']),
-        'mojo_dict_setdefault_double_kw': ('double', ['MojoDict *', 'int64_t', 'double']),
-        'mojo_dict_setdefault_boxed_double_kw': ('int64_t', ['MojoDict *', 'int64_t', 'double']),
         'mojo_dict_setdefault_int_kw': ('int64_t', ['MojoDict *', 'int64_t', 'int64_t']),
         'mojo_dict_setdefault_str_kw': ('char *',  ['MojoDict *', 'int64_t', 'char *']),
         'mojo_replace_argv':   ('void',    ['MojoList *']),
@@ -5098,7 +5083,6 @@ class GimpleGen:
         'mojo_dict_values':      ('MojoList *', ['MojoDict *']),
         'mojo_dict_items':       ('MojoList *', ['MojoDict *']),
         'mojo_dict_items_int':   ('MojoList *', ['MojoDict *']),
-        'mojo_dict_popitem':     ('MojoList *', ['MojoDict *']),
         'mojo_sorted':           ('MojoList *', ['void *']),
         'mojo_sorted_kind':      ('MojoList *', ['void *', 'int']),
         'mojo_list_sorted_str':  ('MojoList *', ['MojoList *']),
@@ -8211,15 +8195,6 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     gfn._selfhost_begin_compile()
     tokens = py_tokenize(mojo_src)
     stmts = Parser(tokens).with_filename(filename).parse_module()
-    reset_dispatch_homonyms()
-    for _s in stmts:
-        if isinstance(_s, AssignStmt) and isinstance(_s.target, IdentExpr):
-            if isinstance(_s.value, DictExpr):
-                note_global_container(_s.target.name, 'MojoDict *')
-            elif isinstance(_s.value, SetExpr):
-                note_global_container(_s.target.name, 'MojoSet *')
-            elif isinstance(_s.value, ListExpr):
-                note_global_container(_s.target.name, 'MojoList *')
     _check_ownership(stmts, filename)
     # The multi-slot comprehension/`for` refusals ride BEFORE the unknown-
     # declaration pass for the same reason the ownership check does: they are

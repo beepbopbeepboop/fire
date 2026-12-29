@@ -9443,10 +9443,8 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
     key_type, key_val, key_is_bytes = _dict_key_probe(gen, _sd_kt, _sd_kv, args[0])
     if len(args) >= 2:
         dt, dv = gen.lower_expr(args[1])
-        _none_default = gen._is_none_literal(args[1])
     else:
         dt, dv = 'int64_t', '0'
-        _none_default = True
     if key_is_bytes:
         # bytes keys live in their own dict key domain — see
         # _DictSlot.keykind. `_char_to_cstr` would have cast the
@@ -9456,41 +9454,13 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
         return 'int64_t', gen._call_expr(
             'int64_t', 'mojo_dict_setdefault_bytes_int',
             [('MojoDict *', ov), ('MojoBytes *', key_val), ('int64_t', dv64)])
-    if _none_default:
-        # No-arg / None default: insert None and answer the slot's boxed
-        # word (a None box on miss, the hit's own kind on hit). The boxed
-        # answer keeps a stored None distinct from a stored 0.
-        _sd = gen._call_expr(
-            'int64_t', 'mojo_dict_setdefault_none',
-            [('MojoDict *', ov), (key_type, key_val)])
-        gen._word_mark_boxed(_sd)
-        gen._word_mark_tagged(_sd)
-        gen._word_mark_dyn(_sd)
-        if getattr(gen, '_dict_get_boxed_temps', None) is None:
-            gen._dict_get_boxed_temps = set()
-        gen._dict_get_boxed_temps.add(_as_str(_sd))
-        return 'int64_t', _sd
-    if gimple_ctypes.TypeLattice.is_double(dt):
-        # Double default: insert a kind-1 slot and answer the boxed
-        # double. The boxed answer works for both known- and unknown-
-        # domain dicts and avoids the old int64 truncation of float
-        # defaults.
-        _sd = gen._call_expr(
-            'int64_t', 'mojo_dict_setdefault_boxed_double',
-            [('MojoDict *', ov), (key_type, key_val), ('double', dv)])
-        gen._word_mark_boxed(_sd)
-        gen._word_mark_tagged(_sd)
-        gen._word_mark_dyn(_sd)
-        if getattr(gen, '_dict_get_boxed_temps', None) is None:
-            gen._dict_get_boxed_temps = set()
-        gen._dict_get_boxed_temps.add(_as_str(_sd))
-        return 'int64_t', _sd
     if gimple_ctypes.TypeLattice.is_cstr(dt):
         return 'char *', gen._call_expr(
             'char *', 'mojo_dict_setdefault_str',
             [('MojoDict *', ov), (key_type, key_val), ('char *', dv)])
-    if (not gen._dict_val_is_known(ov)
-            and gimple_ctypes.TypeLattice.is_int_word_or_bool(dt)):
+    if (not gen._dict_val_is_known(ov) and len(args) >= 2
+            and gimple_ctypes.TypeLattice.is_int_word_or_bool(dt)
+            and not gen._is_none_literal(args[1])):
         # An UNOBSERVED dict's scalar-default setdefault (the unknown-domain
         # conflation bug, doc deleted with the fix): the typed spelling below answers the RAW slot
         # word, and a stored None's raw word IS 0 -- conflated with the integer
@@ -9528,7 +9498,7 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
         _elem_put(gen, typed, gen._elem_types.get(dv, gen._elem_types.get(_gmm_as_str(raw))))
         return dt, typed
     if len(args) >= 2 and gimple_ctypes.TypeLattice.is_int_word_or_bool(dt) \
-            and not _none_default:
+            and not gen._is_none_literal(args[1]):
         _mark_int_dict_read(gen, ov, gen._dict_val_of(ov), raw)
     return 'int64_t', raw
 
@@ -10566,23 +10536,7 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
         return _ldm_setdefault(gen, ov, args)
     if method == 'popitem':
         gen._rt_void('mojo_frozendict_check_no_mut_method', [f"{ov}", '"popitem"'])
-        t = gen._rt_call('MojoList *', 'mojo_dict_popitem', [ov])
-        # The result is a (key, value) tuple pair. Give the unpacker the
-        # per-slot types so `k, v = d.popitem()` reads each slot with the
-        # right accessor (the same type decision the items() list metadata
-        # encodes, but on this single pair). Mixed key/value domains keep
-        # the runtime's per-slot kinds row as the truth.
-        _int_key = ginf._dict_key_int(gen, ov)
-        _mixed_key = ginf._dict_key_runtime_kinded(gen, ov)
-        _mixed_val = ginf._dict_val_mixed(gen, ov)
-        _val_elem = gen._dict_val_of(ov) or 'int64_t'
-        if _mixed_key or _mixed_val:
-            gen._word_mark_slot_kinds(t)
-            gen._tuple_slot_types[t] = ['int64_t', 'int64_t']
-        else:
-            _kct = 'int64_t' if _int_key else 'char *'
-            gen._tuple_slot_types[t] = [_kct, _val_elem]
-        return 'MojoList *', t
+        return 'int64_t', gen._new_val('int64_t', '0')
     if method == '__setitem__':
         _dict = gen._cast('MojoDict *', f"{ov}")
         _isnull = gen._bool_not('MojoDict *', f"{_dict}")
@@ -11188,7 +11142,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         # last) was silently ignored; always popped the last element.
         if args:
             idx_type, idx_v = gen.lower_expr(args[0])
-            idx64 = ginf.index_int64(gen, idx_v)
+            idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
         else:
             # GIMPLE rejects a bare `(int64_t)-1` initializer directly
             # ("non-trivial conversion in integer_cst") — needs the
@@ -11343,13 +11297,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             return 'int64_t', _index_or_raise(gen, gen._call_expr(
                 'int64_t', 'mojo_list_index_none', [('MojoList *', ov)]), _LIST_MISS)
         at, av = gen.lower_expr(args[0])
-        # An unclassified WORD may be a str box, so it is not the `char *` the
-        # element type would suggest: the runtime classifies it, as `in` does.
-        if (gimple_ctypes.TypeLattice.is_word(at)
-                and not gen._word_is_int_word(av)):
-            return 'int64_t', _index_or_raise(gen, gen._call_expr(
-                'int64_t', 'mojo_list_index_word',
-                [('MojoList *', ov), ('int64_t', av)]), _LIST_MISS)
+        at, av = _list_needle_as_elem_domain(gen, ov, args[0], at, av)
         # A CONTAINER needle: `index` is `==`, by value for tuples/lists, not
         # the pointer identity `_int` compares (see mojo_list_index_value).
         if (gimple_ctypes.TypeLattice.is_list(at)
@@ -11778,7 +11726,7 @@ def _pointer_element_address_at(gen, node, ot, ov, idx_val, has_idx: int) -> tup
         iv = idx_val
     else:
         _, iv = gen.lower_expr(idx_expr)
-    idx64 = ginf.index_int64(gen, iv)
+    idx64 = gen._new_val('int64_t', f'(int64_t) {iv}')
     gen._ptr_helpers_needed.add(elem_ct)
     addr = gen._rt_call(ptr_ct, f'_mojo_at_{gimple_ctypes._c_id(elem_ct)}',
                         [base, idx64])

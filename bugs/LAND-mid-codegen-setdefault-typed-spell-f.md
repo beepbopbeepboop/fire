@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-gpu-offload-validation-modular land?
+# Land: should finished branch bug-mid-codegen-setdefault-typed-spell-f land?
 
-**Branch:** `work/fix-rescue-gpu-offload-validation-modular` (task `fix-rescue-gpu-offload-validation-modular`; its tip is also saved as `refs/archive/work/fix-rescue-gpu-offload-validation-modular`, so dropping it loses nothing).
-**Age:** last commit 2026-11-15, first unlanded commit 2026-11-06; 4 commit(s) ahead of master, 12886 behind it; task started 2026-12-29 12:08:36
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-gpu-offload-validation-modular-2678 carries 4 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-4889). It
-**Original claims:** bug:GPU_offload_validation_modular
+**Branch:** `work/bug-mid-codegen-setdefault-typed-spell-f` (task `bug-mid-codegen-setdefault-typed-spell-f`; its tip is also saved as `refs/archive/work/bug-mid-codegen-setdefault-typed-spell-f`, so dropping it loses nothing).
+**Age:** last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 17 behind it; task started 2026-12-29 07:03:33
+**Original work:** Fix the bug in bugs/mid/CODEGEN_setdefault_typed_spell_flattens_defaults.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinn
+**Original claims:** bug:CODEGEN_setdefault_typed_spell_flattens_defaults
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-29 12:09:52: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-06; 4 commit(s) ahead of master, 12886 behind it; task started 2026-12-29 12:08:36)
-  Branch: work/fix-rescue-gpu-offload-validation-modular
+- 2026-12-29 08:05:56: conflicts with master (last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 17 behind it; task started 2026-12-29 07:03:33)
+  Branch: work/bug-mid-codegen-setdefault-typed-spell-f
+  Conflicting files: FORMAL.md, build_stdlib_dylib.py, formal/build.py, formal/model/builtins.py, test_dict_read_of_zero_is_none_remainder.py, test_runtime_header_scan.py

@@ -698,10 +698,7 @@ def _folded_const_default_pair(gen, node, cxx: bool):
         return None
     import mojo.middle.comptime as _comptime_eval
     _v = _comptime_eval.eval_const(node, _module_const_table(_stmts))
-    # A zero too: self-built, a folded 0 or False reads as None, so neither
-    # compiler folds it and the default reads the global (as
-    # `_gmp_seed_constant_bindings_from_stmts` does).
-    if _v is None or (isinstance(_v, int) and _v == 0):
+    if _v is None:
         return None
     if isinstance(_v, bool):
         return ('_Bool', '1' if _v else '0')

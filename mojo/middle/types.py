@@ -188,8 +188,6 @@ def _base_ctype(t) -> str:
     answered by its `.name`; the trailing-star strip is a loop so any depth
     and any spacing agrees."""
     s = _elem_name(t)
-    if not s:
-        return ''        # no static type: matches no struct or method key
     while s and (s[-1] == '*' or s[-1] == ' '):
         s = s[:-1]
     return s.strip()

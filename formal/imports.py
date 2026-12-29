@@ -6485,7 +6485,13 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
     # is in no image, and refusing it refused `std.memory` for the
     # `FormatStruct(writer, …)` in an `Allocation.write_to` nobody called.
     _own_text = module_source_text(source_path)
-    _carried = MM.without_template_bodies(stmts, _own_text)
+    # A dead `comptime if is_amd_gpu():` arm is folded away before the image
+    # is compiled, so its calls are not asked about either (a fresh parse:
+    # `stmts` is the shared memoised one and the fold edits in place).
+    from formal.build import _with_gpu_target_branches_dropped  # lazy — cycle
+    _live_stmts = _with_gpu_target_branches_dropped(
+        [source_path], {}).get(source_path) or stmts
+    _carried = MM.without_template_bodies(_live_stmts, _own_text)
     _carried = MM.without_undemanded_originals(
         {source_path: _carried}, roots=mine_originals).get(source_path,
                                                            _carried)
