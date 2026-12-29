@@ -2999,8 +2999,10 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
     # imported declares templates a bare call must not reach: `print(x)` is the
     # builtin unless `print` is imported, and demanding `std.io`'s `print[UInt64]`
     # for it published an instantiation nothing provides. `None` = a star import
-    # binds names this table cannot enumerate, so nothing is narrowed.
-    bare_imports = MM.imported_bare_names(consumer_src)
+    # whose names could not be resolved (no restriction).
+    bare_imports = MM.imported_bare_names(consumer_src,
+                                          relative_to=module_path,
+                                          project_root=project_root)
     for p, names in templates.items():
         own_here = (own_templates
                     if os.path.abspath(p) == os.path.abspath(module_path) else ())
