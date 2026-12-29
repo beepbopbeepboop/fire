@@ -1468,22 +1468,18 @@ def _generator_tuple_unify(shapes):
             ar = len(s)
     out: list = []
     for i in range(ar):
-        kinds: list[str] = []
-        for s in shapes:
-            if i < len(s):
-                if isinstance(s[i], str):
-                    _kk: str = s[i]
-                    _have = False
-                    for _seen in kinds:
-                        if _seen == _kk:
-                            _have = True
-                    if not _have:
-                        kinds.append(_kk)
-        if len(kinds) > 1:
-            return None
         _slot: str = ''
-        if len(kinds) == 1:
-            _slot = kinds[0]
+        for s in shapes:
+            # Typed row and read: an untyped `s[i]` hands the str back as a BOX
+            # self-hosted, and collecting boxes in a list to read one back gave
+            # a KeyError of a stray byte for `yield nm, x` in a `for nm in` loop.
+            row: list[str] = s
+            if i < len(row):
+                _kk: str = row[i]
+                if _kk:
+                    if _slot and _slot != _kk:
+                        return None
+                    _slot = _kk
         out.append(_slot)
     return out
 
