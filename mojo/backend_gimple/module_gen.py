@@ -19027,11 +19027,15 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                     # `find`, not a match object: compiled, `.end()` here is
                     # a dynamic call that answers the whole length, and the
                     # extern lost its parameter list.
-                    _rt_at_name = signature.find(safe)
+                    # `str()`: self-built, both can arrive as string boxes,
+                    # which `find` does not look inside.
+                    _sig_s = str(signature)
+                    _safe_s = str(safe)
+                    _rt_at_name = _sig_s.find(_safe_s)
                     if _rt_at_name >= 0:
-                        _rt_tail = signature[_rt_at_name + len(safe):]
+                        _rt_tail = _sig_s[_rt_at_name + len(_safe_s):]
                         if _rt_tail:
-                            signature = _home_ret_hit + ' ' + safe + _rt_tail
+                            signature = _home_ret_hit + ' ' + _safe_s + _rt_tail
                 signature = gimple_ctypes.c_client_sanitize_signature_text(signature)
                 # a20n446 (warnings TU): two spellings here are invalid C
                 # in a TU that neither defines the symbol nor typedefs
