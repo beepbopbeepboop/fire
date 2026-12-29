@@ -2713,6 +2713,9 @@ int         mojo_dict_has_non_str_key(MojoDict *d);
 MojoList   *mojo_dict_values(MojoDict *d);
 MojoList   *mojo_dict_items(MojoDict *d);
 MojoList   *mojo_dict_items_int(MojoDict *d);
+/* Remove and return the last-inserted (key, value) pair as a 2-element tuple.
+ * Raises KeyError('popitem(): dictionary is empty') on an empty dict. */
+MojoList   *mojo_dict_popitem(MojoDict *d);
 void        mojo_dict_update(MojoDict *dst, MojoDict *src);
 /* `d.pop(k[, default])` on a str-keyed dict. Three value domains off ONE
  * int64_t slot, and a MISS answers `dflt` rather than 0: only the int spelling

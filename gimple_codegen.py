@@ -189,6 +189,7 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_dict_pop_int':          'int64_t',
     'mojo_dict_pop_str':          'char *',
     'mojo_dict_pop_double':       'double',
+    'mojo_dict_popitem':          'MojoList *',
     # The unknown-domain no-default pop (raises KeyError on a miss, answers the
     # slot's own boxed kind on a hit) and the unknown-domain setdefault (hit by
     # kind), with their word-key twins (the unknown-domain pop typed-path bug,
@@ -5083,6 +5084,7 @@ class GimpleGen:
         'mojo_dict_values':      ('MojoList *', ['MojoDict *']),
         'mojo_dict_items':       ('MojoList *', ['MojoDict *']),
         'mojo_dict_items_int':   ('MojoList *', ['MojoDict *']),
+        'mojo_dict_popitem':     ('MojoList *', ['MojoDict *']),
         'mojo_sorted':           ('MojoList *', ['void *']),
         'mojo_sorted_kind':      ('MojoList *', ['void *', 'int']),
         'mojo_list_sorted_str':  ('MojoList *', ['MojoList *']),

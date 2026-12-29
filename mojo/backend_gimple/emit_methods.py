@@ -10536,7 +10536,23 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
         return _ldm_setdefault(gen, ov, args)
     if method == 'popitem':
         gen._rt_void('mojo_frozendict_check_no_mut_method', [f"{ov}", '"popitem"'])
-        return 'int64_t', gen._new_val('int64_t', '0')
+        t = gen._rt_call('MojoList *', 'mojo_dict_popitem', [ov])
+        # The result is a (key, value) tuple pair. Give the unpacker the
+        # per-slot types so `k, v = d.popitem()` reads each slot with the
+        # right accessor (the same type decision the items() list metadata
+        # encodes, but on this single pair). Mixed key/value domains keep
+        # the runtime's per-slot kinds row as the truth.
+        _int_key = ginf._dict_key_int(gen, ov)
+        _mixed_key = ginf._dict_key_runtime_kinded(gen, ov)
+        _mixed_val = ginf._dict_val_mixed(gen, ov)
+        _val_elem = gen._dict_val_of(ov) or 'int64_t'
+        if _mixed_key or _mixed_val:
+            gen._word_mark_slot_kinds(t)
+            gen._tuple_slot_types[t] = ['int64_t', 'int64_t']
+        else:
+            _kct = 'int64_t' if _int_key else 'char *'
+            gen._tuple_slot_types[t] = [_kct, _val_elem]
+        return 'MojoList *', t
     if method == '__setitem__':
         _dict = gen._cast('MojoDict *', f"{ov}")
         _isnull = gen._bool_not('MojoDict *', f"{_dict}")

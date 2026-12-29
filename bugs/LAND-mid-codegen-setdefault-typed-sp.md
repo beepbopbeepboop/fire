@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-dict-popitem-is-a-zero-s land?
+# Land: should finished branch bug-land-mid-codegen-setdefault-typed-sp land?
 
-**Branch:** `work/bug-mid-codegen-dict-popitem-is-a-zero-s` (task `bug-mid-codegen-dict-popitem-is-a-zero-s`; its tip is also saved as `refs/archive/work/bug-mid-codegen-dict-popitem-is-a-zero-s`, so dropping it loses nothing).
-**Age:** last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 16 behind it; task started 2026-12-29 07:03:16
-**Original work:** Fix the bug in bugs/mid/CODEGEN_dict_popitem_is_a_zero_stub.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
-**Original claims:** bug:CODEGEN_dict_popitem_is_a_zero_stub
+**Branch:** `work/bug-land-mid-codegen-setdefault-typed-sp` (task `bug-land-mid-codegen-setdefault-typed-sp`; its tip is also saved as `refs/archive/work/bug-land-mid-codegen-setdefault-typed-sp`, so dropping it loses nothing).
+**Age:** last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 5 behind it; task started 2026-12-29 08:14:28
+**Original work:** Fix the bug in bugs/LAND-mid-codegen-setdefault-typed-spell-f.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
+**Original claims:** bug:LAND-mid-codegen-setdefault-typed-spell-f
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-29 08:05:56: conflicts with master (last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 16 behind it; task started 2026-12-29 07:03:16)
-  Branch: work/bug-mid-codegen-dict-popitem-is-a-zero-s
-  Conflicting files: FORMAL.md, formal/build.py, test_dict_read_of_zero_is_none_remainder.py, test_runtime_header_scan.py
+- 2026-12-29 09:05:57: conflicts with master (last commit 2026-12-29, first unlanded commit 2026-12-29; 1 commit(s) ahead of master, 5 behind it; task started 2026-12-29 08:14:28)
+  Branch: work/bug-land-mid-codegen-setdefault-typed-sp
+  Conflicting files: FORMAL.md, build_stdlib_dylib.py, formal/build.py, formal/model/builtins.py, test_runtime_header_scan.py
