@@ -1969,6 +1969,13 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         try:
             _ct_target = _as_str(node.target.name) if hasattr(node.target, 'name') else _as_str(node.target)
             _ctv = gen._eval_const(node.value)
+            # A zero is not recorded: self-built, `_eval_const`'s 0 reads as its
+            # None. Either way the previous record of this local is stale.
+            if isinstance(_ctv, (int, float)) and _ctv == 0:
+                _ctv = None
+            if _ctv is None and _ct_target in getattr(gen, '_comptime_propagated', ()):
+                del gen._comptime_vals[_ct_target]
+                gen._comptime_propagated.discard(_ct_target)
             if _ctv is not None:
                 if hasattr(gen, '_comptime_vals'):
                     if isinstance(_ctv, str):
