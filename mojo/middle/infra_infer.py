@@ -3541,6 +3541,393 @@ def callback_kind_param_names(gen, all_functions, module_stmts) -> dict:
     return out
 
 
+def _bind_target_names(target) -> list:
+    """The bare names an assignment/for/with target REBINDS: an IdentExpr's
+    own name, and every IdentExpr inside a tuple/list unpack target. A
+    MemberExpr/SubscriptExpr target (`fn.attr = x`, `fn[0] = x`) mutates the
+    value the name holds, it does not rebind the name, so it contributes
+    nothing here."""
+    _t = type(target).__name__
+    if _t == 'IdentExpr':
+        return [_as_str(target.name)]
+    if _t == 'TupleExpr' or _t == 'ListExpr':
+        _out: list = []
+        for _el in (getattr(target, 'elements', None) or []):
+            _out.extend(_bind_target_names(_el))
+        return _out
+    return []
+
+
+def _body_binding_census(fd) -> dict:
+    """{name: {'assign': [value nodes], 'other': int}} — every BINDING FORM
+    in a function body, per name: the value node of each plain assignment to
+    it, and a count of every other form that binds the name (augmented
+    assignment, declaration, for/with/except/comprehension target, import,
+    walrus, del, global/nonlocal, tuple-unpack target).
+
+    Nested scopes are walked too, which is over-conservative (a nested scope's
+    own binding cannot rebind the outer name) but never wrong. Readers:
+    `monomorphic_func_value_bindings`, for both of its shapes."""
+    _census: dict = {}
+
+    def _add(_nm, _kind, _val=None):
+        if not _nm:
+            return
+        _rec = _census.setdefault(_nm, {'assign': [], 'other': 0})
+        if _kind == 'assign':
+            _rec['assign'].append(_val)
+        else:
+            _rec['other'] += 1
+
+    for _n in gimple_exprtypes._walk_ast(getattr(fd, 'body', None) or []):
+        _t = type(_n).__name__
+        if _t == 'AssignStmt':
+            for _nm in _bind_target_names(getattr(_n, 'target', None)):
+                _add(_nm, 'assign', getattr(_n, 'value', None))
+        elif _t == 'MultiAssignStmt':
+            for _tg in (getattr(_n, 'targets', None) or []):
+                for _nm in _bind_target_names(_tg):
+                    _add(_nm, 'other')
+        elif _t == 'AugAssignStmt':
+            for _nm in _bind_target_names(getattr(_n, 'target', None)):
+                _add(_nm, 'other')
+        elif _t == 'VarDecl':
+            _add(_as_str(getattr(_n, 'name', '')), 'other')
+        elif _t == 'ForStmt':
+            for _nm in _bind_target_names(getattr(_n, 'target', None)):
+                _add(_nm, 'other')
+        elif _t == 'Generator':
+            _add(_as_str(getattr(_n, 'target', '')), 'other')
+        elif _t == 'WithItem':
+            for _nm in _bind_target_names(getattr(_n, 'alias', None)):
+                _add(_nm, 'other')
+        elif _t == 'ExceptHandler':
+            _add(_as_str(getattr(_n, 'name', '') or ''), 'other')
+        elif _t == 'WalrusExpr':
+            _add(_as_str(getattr(_n, 'name', '')), 'other')
+        elif _t == 'ImportStmt':
+            _al = getattr(_n, 'alias', None)
+            if _al:
+                _add(_as_str(_al), 'other')
+            else:
+                # `import a.b` binds the first component.
+                _mod = _as_str(getattr(_n, 'module', ''))
+                _parts = _mod.split('.')
+                if len(_parts) > 1:
+                    _add(_parts[0], 'other')
+        elif _t == 'FromImportStmt':
+            for _pair in (getattr(_n, 'names', None) or []):
+                if isinstance(_pair, (tuple, list)):
+                    _nm2 = _pair[1] if (len(_pair) > 1 and _pair[1]) else _pair[0]
+                else:
+                    _nm2 = _pair
+                _add(_as_str(_nm2), 'other')
+        elif _t == 'GlobalStmt' or _t == 'NonlocalStmt':
+            for _nm in (getattr(_n, 'names', None) or []):
+                _add(_as_str(_nm), 'other')
+        elif _t == 'DelStmt':
+            for _tg in (getattr(_n, 'targets', None) or []):
+                for _nm in _bind_target_names(_tg):
+                    _add(_nm, 'other')
+    return _census
+
+
+def monomorphic_func_value_bindings(module_stmts) -> dict:
+    """{enclosing_function: {value_name: bound_function_name}} — the function
+    VALUES this compile can prove a SINGLE callee for, so a call through the
+    value can carry that callee's return facts. (Nested dicts, not tuple
+    keys: a tuple key hashes by heap address once self-hosted.)
+
+    The indirect-call remainder of CODEGEN_selfhost_workarounds_hide_compiler_gaps
+    (item 5): a call through a function VALUE had no callee name to consult,
+    so its result kept the unknown-kind answer (`_word_mark_dyn`) and the
+    `is None` question fell to the word compare — an integer 0 read as None
+    (`show(pick, 0)` printed the None branch where CPython prints the value).
+    Two shapes recover the name, and both are the same statement about a
+    different spelling of the callee:
+
+      * a PARAMETER monomorphically bound at every visible call site
+        (`show(pick, 1)`; inside `show`, `fn(arg)`): every call of the
+        enclosing function contributes the SAME known function at that
+        position — positionally, by keyword, or (when a call omits the
+        position) from the parameter's declared bare-name default;
+      * a LOCAL assigned a known function in the function's own body
+        (`f = pick`; later `f(1)`): every assignment of the name is the same
+        known function, and no other binding form touches it.
+
+    The read side (`emit_calls._bound_func_callee`) keys the table by the
+    ENCLOSING function's own name and the value's source name, and marks the
+    call result exactly the way a direct call to the bound function is marked
+    (`emit_calls._mark_bound_fnptr_result` mirrors the named-call word block).
+
+    Soundness guards — every one that fails REMOVES the binding, which is
+    exactly today's unknown-kind answer, never a wrong mark:
+
+      * the bound callee is a top-level plain (non-generic) FunctionDef of
+        THIS compile: the read-side facts (`_callee_returns_plain_int` and
+        the return-slot tables) are the callee's own body, which only this
+        compile can see. An imported or nested callee keeps the unknown
+        answer;
+      * the enclosing function ESCAPES as a value nowhere — every occurrence
+        of its name in the module is a direct call's callee: an escaped
+        function can be called (from here or from another compile) with a
+        different value at the position, and those call sites are not this
+        compile's to see;
+      * the enclosing function is undecorated: a decorator can invoke the
+        body with arguments this compile never sees;
+      * the value name is rebound by no OTHER binding form anywhere in the
+        enclosing function's body — assignments, augmented assignments,
+        declarations, for/with/except/comprehension targets, imports, walrus,
+        del, global/nonlocal. Nested scopes are included, which is
+        over-conservative (a nested scope's own binding cannot rebind the
+        outer name) but never wrong. The PARAMETER shape's version of this
+        guard is looser and still sound: the body may assign the position
+        only the SAME function the call sites bind (then the position holds
+        it before AND after the assignment); any other assignment, or any
+        other binding form, voids the binding;
+      * a call site with a `*`/`**` spread, an unnameable positional slot or
+        an unexpected keyword argument removes the binding: the position
+        cannot be mapped;
+      * the local shape also requires the bound name to be unbound anywhere
+        in the function (a same-named local would shadow the global function
+        the value actually is) and the value name to not be a parameter of
+        the enclosing function (a parameter is bound by the caller, and the
+        two shapes would disagree about which binding wins).
+
+    Known limits, all answering "no binding" (today's answer), never a wrong
+    mark: a call site whose argument is a LOCAL bound to the function (a
+    second hop this rule deliberately does not chase — the same rule
+    `callback_kind_param_names` states for its lambda arguments), a lambda
+    argument, a binding consumed inside a NESTED def (a lifted closure's
+    current name is the lifted one, so the read side's key misses), and a
+    CROSS-MODULE call of the enclosing function passing a different value at
+    the position (another compile's call site — the same exposure
+    `callback_kind_param_names` accepts for its own table).
+    """
+    _stmts = list(module_stmts or [])
+    # The top-level plain function defs of this compile: the only names a
+    # binding may point at.
+    _toplevel: dict = {}
+    for _st in _stmts:
+        if type(_st).__name__ != 'FunctionDef':
+            continue
+        _fd = _as_funcdef_node(_st)
+        _nm = _as_str(_fd.name)
+        if not _nm or getattr(_fd, 'comptime_params', None):
+            continue
+        _toplevel.setdefault(_nm, _fd)
+    if not _toplevel:
+        return {}
+    _nodes = gimple_exprtypes._walk_ast(_stmts)
+
+    # -- The escape census: a top-level function whose name occurs ANYWHERE
+    # other than a direct call's callee can be called with values this
+    # compile never sees (passed on, stored, decorated, read as data).
+    _call_func_ids: set = set()
+    for _n in _nodes:
+        if type(_n).__name__ != 'CallExpr':
+            continue
+        _fn = getattr(_n, 'func', None)
+        if type(_fn).__name__ == 'IdentExpr':
+            _call_func_ids.add(gimple_exprtypes._nid(_fn))
+    _escaped: set = set()
+    for _n in _nodes:
+        if type(_n).__name__ != 'IdentExpr':
+            continue
+        _nm = _as_str(_n.name)
+        if _nm in _toplevel and gimple_exprtypes._nid(_n) not in _call_func_ids:
+            _escaped.add(_nm)
+
+    # -- The body census of every top-level function: the binding forms each
+    # body uses, per name. Both shapes read it -- the parameter shape to void
+    # a position the body rebinds, the local shape to find the one name its
+    # body assigns the same function everywhere.
+    _censuses: dict = {}
+    for _st in _stmts:
+        if type(_st).__name__ != 'FunctionDef':
+            continue
+        _cfd = _as_funcdef_node(_st)
+        _cfn = _as_str(_cfd.name)
+        if _cfn and _cfn not in _censuses:
+            _censuses[_cfn] = _body_binding_census(_cfd)
+
+    # -- The parameter shape: per (callee, parameter), the contributions of
+    # EVERY visible call site. A contribution is the argument/default NODE
+    # for the position, or None when the site cannot be mapped or does not
+    # contribute a name this compile knows. NESTED dicts, not tuple keys: a
+    # tuple key hashes by heap address once self-hosted (module_gen's
+    # `_pair_key` note), so an equal-but-distinct tuple would miss.
+    _sites: dict = {}
+
+    def _site_contrib(_fd, _fname, _args, _kwargs):
+        """One call site's contributions, or None for the whole function when
+        the site's shape cannot be mapped at all."""
+        _params = getattr(_fd, 'params', None) or []
+        _kwonly = set(_as_str(_k) for _k in (getattr(_fd, 'kwonly', None) or []))
+        _pnames = [_as_str(_p[0]) for _p in _params]
+        # A spread argument cannot be mapped to a position.
+        for _a in _args:
+            if (type(_a).__name__ == 'UnaryOp'
+                    and _as_str(getattr(_a, 'op', '')) in ('*', '**')):
+                return None
+        _pos_slots = [_pn for _pn in _pnames
+                      if not _pn.startswith('*') and _pn not in _kwonly]
+        _has_varargs = any(_pn.startswith('*') for _pn in _pnames)
+        _contrib: dict = {}
+        for _i in range(len(_args)):
+            if _i < len(_pos_slots):
+                _contrib[_pos_slots[_i]] = _args[_i]
+            elif not _has_varargs:
+                # More positionals than parameters and no `*args`: the binder
+                # refuses the call, so its shape cannot be trusted.
+                return None
+        # Index-based, NOT `for _kn, _kv in _kwargs`: the self-hosted compiler
+        # boxes names read out of unpacked pairs (the `_pn_by_fn` note above).
+        for _ki in range(len(_kwargs)):
+            _kp = _kwargs[_ki]
+            _kn = _as_str(_kp[0] if isinstance(_kp, (tuple, list)) else _kp)
+            _kv = _kp[1] if isinstance(_kp, (tuple, list)) and len(_kp) > 1 else None
+            if _kn in _pnames:
+                _contrib[_kn] = _kv
+            elif not any(_pn.startswith('**') for _pn in _pnames):
+                # An unexpected keyword and no `**kwargs`: the binder refuses
+                # the call, so its shape cannot be trusted.
+                return None
+        # A parameter this site does not contribute: its declared bare-name
+        # default is the contribution (a non-name default, or no default, is
+        # None -- the position is unknown here).
+        _dflts = getattr(_fd, 'param_defaults', None) or {}
+        for _pn in _pnames:
+            if _pn.startswith('*') or _pn in _contrib:
+                continue
+            _d = _dflts.get(_pn)
+            _contrib[_pn] = _d if (_d and type(_d).__name__ == 'IdentExpr') else None
+        return _contrib
+
+    for _n in _nodes:
+        if type(_n).__name__ != 'CallExpr':
+            continue
+        _fn = getattr(_n, 'func', None)
+        if type(_fn).__name__ != 'IdentExpr':
+            continue
+        _callee = _as_str(_fn.name)
+        _fd = _toplevel.get(_callee)
+        if not _fd or _callee in _escaped:
+            continue
+        if getattr(_fd, 'decorators', None):
+            # A decorator can invoke the body with arguments this compile
+            # never sees: the position is not monomorphic.
+            continue
+        _contrib = _site_contrib(_fd, _callee,
+                                  list(getattr(_n, 'args', None) or []),
+                                  list(getattr(_n, 'kwargs', None) or []))
+        _params = getattr(_fd, 'params', None) or []
+        _pnames = [_as_str(_p[0]) for _p in _params]
+        if _contrib is None:
+            # An unmappable site voids EVERY position of this function.
+            _per = _sites.setdefault(_callee, {})
+            for _pn in _pnames:
+                if not _pn.startswith('*'):
+                    _per.setdefault(_pn, []).append(None)
+            continue
+        _per = _sites.setdefault(_callee, {})
+        for _pn in _pnames:
+            if _pn.startswith('*'):
+                continue
+            _per.setdefault(_pn, []).append(_contrib.get(_pn))
+
+    _out: dict = {}
+    for _fname, _per in _sites.items():
+        for _pn, _contribs in _per.items():
+            if not _contribs:
+                continue
+            _g_first = ''
+            _ok = True
+            for _c in _contribs:
+                if not _c or type(_c).__name__ != 'IdentExpr':
+                    _ok = False
+                    break
+                _g = _as_str(_c.name)
+                if _g not in _toplevel:
+                    # Not a function of this compile (a local, an import, a
+                    # literal): the position is not monomorphic on a known
+                    # name.
+                    _ok = False
+                    break
+                if not _g_first:
+                    _g_first = _g
+                elif _g != _g_first:
+                    _ok = False
+                    break
+            if not _ok or not _g_first:
+                continue
+            # The REBIND guard: the body assigning the position another
+            # function makes the call-site binding stale (the assignment wins
+            # from that statement on). The binding survives only when every
+            # assignment of the name in the body is the SAME function the
+            # call sites bind -- then the position holds it before AND after
+            # the assignment. Any other binding form voids it.
+            _rec = (_censuses.get(_fname) or {}).get(_pn)
+            if _rec:
+                _rebind_ok = not _rec['other']
+                for _av in _rec['assign']:
+                    if (not _av or type(_av).__name__ != 'IdentExpr'
+                            or _as_str(_av.name) != _g_first):
+                        _rebind_ok = False
+                        break
+                if not _rebind_ok:
+                    continue
+            _out.setdefault(_fname, {})[_pn] = _g_first
+
+    # -- The local shape: a local of a top-level function's own body assigned
+    # the same known function everywhere, with no other binding form on the
+    # name and no binding form on the bound name (a shadow).
+    for _st in _stmts:
+        if type(_st).__name__ != 'FunctionDef':
+            continue
+        _fd = _as_funcdef_node(_st)
+        _fname = _as_str(_fd.name)
+        if not _fname:
+            continue
+        _census = _censuses.get(_fname) or {}
+        _param_names = set()
+        for _p in (getattr(_fd, 'params', None) or []):
+            _param_names.add(_as_str(_p[0] if isinstance(_p, (tuple, list)) else _p))
+        for _pn, _rec in _census.items():
+            if _pn in _param_names:
+                # A parameter is bound by the caller; the two shapes would
+                # disagree about which binding wins.
+                continue
+            if _rec['other'] or not _rec['assign']:
+                continue
+            _g_first = ''
+            _g_ok = True
+            for _av in _rec['assign']:
+                if not _av or type(_av).__name__ != 'IdentExpr':
+                    _g_ok = False
+                    break
+                _g = _as_str(_av.name)
+                if _g not in _toplevel or _g in _param_names:
+                    _g_ok = False
+                    break
+                if not _g_first:
+                    _g_first = _g
+                elif _g != _g_first:
+                    _g_ok = False
+                    break
+            if not _g_ok or not _g_first:
+                continue
+            # The bound name must be unbound in this function: a same-named
+            # local would shadow the global function the value actually is.
+            if _g_first in _census:
+                continue
+            # (The two shapes are disjoint by construction: this loop only
+            # binds names that are NOT parameters, and the parameter shape
+            # above only binds parameters.)
+            _out.setdefault(_fname, {})[_pn] = _g_first
+    return _out
+
+
 def _seed_addressed_locals(gen, body: list):
     """Pre-scan `body` (BEFORE any statement in it compiles) for every
     plain-call `UnsafePointer(to=x)` / `Pointer(to=x)` / `OwnedPointer(

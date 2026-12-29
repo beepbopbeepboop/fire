@@ -4063,9 +4063,7 @@ def _inline_safe_outer_iterable(node, module_names: set, rebound_module: set) ->
     first resume rather than at construction. That is unobservable exactly
     when re-evaluating it later cannot differ from evaluating it now:
 
-    - a literal container/sequence whose elements are themselves inline-safe
-      (an element naming a local is not captured, so inlining it left the
-      hoisted function reading an unbound name),
+    - a literal container/sequence (nothing to defer at all),
     - a MODULE-LEVEL name that is never rebound: the hoisted function reads
       the same global directly, with no parameter to lose the type through.
       A local or parameter name is NOT safe this way — naming it in the
@@ -4077,18 +4075,8 @@ def _inline_safe_outer_iterable(node, module_names: set, rebound_module: set) ->
     Anything else (an arbitrary call, an attribute, a subscript) could
     observe or produce something different on the second evaluation, so it
     is left alone."""
-    if isinstance(node, (ListExpr, TupleExpr, SetExpr)):
-        for _e in node.elements:
-            if not _inline_safe_outer_iterable(_e, module_names, rebound_module):
-                return False
-        return True
-    if isinstance(node, DictExpr):
-        for _pair in node.pairs:
-            if not (_inline_safe_outer_iterable(_pair[0], module_names, rebound_module)
-                    and _inline_safe_outer_iterable(_pair[1], module_names, rebound_module)):
-                return False
-        return True
-    if isinstance(node, (StringLiteral, TstringLiteral)):
+    if isinstance(node, (ListExpr, TupleExpr, DictExpr, SetExpr,
+                         StringLiteral, TstringLiteral)):
         return True
     if isinstance(node, IdentExpr):
         return node.name in module_names and node.name not in rebound_module
@@ -4790,7 +4778,7 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
                     if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
                         break
                     _t = _namedtuple_arg_type(_a)
-                    if _t and _ai < len(fields) and not kinds[_ai]:
+                    if _t is not None and _ai < len(fields) and kinds[_ai] is None:
                         kinds[_ai] = _t
                 for _kwi in range(len(call.kwargs or [])):
                     _kwp = call.kwargs[_kwi]
@@ -4800,7 +4788,7 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
                     if _kidx < 0:
                         continue
                     _t = _namedtuple_arg_type(_kwp[1])
-                    if _t and not kinds[_kidx]:
+                    if _t is not None and kinds[_kidx] is None:
                         kinds[_kidx] = _t
             return
         # Positional slots first, then keywords by NAME — `namedtuple` is
@@ -4827,7 +4815,7 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
             a = _kwp[1]
             kn = kw if isinstance(kw, str) else getattr(kw, 'name', None)
             _ki = _field_index(kn)
-            if _ki < 0 or slots[_ki]:
+            if _ki < 0 or slots[_ki] is not None:
                 raise RuntimeError(
                     f'cannot compile module: {what} {name} with keyword {kn!r}, '
                     f'which is not one of its {len(fields)} fields or is given '
@@ -4837,7 +4825,7 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
             slots[_ki] = a
         _unfilled = False
         for _si in range(len(slots)):
-            if not slots[_si]:
+            if slots[_si] is None:
                 _unfilled = True
         if _unfilled:
             raise RuntimeError(
@@ -4847,15 +4835,13 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
                 'given (bug:COMPILE_FAIL_collections___init__)')
         for i, a in enumerate(slots):
             t = _namedtuple_arg_type(a)
-            if not t:
+            if t is None:
                 # Not a literal: the field keeps the kind-neutral word (see
                 # this function's docstring). A field that IS typed by some
                 # other site's literal keeps that answer — a literal is a fact
                 # about the value, an opaque expression is not.
                 continue
-            # Truthiness: an unfilled slot of `[None] * n` is the word 0
-            # compiled, which `is None` does not match.
-            if not kinds[i]:
+            if kinds[i] is None:
                 kinds[i] = t
             elif kinds[i] != t:
                 raise RuntimeError(
@@ -5178,19 +5164,17 @@ def _module_level_names(stmts: list) -> set:
             # string list the compiled/self-hosted representation carries
             # (see FromImportStmt's own field docs — tuples do not survive
             # self-hosting intact). Accept either shape.
-            # The flat strings first: compiled, a `names` tuple is not an
-            # `isinstance(.., tuple)` word and its alias was never recorded,
-            # so `from p import m as M` left `M` a capture and every genexp
-            # calling `M.f(..)` unlifted.
-            flat = s.name_alias_strs
-            if flat:
-                for entry in flat:
-                    bound = _as_str(_as_str(entry).split('|')[-1])
-                    if bound:
-                        names.add(bound)
-            else:
-                for name, alias in s.names:
-                    names.add(alias or name)
+            for entry in s.names:
+                if isinstance(entry, tuple):
+                    bound = entry[1] or entry[0]
+                else:
+                    bound = str(entry).split(' as ')[-1].strip()
+                if bound:
+                    names.add(bound)
+            for entry in (getattr(s, 'name_alias_strs', None) or []):
+                bound = str(entry).split(' as ')[-1].strip()
+                if bound:
+                    names.add(bound)
     return names
 
 
@@ -11850,14 +11834,10 @@ class Parser:
             else:
                 target = "(" + ", ".join(names) + ")"
         self._expect("KW", "in")
-        first = self._parse_expr(0)
-        iterable = first
+        iterable = self._parse_expr(0)
         # Implicit (parenthesis-less) tuple iterable: `for x in a, b, c:`
         if self._peek().kind == "COMMA":
-            # `[first]`, not `[iterable]`: `iterable` also holds the TupleExpr
-            # below, so the compiled parser types it `TupleExpr *` and the list
-            # would repr every element as one (`.ast` dumps).
-            elems = [first]
+            elems = [iterable]
             while self._peek().kind == "COMMA":
                 self._advance()
                 if self._peek().kind == "COLON": break

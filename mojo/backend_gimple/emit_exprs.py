@@ -4575,13 +4575,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             t = gen._new_val('char *', gen._intern_string(
                 gimple_ctypes._c_escape(sys.platform)))
             return 'char *', t
-        if _canon == 'sys' and node.member == 'byteorder':
-            # The same host constant, for the same reason: without a value
-            # case the self-hosted compiler's own `comptime.host_const_value`
-            # read raised and declined, so a module-level
-            # `if sys.byteorder == 'little':` folded only under CPython.
-            t = gen._new_val('char *', gen._intern_string(sys.byteorder))
-            return 'char *', t
         if _canon == 'sys' and node.member == 'builtin_module_names':
             # The VALUE read of a host constant that already folds in a
             # condition (`comptime.HOST_CONST_SYS_MEMBERS`). There was no case
@@ -11488,13 +11481,10 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # literal, so no `os.environ` rewrite ever fired in the binary.
     if (op in ('==', '!=')
             and (gimple_ctypes.TypeLattice.is_word(lt) or gimple_ctypes.TypeLattice.is_word(rt))
-            # The other side must be INTEGER-ish (`word == 0`, `word == flag`)
-            # or a word too (`left == right` over two untyped parameters, which
-            # compared two equal strings' addresses). A word against a `char *`
-            # / double keeps its own arm below, whose rules are the string/float
-            # ones.
-            and ((gimple_ctypes.TypeLattice.is_word(lt) and gimple_ctypes.TypeLattice.is_word(rt))
-                 or gimple_ctypes.TypeLattice.is_c_int(lt)
+            # The other side must be INTEGER-ish: `word == 0`, `word == flag`.
+            # A word against a `char *` / double keeps its own arm below, whose
+            # rules are the string/float ones.
+            and (gimple_ctypes.TypeLattice.is_c_int(lt)
                  or gimple_ctypes.TypeLattice.is_bool(lt)
                  or gimple_ctypes.TypeLattice.is_c_int(rt)
                  or gimple_ctypes.TypeLattice.is_bool(rt))

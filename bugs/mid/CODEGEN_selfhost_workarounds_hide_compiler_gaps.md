@@ -3,7 +3,7 @@
 Found 2026-12-27 while making the self-built compiler's `--dump` match. Each was
 avoided in the compiler's source or left alone; user programs can still hit them.
 
-## Status 2026-12-28: items 1-9 fixed; two remainders open
+## Status 2026-12-28: items 1-9 fixed; item 5's INDIRECT-call remainder FIXED (this branch); one remainder open
 
 Items 1-5 were fixed on branch `work/bug-mid-codegen-selfhost-workarounds-hid`
 (commits `31c0be691` items 1/2/3/5, `f6353710c` item 4) and landed on master in
@@ -17,6 +17,10 @@ the `fire.py build` pipeline passed the four ratchet cases
 This branch's doc deleted the gap-list along with the item-4 fix on the
 assumption all five items were the whole doc; master had since grown items
 6-9 (commit `11449481e`), so the doc stays for those.
+
+**Status 2026-12-28 (this branch): item 5's INDIRECT-call remainder is FIXED.**
+The remaining open item is item 2's module-repr ` from '<source path>'`
+qualifier — a design decision, not a straightforward fix (see Next step).
 
 1. **FIXED.** The `re.sub` callback form now rides the run-time pattern handle
    (`mojo_re_compile` + `mojo_re_call` -> `_re_sub`), the entry
@@ -75,16 +79,47 @@ assumption all five items were the whole doc; master had since grown items
    (proven-plain `str()`/`print(int)` now emits `mojo_str_from_int`; the
    unproven-word path still emits `mojo_str_word_fresh`) was fixed by
    pinning both producers (2026-12-28).
-5. **FIXED for named callees, with two named remainders.** A call result whose
-   callee is proven plain-int (`_callee_returns_plain_int`) is marked
-   `int_word`, the existing fold answers, and the mark travels to the local
-   through the assignment. REMAINERS, both pre-existing (same doc's family):
+5. **FIXED for named callees; the INDIRECT-call remainder FIXED (this branch).**
+   A call result whose callee is proven plain-int (`_callee_returns_plain_int`)
+   is marked `int_word`, the existing fold answers, and the mark travels to the
+   local through the assignment. The two named remainders, both pre-existing
+   (same doc's family):
    * a NESTED def callee gets neither return fact (the return-site recorder
      keys the LIFTED name, the call site consults the local name, and
      `_root_function_def` scans top-level only) — see
      FIXED 2026-12-28 (test_codegen_nested_def_callee_return_facts.py).
-   * an INDIRECT call (function VALUE, `show(fn, arg)`) has no callee name to
-     consult at all — same doc's family.
+   * an INDIRECT call (function VALUE, `show(fn, arg)`) had no callee name to
+     consult at all, so its result kept the unknown-kind answer
+     (`_word_mark_dyn`) and `v is None` fell to the word compare — an integer
+     0 read as None (CPython `show(pick, 0)` prints 8, compiled printed 9).
+     FIXED (this branch): `infra_infer.monomorphic_func_value_bindings`
+     recovers the callee name from the AST before any body is emitted, for
+     both shapes that have one — a PARAMETER every visible call site binds to
+     the same known function (positionally, by keyword, or from the declared
+     bare-name default), and a LOCAL the function's own body assigns that
+     function everywhere. `emit_calls._bound_func_callee` reads the table at
+     the fnptr-call result marking, and `_mark_bound_fnptr_result` applies
+     exactly the marks the direct-call word block gives that callee (mixed →
+     boxed+tagged, struct-union, proven plain-int → int_word, refs-none,
+     pass-through-None → maybe_none), so the three shapes — parameter, local,
+     default-bound — now match CPython. Every soundness guard that fails
+     REMOVES the binding (the pre-fix unknown-kind answer, never a wrong
+     mark): the bound callee must be a top-level plain def of this compile;
+     the enclosing function must escape as a value nowhere and be undecorated;
+     the value name must be rebound by no other binding form (the parameter
+     shape allows a rebind only to the SAME function — a rebind to a different
+     function voids it, the soundness pin `rebind_different_voided`); spread /
+     unnameable / unexpected-keyword call sites void the position; the local
+     shape also requires the bound name unbound in the function (no shadow).
+     Known limits, all answering "no binding", never a wrong mark: a
+     second-hop argument (a local bound to the function — the rule
+     `callback_kind_param_names` states for its lambdas), a lambda argument, a
+     binding consumed inside a NESTED def (a lifted closure's current name is
+     the lifted one), and a CROSS-MODULE call passing a different value (the
+     same exposure `callback_kind_param_names` accepts). Pinned by
+     `test_codegen_indirect_call_callee_return_facts.py` (7 end-to-end cases
+     against CPython + 14 analysis-level guard pins; the 5 e2e cases the fix
+     addresses fail before it — `9\n9` where CPython prints `9\n8`).
 6. **FIXED (this branch).** `list(x) == ['Enum']` on an untyped `x` was
    always False (CPython True). The naive untyped-param shape passed in this
    tree; the real trigger is the MERGE — `x or []`, and the ternary/`and`
@@ -154,13 +189,24 @@ assumption all five items were the whole doc; master had since grown items
    `test_shutil_rmtree_not_compiled.py` (links and raises the marker; was a
    link error before).
 
-Next step: the two remainders filed above — item 2's module-repr ` from
-'<source path>'` qualifier (the compiled runtime tracks no source paths;
-cosmetic) and item 5's INDIRECT call (function VALUE) callee return facts —
-then optionally reverting the two now-redundant element-by-element
-comparisons (ast_rewriter.py `_plain_enum_members`, infra_infer.py
-`_infer_param_types`) to the original `list(...)` spelling; that revert is
-a self-host-build change and needs a stage build to verify, which this lane
-does not run.
+Next step: the ONE remainder left open — item 2's module-repr ` from
+'<source path>'` qualifier. It is a DESIGN DECISION, not a straightforward
+fix, measured 2026-12-28: the compiled runtime's module registration
+(`mojo_register_module_object(name, get, set)`, emitted at module_gen's
+`_mojo_moduleattr_register_*`) carries no source path, and `MojoModuleObj`
+is `{magic, name}` — adding the qualifier means a path field on the object,
+a registration-signature change (runtime + `rt_sigs.py` + the emitted ctor),
+and a decision on WHICH path to show: CPython's ` from '...'` is the runtime
+import path of a `.py` file, but a module compiled into this binary has no
+runtime import — the only path that exists is its BUILD-TIME `.mojo` source
+path, which is machine/build-specific. Embedding an absolute build path would
+put build-machine paths into program output and break the cross-machine
+output determinism the self-host dump-match work ratchets on; a repo-relative
+path is deterministic but is not what CPython spells. Pick the semantics
+(before committing to the signature change) and then land it. Then optionally
+reverting the two now-redundant element-by-element comparisons
+(ast_rewriter.py `_plain_enum_members`, infra_infer.py `_infer_param_types`)
+to the original `list(...)` spelling; that revert is a self-host-build change
+and needs a stage build to verify, which this lane does not run.
 
 Done when: every case matches CPython.

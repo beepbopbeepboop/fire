@@ -2321,14 +2321,6 @@ def _text_arg(gen, ctype: str, val: str) -> str:
                           [('int64_t', gen._to_int64(ctype, val))])
 
 
-def _path_text(gen, ctype: str, val: str) -> tuple[str, str]:
-    """A `os.path` str operand: a word may be a string BOX (`d = None` then
-    `d = os.path.dirname(..)`), which the path runtime cannot read."""
-    if gimple_ctypes.TypeLattice.is_word(ctype):
-        return 'char *', _text_arg(gen, ctype, val)
-    return ctype, val
-
-
 def _lower_re_dynamic_call(gen, node: gimple_ctypes.CallExpr, recv, method):
     """`obj.method(*args, **kw)` on a word of unknown kind: the run time decides
     whether it is a pattern / match (`mojo_re_call`)."""
@@ -3728,13 +3720,7 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
             gen._rt_void('mojo_set_add_str', [sp, _elv])
         else:
             _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
-            # Unrecorded element kind: the word may be a string (the
-            # updated set and its source are both erased words), and
-            # `add_int` would file its ADDRESS where no lookup finds it.
-            _addfn = 'mojo_set_add_int'
-            if not _elem or gimple_ctypes.TypeLattice.is_word(_as_str(_elem)):
-                _addfn = 'mojo_set_add_word'
-            gen._rt_void(_addfn, [sp, _elv])
+            gen._rt_void('mojo_set_add_int', [sp, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_loop_after, False)
 
     # A statically MojoList*/MojoSet*-typed argument can NEVER be a
@@ -6279,7 +6265,6 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             # like os.path.split above. Call site (zipfile/__init__.py:
             # `os.path.splitdrive(arcname)[1]`) subscripts element 1.
             arg_type, arg_val = gen.lower_expr(node.args[0])
-            arg_type, arg_val = _path_text(gen, arg_type, arg_val)
             t = gen._call_expr('MojoList *', 'int64_t_path_splitdrive',
                                 [(arg_type, arg_val)])
             _elem_put(gen, t, 'char *')
@@ -6289,7 +6274,6 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             # posixpath.splitroot semantics (see the runtime helper).
             # Materialized as a 3-element string list.
             arg_type, arg_val = gen.lower_expr(node.args[0])
-            arg_type, arg_val = _path_text(gen, arg_type, arg_val)
             t = gen._call_expr('MojoList *', 'int64_t_path_splitroot',
                                 [(arg_type, arg_val)])
             _elem_put(gen, t, 'char *')
@@ -6302,7 +6286,6 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             return arg_type, arg_val
         elif outer_member == 'expanduser' and len(node.args) == 1:
             arg_type, arg_val = gen.lower_expr(node.args[0])
-            arg_type, arg_val = _path_text(gen, arg_type, arg_val)
             t = gen._call_expr('char *', 'int64_t_expanduser', [(arg_type, arg_val)])
             return 'char *', t
         elif outer_member == 'abspath' and len(node.args) == 1:
@@ -6326,7 +6309,6 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             # already assumes. Found via module_loader.py's
             # `cwd = os.path.abspath(os.getcwd())`.
             arg_type, arg_val = gen.lower_expr(node.args[0])
-            arg_type, arg_val = _path_text(gen, arg_type, arg_val)
             t = gen._call_expr('int64_t', 'int_abspath', [('int64_t', '0'), (arg_type, arg_val)])
             cast = gen._cast('char *', t)
             return 'char *', cast
@@ -6459,7 +6441,6 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             # keys spelled `.../stage2/../mojo/x.py` where the Python
             # reference spells `.../mojo/x.py`.
             arg_type, arg_val = gen.lower_expr(node.args[0])
-            arg_type, arg_val = _path_text(gen, arg_type, arg_val)
             t = gen._call_expr('int64_t', 'int_normpath', [('int64_t', '0'), (arg_type, arg_val)])
             cast = gen._cast('char *', t)
             return 'char *', cast
@@ -6531,7 +6512,6 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             # "compiling the compiler's own source" and re-tokenized
             # this project's entire source tree on every invocation.
             arg_type, arg_val = gen.lower_expr(node.args[0])
-            arg_type, arg_val = _path_text(gen, arg_type, arg_val)
             t = gen._call_expr('char *', 'int64_t_realpath', [(arg_type, arg_val)])
             return 'char *', t
     return None
@@ -11251,11 +11231,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             gen._rt_void('mojo_set_add_str', [ov, _elv])
         else:
             _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
-            # See `_lmc_word_update`: a word of unknown kind may be a string.
-            _addfn = 'mojo_set_add_int'
-            if not _elem or gimple_ctypes.TypeLattice.is_word(_as_str(_elem)):
-                _addfn = 'mojo_set_add_word'
-            gen._rt_void(_addfn, [ov, _elv])
+            gen._rt_void('mojo_set_add_int', [ov, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_after, False)
         return _mutator_none_value(gen)
     if method == 'add' and args:

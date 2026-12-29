@@ -1615,17 +1615,6 @@ def add_dataclass_eq_methods(struct_defs, own_method_ids):
     return struct_defs
 
 
-# Typed receivers on purpose: compiled, a `None` stored through an untyped
-# receiver goes through run-time attribute dispatch and arrives as the word 0,
-# which a later `value is None` does not recognize as None.
-def _drop_assign_value(fd: AssignStmt) -> None:
-    fd.value = None
-
-
-def _drop_vardecl_value(fd: VarDecl) -> None:
-    fd.value = None
-
-
 def desugar_field_defaults(stmts: list) -> list:
     """Make a dataclass `field(...)` default mean what it says.
 
@@ -1655,10 +1644,7 @@ def desugar_field_defaults(stmts: list) -> list:
                 if kind == 'value':
                     fd.value = res[1]
                 else:
-                    if isinstance(fd, VarDecl):
-                        _drop_vardecl_value(fd)
-                    else:
-                        _drop_assign_value(fd)
+                    fd.value = None
                     ann = _as_str(fd.type_ann) if fd.type_ann is not None else ''
                     ok = False
                     for pre in _CONTAINER_ANN_PREFIXES[kind]:

@@ -15899,6 +15899,15 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # callee must keep the tagged word instead of unboxing it (funcs/34).
     self._param_callback_kind: dict[str, set] = ginf.callback_kind_param_names(
         self, all_functions, module_stmts)
+    # Function VALUES whose single callee this compile can prove
+    # (`infra_infer.monomorphic_func_value_bindings`): a call through such a
+    # value carries the bound callee's return facts, the marks a direct call
+    # to it carries (the indirect-call callee name of the selfhost-
+    # workarounds doc's item-5 remainder). Nested dict, enclosing function
+    # then value name; read by `emit_calls._bound_func_callee` at the
+    # fnptr-call result marking.
+    self._bound_func_values: dict = ginf.monomorphic_func_value_bindings(
+        module_stmts)
     # The SUBSET of each callee's boxed parameters that is boxed because the
     # body only asks the value's KIND (`param_kind_test_names`): an int
     # argument for one of these must become a kind-'v' box even when it is 0,
@@ -17068,8 +17077,7 @@ def _gmh_is_noncontainer_arg(self, a, caller_name, st):
         # really a SET (`mojo_set_contains` is the correct arm). Reading the
         # indexed word directly keeps the membership dispatch (`mojo_in_
         # dispatch_str`, the same lowering the old `.get(..., ())` produced).
-        # Only a NAME can be a proven local; `-x`, say, is not one.
-        if _cn in _csl and isinstance(a, gimple_ctypes.IdentExpr):
+        if _cn in _csl:
             return _as_str(a.name) in _csl[_cn]
         return False
     return (gimple_ctypes.TypeLattice.is_c_int(_st) or gimple_ctypes.TypeLattice.is_cpp_bool(_st))

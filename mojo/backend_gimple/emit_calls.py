@@ -3235,10 +3235,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
                 # the public MojoList representation only
                 if not gimple_ctypes.TypeLattice.is_list(_cont_t):
                     return None
-                # `_elem_of`, not the table row: the row is a `Type` object, which
-                # the compiled compiler formats as `<... Type object>` in C text.
-                _elem = (gen._elem_of(_cont_v) if _cont_v in gen._elem_types
-                         else _as_str(_ainf['elem_ctype']))
+                _elem = gen._elem_types.get(_cont_v) or _ainf['elem_ctype']
                 _data = gen._new_val(f'{_elem} *',
                                      f'({_elem} *){_cont_v}->data')
                 _ln = gen._new_val('int64_t', f'{_cont_v}->len')
@@ -3335,10 +3332,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
             else:
                 if not gimple_ctypes.TypeLattice.is_list(_cont_t):
                     return None
-                # `_elem_of`, not the table row: the row is a `Type` object, which
-                # the compiled compiler formats as `<... Type object>` in C text.
-                _elem = (gen._elem_of(_cont_v) if _cont_v in gen._elem_types
-                         else _as_str(_ainf['elem_ctype']))
+                _elem = gen._elem_types.get(_cont_v) or _ainf['elem_ctype']
                 _data = gen._new_val(f'{_elem} *',
                                      f'({_elem} *){_cont_v}->data')
                 _ln = gen._new_val('int64_t', f'{_cont_v}->len')
@@ -3462,10 +3456,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
             # of guessing at field names.
             if not gimple_ctypes.TypeLattice.is_list(cont_t):
                 return None
-            # `_elem_of`, not the table row: the row is a `Type` object, which
-            # the compiled compiler formats as `<... Type object>` in C text.
-            _elem = (gen._elem_of(cont_v) if cont_v in gen._elem_types
-                     else _as_str(rec['elem_ctype']))
+            _elem = gen._elem_types.get(cont_v) or rec['elem_ctype']
             # `cont->data` is an `int64_t *` (the runtime list's word
             # slots); the `_data` field is `<elem> *` — an explicit cast,
             # because a non-Int element (`char *`, `_Bool`) makes a bare
@@ -3718,38 +3709,8 @@ def _lower_type_new(gen, node, args=None, meta=None):
 # assignment (see the shadowing guard in `_lower_call`). Any other global callee keeps the
 # ordinary path, which has several arms (inlined lambdas, bound-method taint, ...) this
 # guard must not preempt.
-# Python's builtin names, WRITTEN OUT: `dir(builtins)` lists nothing in the
-# compiled compiler, so the computed set was empty there and every bare
-# builtin statement (`hash(x)`, `iter(x)`, `setattr(*at, v)`) missed its
-# builtin lowering.
-_PY_BUILTIN_NAMES = frozenset((
-    'ArithmeticError AssertionError AttributeError BaseException '
-    'BaseExceptionGroup BlockingIOError BrokenPipeError BufferError '
-    'BytesWarning ChildProcessError ConnectionAbortedError ConnectionError '
-    'ConnectionRefusedError ConnectionResetError DeprecationWarning '
-    'EOFError Ellipsis EncodingWarning EnvironmentError Exception '
-    'ExceptionGroup False FileExistsError FileNotFoundError '
-    'FloatingPointError FutureWarning GeneratorExit IOError '
-    'ImportCycleError ImportError ImportWarning IndentationError IndexError '
-    'InterruptedError IsADirectoryError KeyError KeyboardInterrupt '
-    'LookupError MemoryError ModuleNotFoundError NameError None '
-    'NotADirectoryError NotImplemented NotImplementedError OSError '
-    'OverflowError PendingDeprecationWarning PermissionError '
-    'ProcessLookupError PythonFinalizationError RecursionError '
-    'ReferenceError ResourceWarning RuntimeError RuntimeWarning '
-    'StopAsyncIteration StopIteration SyntaxError SyntaxWarning SystemError '
-    'SystemExit TabError TimeoutError True TypeError UnboundLocalError '
-    'UnicodeDecodeError UnicodeEncodeError UnicodeError '
-    'UnicodeTranslateError UnicodeWarning UserWarning ValueError Warning '
-    'ZeroDivisionError abs aiter all anext any ascii bin bool breakpoint '
-    'bytearray bytes callable chr classmethod compile complex copyright '
-    'credits delattr dict dir divmod enumerate eval exec exit filter float '
-    'format frozendict frozenset getattr globals hasattr hash help hex id '
-    'input int isinstance issubclass iter len license list locals map max '
-    'memoryview min next object oct open ord pow print property quit range '
-    'repr reversed round sentinel set setattr slice sorted staticmethod str '
-    'sum super tuple type vars zip'
-).split())
+import builtins as _py_builtins
+_PY_BUILTIN_NAMES = frozenset(n for n in dir(_py_builtins) if not n.startswith('_'))
 
 
 # Deliberately NOT `int64_t`: that is also the erased word for any value this
@@ -10673,15 +10634,6 @@ def _isinstance_alternative(gen, node, obj_type: str, obj_val: str, alt,
             ('int', found)])
         return gen._cast('_Bool', r)
     name = _isinstance_type_name(alt)
-    if name is None and isinstance(alt, gimple_ctypes.MemberExpr):
-        # `f().Class` / `a.b.Class`: `_isinstance_names_value` has already said
-        # the member is a class this unit knows, so the qualifier only matters
-        # for its effects (a lazy-import accessor).
-        member = _as_str(alt.member)
-        if member in gen.struct_field_types:
-            if isinstance(alt.obj, gimple_ctypes.CallExpr):
-                gen.lower_expr(alt.obj)
-            name = member
     if name is None:
         return gen._new_val('_Bool', '0')
     if name == 'object':
@@ -16258,6 +16210,60 @@ def _callee_is_fnptr_value(gen, fname_raw: str) -> bool:
         and fname_raw not in gen.func_return_types)
 
 
+def _bound_func_callee(gen, node) -> str | None:
+    """The function NAME this call's callee value is monomorphically bound to
+    (`infra_infer.monomorphic_func_value_bindings`), or None when the compile
+    cannot prove a single callee.
+
+    The binding is keyed by the ENCLOSING function's own name and the callee
+    value's source name (a nested dict — a tuple key hashes by heap address
+    once self-hosted), so a chained callee (`factory()(5)`, no IdentExpr)
+    and a binding consumed inside a NESTED def (a lifted closure's current
+    name is the lifted one) both answer None -- today's unknown-kind answer.
+    A `.get()` miss answers an int word once self-hosted, so every read is a
+    falsy test, never `is None`.
+    """
+    if not isinstance(node.func, gimple_ctypes.IdentExpr):
+        return None
+    _tbl = getattr(gen, '_bound_func_values', None) or {}
+    _per = _tbl.get(_as_str(gen.current_func_name))
+    if not _per:
+        return None
+    _b = _per.get(_as_str(node.func.name))
+    return _b if _b else None
+
+
+def _mark_bound_fnptr_result(gen, t: str, callee: str) -> None:
+    """Mark an indirect-call result temp with the bound callee's return facts
+    -- the same word marks the direct-call path gives a call to it (the
+    `_emit_named_call` word block, in its order): a mixed return slot is the
+    tagged box, a struct-union slot the union mark, a proven plain-int callee
+    the int_word mark the `is None` fold answers on, a refs-only slot the
+    refs-none mark, a pass-through-None slot the maybe-none mark. A bound
+    callee that proves nothing keeps the unknown-kind dyn this path answers
+    today."""
+    if callee in getattr(gen, '_ret_may_hold_mixed', ()):
+        gen._word_mark_boxed(t)
+        gen._word_mark_tagged(t)
+        if gen._multi_kind_return_funcs.get(callee):
+            gen._word_mark_boxed_container(t)
+        return
+    if callee in getattr(gen, '_ret_struct_union', ()):
+        gen._word_mark_struct_union(t)
+        return
+    if (callee not in getattr(gen, '_ret_refs_names', ())
+            and _callee_returns_plain_int(gen, callee)):
+        gen._word_mark_int_word(t)
+        return
+    if callee in getattr(gen, '_ret_refs_names', ()):
+        gen._word_mark_refs_none(t)
+        return
+    if callee in getattr(gen, '_ret_may_be_none', ()):
+        gen._word_mark_maybe_none(t)
+        return
+    gen._word_mark_dyn(t)
+
+
 def _lower_fnptr_call(gen, fname_raw: str, var_ctype: str,
                       node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Emit a call through a function pointer stored in a local/captured variable.
@@ -16511,7 +16517,13 @@ def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         return gmp._mutator_none_value(gen)
     if gimple_ctypes.TypeLattice.is_word(ret_type):
-        gen._word_mark_dyn(raw_t)
+        # The same bound-callee facts as the arity-based twin: a spread
+        # argument list does not change what the callee RETURNS.
+        _bnd = _bound_func_callee(gen, node)
+        if _bnd is not None:
+            _mark_bound_fnptr_result(gen, raw_t, _bnd)
+        else:
+            gen._word_mark_dyn(raw_t)
     return 'int64_t', raw_t
 
 
@@ -16756,8 +16768,18 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         # funcs/17 regressed before this). Unbox, keeping the old contract.
         _unb = gen._rt_call('int64_t', 'mojo_box_int', [f"{raw_t}"])
         return '_Bool', gen._cast('_Bool', _unb)
+    _bnd_callee = _bound_func_callee(gen, node)
     if gimple_ctypes.TypeLattice.is_word(ret_type):
-        if _as_str(fp_raw) in getattr(gen, '_callable_tagged', ()):
+        if _bnd_callee is not None:
+            # The callee value is monomorphically bound to a function of this
+            # compile: the result carries THAT callee's return facts, the same
+            # marks a direct call to it would (the indirect-call callee name
+            # of the selfhost-workarounds doc's item-5 remainder). Without
+            # it the word kept the unknown-kind answer below, and the
+            # `is None` question fell to the word compare -- an integer 0
+            # read as None.
+            _mark_bound_fnptr_result(gen, raw_t, _bnd_callee)
+        elif _as_str(fp_raw) in getattr(gen, '_callable_tagged', ()):
             # Stage 5c: the callee's lifted body returns a scalar beside None,
             # so the word is a tagged box (None on one path), not an unknown
             # plain word.
@@ -16794,7 +16816,15 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         if gimple_ctypes.TypeLattice.is_double(_cpt):
             return 'double', gen._call_expr('double', 'mojo_box_double', [('int64_t', raw_t)])
         if not gimple_ctypes.TypeLattice.is_void(_cpt):
-            return _cpt, gen._cast(_cpt, raw_t)
+            _ct_t = gen._cast(_cpt, raw_t)
+            # The cast mints a fresh temp, and the bound callee's marks (applied
+            # to raw_t above) do not travel through it: a default-bound
+            # parameter (`def show(fn=pick)`) would lose them exactly where
+            # its return type IS known. Re-apply them to the cast temp.
+            if (_bnd_callee is not None
+                    and gimple_ctypes.TypeLattice.is_word(_cpt)):
+                _mark_bound_fnptr_result(gen, _ct_t, _bnd_callee)
+            return _cpt, _ct_t
     _cap_api = (getattr(gen, '_callable_param_gen_api', None) or {}).get(fp_raw)
     if _cap_api is not None:
         _gen_t = gen._cast('MojoGenerator *', raw_t)
@@ -17615,17 +17645,20 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             _is_kwo_slot = 0
             if _kwo_map4 is not None and _pn_slot \
                     and _as_str(fname_raw) in _kwo_map4:
-                # The entry is a SET (`infra_infer.kwonly_param_names`): walking it
-                # through `_as_list` read its table as list slots compiled.
-                if _pn_slot in _as_set(_kwo_map4[_as_str(fname_raw)]):
-                    _is_kwo_slot = 1
+                for _kn4 in _as_list(_kwo_map4[_as_str(fname_raw)]):
+                    if _as_str(_kn4) == _pn_slot:
+                        _is_kwo_slot = 1
             if _is_kwo_slot:
                 _kwo_names4: list = []
                 for _mi4 in range(_pos, len(_slot_names)):
                     _mn4 = _as_str(_slot_names[_mi4])
                     if not _mn4 or _mn4 == '...' or _mn4.startswith('*'):
                         continue
-                    if _mn4 in _as_set(_kwo_map4[_as_str(fname_raw)]) and _mn4 not in _dflt_by_name:
+                    _in_kwo4 = 0
+                    for _kn5 in _as_list(_kwo_map4[_as_str(fname_raw)]):
+                        if _as_str(_kn5) == _mn4:
+                            _in_kwo4 = 1
+                    if _in_kwo4 and _mn4 not in _dflt_by_name:
                         _kwo_names4.append("'%s'" % _mn4)
                 if _kwo_names4:
                     _miss_msg = _missing_required_message(

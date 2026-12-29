@@ -1240,12 +1240,8 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
                 if _yk_tag == 'dict':
                     return 'dict'
                 return None
-            # `if v:` would be a LIST-length test compiled: the `v[0]`/`v[1]`
-            # reads above type `v` as `MojoList *`, so a kind string read as
-            # empty and the yield lost its kind. Test the string view instead.
-            _yk_kind = _cm_as_str(v)
-            if _yk_kind:
-                return _yk_kind
+            if v:
+                return _cm_as_str(v)
         return None
     # `entry.name` / `entry.path` after the DirEntry lowering
     # (`cpp_core._cpp_dirent_rewrite`) are these runtime calls. The runtime
