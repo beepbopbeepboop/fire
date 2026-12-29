@@ -531,6 +531,47 @@ def _gmi_closure_literal_ctype(arg):
     return _gmi_literal_ctype(arg)
 
 
+def _gmi_closure_arg_ctype(gen, arg, func_by_name):
+    """The unambiguous ctype a closure call ARGUMENT passes, else None.
+
+    Extends `_gmi_closure_literal_ctype` with call-site type evidence: a
+    call to a named function whose return type is an unambiguous scalar
+    (str/float) is as strong as a literal of that type. This is what lets
+    `note('x', make(n))` type `t` as `char *` when `make` returns a string,
+    instead of leaving it as the default word (compared by address).
+    Conservative: only char*/double returns, only when the callee is a
+    named function we can resolve (same-module top-level def or an already
+    known return type)."""
+    ctype = _gmi_closure_literal_ctype(arg)
+    if ctype is not None:
+        return ctype
+    if not isinstance(arg, gimple_ctypes.CallExpr):
+        return None
+    f = arg.func
+    if not isinstance(f, gimple_ctypes.IdentExpr):
+        return None
+    fname = _as_str(f.name)
+    crt = (getattr(gen, 'func_return_types', None) or {}).get(fname)
+    if crt:
+        crt = _as_str(crt)
+        if (gimple_ctypes.TypeLattice.is_cstr(crt)
+                or gimple_ctypes.TypeLattice.is_double(crt)):
+            return crt
+    fn = func_by_name.get(fname)
+    if fn is None:
+        return None
+    try:
+        rt = gen._infer_return_type(fn.body, fn)
+    except Exception:
+        return None
+    if rt:
+        rt = _as_str(rt)
+        if (gimple_ctypes.TypeLattice.is_cstr(rt)
+                or gimple_ctypes.TypeLattice.is_double(rt)):
+            return rt
+    return None
+
+
 def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
     """Ground an UNANNOTATED parameter of a nested `def` in what its callers
     pass, the closure counterpart of `_gmi_apply_call_site_param_evidence`.
@@ -581,6 +622,13 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
     # about what a call's argument IS (function-level import, the same
     # spelling `_gmi_closure_callsite_tagged_params` uses).
     import mojo.middle.infra_infer as _ginf_cs
+    # Top-level function defs by name, so a call argument like `make(n)` can
+    # contribute its callee's return type as evidence (a string-returning
+    # callee means the argument is a str, not a word compared by address).
+    _func_by_name: dict = {}
+    for _s in (stmts or []):
+        if isinstance(_s, gimple_ctypes.FunctionDef):
+            _func_by_name[_as_str(_s.name)] = _s
     # The only names that can carry a closure out of its factory.
     for fn in stmts:
         if not isinstance(fn, gimple_ctypes.FunctionDef):
@@ -676,7 +724,7 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                 if len(args) != len(params):
                     continue
                 for pname, arg in zip(params, args):
-                    ctype = _gmi_closure_literal_ctype(arg)
+                    ctype = _gmi_closure_arg_ctype(gen, arg, _func_by_name)
                     if ctype is None:
                         # The recognition mirrors the TAGGED pass exactly
                         # (`_tag_literal_call_args` -> `_is_bool_or_none_
