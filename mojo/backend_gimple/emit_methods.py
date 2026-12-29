@@ -14000,7 +14000,7 @@ def _lmc_struct_defines_method(gen, sname, method) -> bool:
     return False
 
 
-def _lmc_defining_struct(gen, struct_name, method):
+def _lmc_defining_struct(gen, struct_name, method) -> str:
     """The struct in `struct_name`'s MRO that DEFINES `method`, or '' when
     none this unit knows does. Walks `_struct_bases` depth-first in
     declaration order (the `_gm_api_via_mro` walk); the first defining
