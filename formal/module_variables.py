@@ -269,14 +269,25 @@ def _annotation(stmts, name):
 
     Raises `CannotReach` for a dict with keys that are not literals or tuples
     of them, or whose strings `M.MODULE_KEY` does not know."""
+    return _annotation_of(stmts, name, frozenset())
+
+
+def _annotation_of(stmts, name, seen):
+    """`_annotation` with the aliases already followed in `seen`, so a chain
+    of `other = name` bindings ends at the first name and a cycle cannot
+    recurse forever."""
     from formal import paths as P                    # lazy — cycle
+    if name in seen:
+        return None
+    seen = seen | {name}
     value = None
     for s in stmts:
         if isinstance(s, F.AssignStmt) and P._names(s.target, name):
             value = s.value
     if isinstance(value, F.StringLiteral):
         return "str"
-    kinds = {_kind(node.value, name) for node in M.iter_nodes(stmts)
+    kinds = {_kind(node.value, name, stmts, seen)
+             for node in M.iter_nodes(stmts)
              if isinstance(node, (F.AssignStmt, F.WalrusExpr))
              and name in _bound_by(node)} - {"itself"}
     if any(k and k.startswith("dict") for k in kinds):
@@ -286,14 +297,50 @@ def _annotation(stmts, name):
     return kinds.pop() if len(kinds) == 1 else None
 
 
+def _assigned_name(node):
+    """The simple name an assignment statement binds, or None."""
+    if isinstance(node, (F.VarDecl, F.WalrusExpr)):
+        return node.name
+    if isinstance(node, F.AssignStmt) and isinstance(node.target,
+                                                    F.IdentExpr):
+        return node.target.name
+    return None
+
+
+def _alias_names(stmts, name) -> set:
+    """The module variables bound to the same value as `name` through direct
+    `other = name` assignments, transitively; `name` is always one of them."""
+    names, changed = {name}, True
+    while changed:
+        changed = False
+        for node in M.iter_nodes(stmts):
+            value = getattr(node, "value", None)
+            if not isinstance(node, (F.AssignStmt, F.VarDecl,
+                                     F.WalrusExpr)) \
+                    or not isinstance(value, F.IdentExpr):
+                continue
+            target = _assigned_name(node)
+            if target is None:
+                continue
+            if target in names and value.name not in names:
+                names.add(value.name)
+                changed = True
+            elif value.name in names and target not in names:
+                names.add(target)
+                changed = True
+    return names
+
+
 def _dict(stmts, name):
     """The annotation for the dict `name`: what the displays bound to it hold,
     what the module's own statements add, and what its functions do as far as
-    they spell it."""
+    they spell it. A direct alias of the dict is the same dict, so its
+    displays and stores count too."""
+    names = _alias_names(stmts, name)
     keys, held = [], []
     for node in M.iter_nodes(stmts):
         if isinstance(node, (F.AssignStmt, F.WalrusExpr)) \
-                and name in _bound_by(node) \
+                and names & set(_bound_by(node)) \
                 and isinstance(node.value, F.DictExpr):
             keys += [k for k, _v in node.value.pairs]
             held += [v for _k, v in node.value.pairs]
@@ -301,14 +348,15 @@ def _dict(stmts, name):
             s, (F.FunctionDef, F.StructDef))]):
         if isinstance(node, F.AssignStmt) \
                 and isinstance(node.target, F.SubscriptExpr) \
-                and getattr(node.target.obj, "name", None) == name:
+                and getattr(node.target.obj, "name", None) in names:
             keys.append(node.target.index)
             held.append(node.value)
     spelled = (F.StringLiteral, F.IntLiteral, F.FloatLiteral)
     for fn in _functions(stmts):
         for node in M.iter_nodes([fn]):
             if isinstance(node, F.AssignStmt) and any(
-                    node.target is s for s in _store_sites(stmts, name, [fn])):
+                    node.target is s for s in _store_sites(
+                        stmts, names, [fn])):
                 keys += [e for e in [node.target.index]
                          if isinstance(e, spelled)]
                 held += [e for e in [node.value] if isinstance(e, spelled)]
@@ -327,7 +375,7 @@ def _literal_key(key) -> bool:
     return isinstance(key, (F.IntLiteral, F.StringLiteral))
 
 
-def _kind(value, name):
+def _kind(value, name, stmts=None, seen=frozenset()):
     """The annotation for `value`, "itself" for `name + ...`, or None."""
     if isinstance(value, F.BoolLiteral) or isinstance(
             value, F.UnaryOp) and value.op == "not":
@@ -341,6 +389,10 @@ def _kind(value, name):
     if isinstance(value, F.BinaryOp) and isinstance(value.left, F.IdentExpr) \
             and value.left.name == name:
         return "itself"
+    if isinstance(value, F.IdentExpr) and stmts is not None:
+        if value.name == name:
+            return "itself"
+        return _annotation_of(stmts, value.name, seen)
     return None
 
 
@@ -598,7 +650,7 @@ def note_room(stmts) -> None:
         displays = _displays(stmts, name)
         if not displays:
             continue
-        stores = list(_store_sites(stmts, name))
+        stores = list(_store_sites(stmts, _alias_names(stmts, name)))
         keys = {_text(s.index) for s in stores}
         computed = 0
         for s in stores:
@@ -676,21 +728,68 @@ def _functions(stmts) -> list:
 
 def _displays(stmts, name, whole=True, kind=F.DictExpr) -> list:
     """The dict (or list) displays the module variable `name` is bound to, and with
-    `whole` none if it is bound to anything else."""
+    `whole` none if it is bound to anything else.
+
+    A direct module-variable alias (`ys = xs`) resolves to the display of the
+    name it aliases: both names hold the one container, so an append or store
+    through either reaches that display."""
+    found = _displays_in(stmts, name, whole, kind, frozenset())
+    return [] if found is None else found
+
+
+def _displays_in(stmts, name, whole, kind, seen):
+    """`_displays` with `seen` the names already followed, so an alias chain
+    ends at the first name and a cycle cannot recurse forever."""
+    from formal import paths as P                    # lazy — cycle
+    if name in seen:
+        return None if whole else []
+    seen = seen | {name}
     out = []
     for part in [_module_level(stmts), *(
             [f] for f in _functions(stmts) if name in globals_of([f])
             and not is_accessor(f.name))]:
-        found = _bound_displays(part, name, whole, kind)
+        fn = part[0] if len(part) == 1 and isinstance(
+            part[0], F.FunctionDef) else None
+
+        def resolve(target, fn=fn, seen=seen):
+            if fn is None:
+                return _displays_in(stmts, target, whole, kind, seen)
+            if target in P._bound_inside(fn) \
+                    and target not in globals_of([fn]):
+                return _local_displays(stmts, part, fn, target, whole, kind,
+                                       frozenset(), seen)
+            return _displays_in(stmts, target, whole, kind, seen)
+
+        found = _bound_displays(part, name, whole, kind, resolve)
         if found is None:
-            return []
-        out += found
+            return None
+        for display in found:
+            if all(display is not old for old in out):
+                out.append(display)
     return out
 
 
-def _bound_displays(part, name, whole=True, kind=F.DictExpr):
+def _local_displays(stmts, part, fn, name, whole, kind, seen, module_seen):
+    """The displays of a function-local alias target `name` inside `part`."""
+    from formal import paths as P                    # lazy — cycle
+    if name in seen:
+        return None if whole else []
+    seen = seen | {name}
+
+    def resolve(target, seen=seen):
+        if target in P._bound_inside(fn) \
+                and target not in globals_of([fn]):
+            return _local_displays(stmts, part, fn, target, whole, kind, seen,
+                                   module_seen)
+        return _displays_in(stmts, target, whole, kind, module_seen)
+
+    return _bound_displays(part, name, whole, kind, resolve)
+
+
+def _bound_displays(part, name, whole=True, kind=F.DictExpr, resolve=None):
     """The dict displays the statements `part` bind `name` to, or None if
-    `whole` and they bind it to anything else."""
+    `whole` and they bind it to anything else. With `resolve`, a direct
+    `name = other` binding follows `other` to the displays it resolves to."""
     out = []
     for node in M.iter_nodes(part):
         if name not in _bound_by(node) and name != getattr(
@@ -703,6 +802,21 @@ def _bound_displays(part, name, whole=True, kind=F.DictExpr):
                     F.TupleExpr, F.ListExpr)) \
                 and _spells_its_length(value):
             out.append(value)
+        elif resolve is not None and isinstance(
+                node, (F.AssignStmt, F.VarDecl)) \
+                and isinstance(value, F.IdentExpr) \
+                and not isinstance(getattr(node, "target", None), (
+                    F.TupleExpr, F.ListExpr)):
+            found = resolve(value.name)
+            if found is None:
+                if whole:
+                    return None
+                continue
+            if whole and not found:
+                return None
+            for display in found:
+                if all(display is not old for old in out):
+                    out.append(display)
         elif whole:
             return None
     return out
@@ -720,14 +834,16 @@ def _spells_its_length(display) -> bool:
 def _store_sites(stmts, name, functions=None):
     """The `D[k]` that is assigned to where `D` is the module variable `name`."""
     from formal import paths as P                    # lazy — cycle
+    names = {name} if isinstance(name, str) else set(name)
     for part in [*([_module_level(stmts)] if functions is None else ()), *(
             [f] for f in (_functions(stmts) if functions is None
                           else functions)
-            if name in globals_of([f]) or name not in P._bound_inside(f))]:
+            if any(n in globals_of([f]) or n not in P._bound_inside(f)
+                   for n in names))]:
         for node in M.iter_nodes(part):
             if isinstance(node, F.AssignStmt) \
                     and isinstance(node.target, F.SubscriptExpr) \
-                    and getattr(node.target.obj, "name", None) == name:
+                    and getattr(node.target.obj, "name", None) in names:
                 yield node.target
 
 

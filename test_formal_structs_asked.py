@@ -149,6 +149,11 @@ PROGRAMS = {
         "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    ys.append(R(1))\n"
                     "    return [1 if x else 0 for x in xs]\nprint(f())\n",
     }, "p.py"),
+    # module-level follow-on: a module-level list grown through a second name.
+    "module_list_alias_object": ({
+        "p.py": R + "\nxs = [1]\nys = xs\nys.append(R(1))\n"
+                    "print([1 if x else 0 for x in xs])\n",
+    }, "p.py"),
     # part9: a chain of second names is the same list, and appends through
     # every name share its one room and its element kinds.
     "list_alias_chain_both_names": ({

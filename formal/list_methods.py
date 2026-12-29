@@ -101,6 +101,7 @@ class _Lists:
                         and name in P._bound_inside(fn):
                     continue
                 sites.setdefault(name, []).append(n)
+        chosen = {}
         for name, calls in sites.items():
             displays = MV._displays(self.stmts, name, kind=F.ListExpr)
             if not displays or not all(
@@ -111,6 +112,37 @@ class _Lists:
             still = len(displays) == 1 and M.is_image_container(displays[0]) \
                 and any(s.value is displays[0] for s in MV._module_level(
                     self.stmts) if isinstance(s, (F.AssignStmt, F.VarDecl)))
+            chosen[name] = displays, calls, still
+        # One display can be reached through several names (directly or by a
+        # `ys = xs` alias): all their appends grow the one block, so its room
+        # is computed from the calls of every name that resolves to it.
+        by_display = {}
+        for name, (displays, _site_calls, _still) in chosen.items():
+            for d in displays:
+                by_display.setdefault(id(d), set()).add(name)
+        groups, seen = [], set()
+        for name in chosen:
+            if name in seen:
+                continue
+            names, todo = set(), [name]
+            while todo:
+                one = todo.pop()
+                if one in names:
+                    continue
+                names.add(one)
+                seen.add(one)
+                for d in chosen[one][0]:
+                    todo += list(by_display[id(d)] - names)
+            groups.append(names)
+        for names in groups:
+            members = [chosen[n] for n in names]
+            calls = [n for _d, cs, _s in members for n in cs]
+            displays = []
+            for ds, _cs, _s in members:
+                for d in ds:
+                    if all(d is not old for old in displays):
+                        displays.append(d)
+            still = any(s for _d, _cs, s in members)
             room = max(len(d.elements) for d in displays) + len(calls) * (
                 _IN_THE_IMAGE if still else _IN_A_FRAME)
             for d in displays:

@@ -2809,6 +2809,41 @@ def _forget_unequal_arity(gen, result: str, then_node, tv: str, else_node, ev: s
         del gen._tuple_slot_types[result]
 
 
+def _merge_forget_disagreeing_elem(gen, result: str, lval: str, rval: str) -> None:
+    """An `or`/`and`/ternary MERGE temp holds whichever branch was selected,
+    so an element type recorded for it is a fact only when BOTH branches
+    agree on it.
+
+    Each merge edge stores its branch through `_safe_coerce_emit`/`_copy`,
+    and `carry_value_info` carries the source's container-element records
+    into the merge temp — correct for a plain copy, where dst really does
+    hold the same value, but wrong at a merge point. An empty-list
+    literal's `int64_t` STORAGE default (see `_lower_list_literal`: "that
+    is a STORAGE default, not evidence") lands on the merge temp from the
+    `[]` edge, and a later `==` reads the table as its element code:
+    `x or []` compared against `['Enum']` became
+    `mojo_list_eq(a, b, MOJO_EQ_INT, MOJO_EQ_STR)`, whose per-slot arm
+    answers `ea != eb` for EVERY slot, so the comparison was False for
+    every list no matter what it held (item 6 of
+    bugs/mid/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md — the
+    self-built compiler's own `list(sd.bases or []) != ['Enum']` rejected
+    every enum, which is why that source compares element by element).
+
+    The join of two disagreeing — or one-sided — element records is
+    "unknown": the merge temp's entries are dropped so consumers read the
+    runtime's per-slot kinds instead, the same answer a value with no
+    record gets (a direct attribute read — the shape that already matched
+    CPython). Both tables go together: they are one fact (what the
+    container's slots hold) split in two, the same pair
+    `_lower_ctor_from_iterable` pops side by side when a fresh copy's
+    source has no record to carry."""
+    for _table in (gen._elem_types, gen._nested_elem_types):
+        _le = _table.get(lval)
+        _re = _table.get(rval)
+        if _le is None or _re is None or _le != _re:
+            _table.pop(result, None)
+
+
 def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # Real branching, not a C `?:` built from two already-evaluated
     # operands: the previous lowering unconditionally emitted code for
@@ -2893,6 +2928,10 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     gen._goto(bb_merge)
     gen._emit_label(bb_merge)
     _forget_unequal_arity(gen, result, node.then_val, tv, node.else_val, ev)
+    # The merge temp holds EITHER arm's value, so an element type only one
+    # arm (or neither) records is not the temp's fact — the same merge-point
+    # forgetfulness `_forget_unequal_arity` above applies to tuple arity.
+    _merge_forget_disagreeing_elem(gen, result, tv, ev)
     # A ternary over two operands this codegen already KNOWS are integers
     # produces an integer — the same no-inference argument as every other
     # producer on `gen._int_word_vals`, one expression wider. Gated on BOTH
@@ -6491,6 +6530,13 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
             gen._word_mark_dyn(result)
         gen._goto(bb_merge)
         gen._emit_label(bb_merge)
+        # The merge temp holds EITHER operand's value, so an element type
+        # only one operand (or neither) records is not the temp's fact —
+        # `carry_value_info` carried it in from whichever branch stored
+        # first, and an empty-list `int64_t` storage default on the `[]`
+        # edge made `x or []` compare as an int-element list forever
+        # (item 6 of bugs/mid/CODEGEN_selfhost_workarounds_hide_compiler_gaps).
+        _merge_forget_disagreeing_elem(gen, result, lval, rval)
         return res_type, result
 
     # `s[a:b] == needle` / `!= needle` (either operand order): call
