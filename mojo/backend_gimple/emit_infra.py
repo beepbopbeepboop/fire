@@ -11801,7 +11801,7 @@ def _erasure_free_context(gen) -> bool:
         _concrete = False
         for (_base, _args), _mangled in _intu_f.items():
             if _mangled == _fname or _base == _fname:
-                if _args and all(gimple_exprtypes._is_concrete_type_arg(a) for a in _args):
+                if _args and all(gimple_exprtypes._is_concrete_type_arg(a, gen.struct_field_types) for a in _args):
                     _concrete = True
                 break
         if not _concrete:
@@ -11812,7 +11812,7 @@ def _erasure_free_context(gen) -> bool:
         for (_base, _args), _mangled in _intu_s.items():
             if _mangled == _sname:
                 return bool(_args) and all(
-                    gimple_exprtypes._is_concrete_type_arg(a) for a in _args)
+                    gimple_exprtypes._is_concrete_type_arg(a, gen.struct_field_types) for a in _args)
         for _st in getattr(gen, '_current_module_stmts', None) or []:
             if (type(_st).__name__ == 'StructDef' and str(_st.name) == _sname
                     and getattr(_st, 'bracket_params', None)):
@@ -18429,7 +18429,7 @@ def maybe_stack_alloc_owned_ctor(gen, name: str, value, ann=None) -> bool:
             # A constructor call of a vetted struct: reserve frame storage for
             # the instance the same way (consumed by `_lower_struct_constructor`).
             _sname = _vetted_struct_ctor_name(gen, value)
-            if _sname == '':
+            if _sname == '' or _sname in gen._boxed_receiver_structs:
                 return False
             gen.temp_counter += 1
             gen.decls.append(f"  {_sname} _owned_storage{gen.temp_counter}_{name};")

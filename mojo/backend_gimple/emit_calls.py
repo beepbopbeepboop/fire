@@ -4365,7 +4365,7 @@ def self_recursive_uninstantiable(gen, func) -> str | None:
             return True
         # An expression (`i + 1`), an unsubstituted `Self.x`, or any shape
         # `_type_expr_to_ann` cannot render comes back '' or non-concrete.
-        return gimple_exprtypes._is_concrete_type_arg(gen._type_expr_to_ann(e))
+        return gimple_exprtypes._is_concrete_type_arg(gen._type_expr_to_ann(e), gen.struct_field_types)
 
     if all(_concrete(e) for e in elems):
         return None

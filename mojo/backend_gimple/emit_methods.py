@@ -6956,7 +6956,7 @@ def _erased_span_local_receiver(gen, node):
     if not args:
         return None
     for a in args:
-        if not gimple_exprtypes._is_concrete_type_arg(a):
+        if not gimple_exprtypes._is_concrete_type_arg(a, gen.struct_field_types):
             return None
     cname = gen._ensure_generic_struct(base, args)
     if not cname:
@@ -7280,6 +7280,20 @@ def _lmc_module_handle_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[st
 def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = False) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
+
+    # `p.value()` on a parameter DECLARED `Optional[...]` and carried as one
+    # word: an Optional is erased to its payload, so this is the identity.
+    # Asked before the run-time kind splits below, whose object arm would look
+    # `value` up on the payload itself (`Node.__init__`'s `prev.value() if
+    # prev else ...` called the previous node's `value` FIELD).
+    if (func.member in ('value', 'unsafe_value') and not node.args
+            and isinstance(func.obj, gimple_ctypes.IdentExpr)):
+        import mojo.backend_gimple.emit_resolve as _er_opt
+        _opt_ann = _er_opt._param_ann_mojo_type(gen, func.obj)
+        if _opt_ann and _opt_ann.startswith('Optional['):
+            _opt_t, _opt_v = gen.lower_expr(func.obj)
+            if gimple_ctypes.TypeLattice.is_int_word(_opt_t):
+                return _opt_t, _opt_v
 
     # `date.today()` / `datetime.date.today()` and the `date(y, m, d)`
     # construction (a20n467): `datetime` has no TU in the dylib (the
@@ -8953,7 +8967,11 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         'unsafe_write_move_from', 'swap_pointees',
     })
     if (gimple_ctypes.TypeLattice.ends_in_star(ot) and ot not in gen._RUNTIME_PTRS
-            and ot[:-2] not in getattr(gen, '_structs_with_unresolved_base', ())
+            and (ot[:-2] not in getattr(gen, '_structs_with_unresolved_base', ())
+                 # Mojo's pointer spellings are never an inherited Python
+                 # method (a `.mojo` struct's trait list reads as unmodeled
+                 # bases: `LinkedList.Node`).
+                 or method.startswith(('unsafe_', 'init_pointee_')))
             and method in _RAW_PTR_METHODS):
         # NOTE the unresolved-base exclusion: a USER-STRUCT instance
         # whose class extends an external/unmodeled base (`class
@@ -11921,6 +11939,14 @@ def _lower_pointer_method(gen, ov: str, ot: str, method: str, args: list) -> tup
         # Spill through a register: a pointer→int64_t coercion is a double cast
         # `(int64_t)(void*)x` which GIMPLE rejects inside `*p = ...`.
         ovl = gen._ensure_local(ot, ov)
+        if elem in gen.struct_field_types and not at == elem:
+            # A struct value is carried as its `S *`, possibly boxed in a word
+            # (a generic call's result): copy the pointee, never cast the
+            # word to the struct.
+            elem_ptr = elem + ' *'
+            av_ptr = av if at == elem_ptr else gen._cast(elem_ptr, av)
+            build.assign(gen, f'*{ovl}', f'*{av_ptr}')
+            return 'int', gen._new_val('int', '0')
         sv = gen._new_temp(elem)
         # See `_lmc_pointer_word`'s `unsafe_write`: a pointer-to-pointer
         # raw store is an explicit unsafe write, not an ordinary assignment

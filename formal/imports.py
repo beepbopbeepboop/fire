@@ -23,6 +23,7 @@ that imports it.
 """
 
 import contextlib
+import copy
 import functools
 import hashlib
 import os
@@ -6485,7 +6486,15 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
     # is in no image, and refusing it refused `std.memory` for the
     # `FormatStruct(writer, …)` in an `Allocation.write_to` nobody called.
     _own_text = module_source_text(source_path)
-    _carried = MM.without_template_bodies(stmts, _own_text)
+    # A dead `comptime if is_amd_gpu():` arm is folded away before the image
+    # is compiled, so its calls are not asked about either (on a copy:
+    # `stmts` is the shared memoised parse and the fold edits in place).
+    from formal.build import drop_gpu_target_branches  # lazy — cycle
+    _live_stmts = stmts
+    if "comptime if" in _own_text and "_gpu" in _own_text:
+        _live_stmts = copy.deepcopy(stmts)
+        drop_gpu_target_branches([_live_stmts])
+    _carried = MM.without_template_bodies(_live_stmts, _own_text)
     _carried = MM.without_undemanded_originals(
         {source_path: _carried}, roots=mine_originals).get(source_path,
                                                            _carried)

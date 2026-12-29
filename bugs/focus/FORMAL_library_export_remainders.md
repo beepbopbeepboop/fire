@@ -2,32 +2,9 @@
 
 Status 2026-12-22. Concrete overloads now cross a module boundary
 (`formal/overloads.py`, `doc/ABI.md` "Functions and methods"), and an import
-that has nothing to bind needs no library. Five things are left.
-
-## 1. `readfirstlane`: a GPU branch nobody folds refuses the module
-
-`std/sys/intrinsics.mojo` declares two `readfirstlane` overloads and both are
-templates, so neither has a boundary symbol. The only call in `std/_gpu` is in
-`std/_gpu/primitives/id.mojo::_warp_id[*, broadcast: Bool = False]`, under
-`comptime if broadcast: comptime if is_amd_gpu():`, which is dead on arm64 and
-on x86_64.
-
-A library no longer carries a template nothing reaches, and
-`formal/imports.py::check_library_free_calls` reads only the bodies it does
-carry (`monomorph.without_undemanded_originals`). What is left is `_warp_id`
-demanded with `broadcast=True`: `comptime if is_amd_gpu():` and the other GPU
-predicates are folded when an image is compiled (`build.drop_gpu_target_branches`),
-but the check reads the module's own parse, before that. Next step: give it the
-folded statements.
-
-**2026-12-24 partial (uncommitted):** `formal/build.py` now folds GPU-target
-branches (`drop_gpu_target_branches([stmts])`) before `library_free_edges` /
-`check_library_free_calls` on the program import-check path. Syntax-checked only;
-not end-to-end verified because `std._gpu.primitives.id` still stops earlier at
-`_builtin_targets.mojo`'s `_metal_m1_target` (per this doc).
-
-`std._gpu.primitives.id` does not get this far today. It stops at
-`_builtin_targets.mojo`'s `_metal_m1_target`, an MLIR attribute template.
+that has nothing to bind needs no library. Four things are left (numbered from
+2; item 1, a dead GPU arm in a library refusing it, is fixed and pinned by
+`gpu_branch_in_a_library_is_not_asked` in `test_formal_external_call.py`).
 
 ## 2. Two templates of one name
 

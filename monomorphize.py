@@ -28,6 +28,7 @@ import target_arch
 from build_config import find_gcc, find_gxx
 from gimple_codegen import GimpleGen
 from fire_compiler import py_tokenize, Parser
+import mojo.middle.exprtypes as _exprtypes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -1837,7 +1838,13 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 # elaborable struct here (an erased `Span` parameter left the
                 # unqualified `Span_unsafe_ptr` call with nothing defining it).
                 gen._imported_generic_structs.update(_gs_paths)
-            c = gen.gen_module(Parser(py_tokenize(concrete)).with_filename(mfile).parse_module())
+            _outer_targs = list(_exprtypes._SUBSTITUTED_TYPE_ARGS)
+            _exprtypes._SUBSTITUTED_TYPE_ARGS.extend(
+                str(v) for v in (type_args or {}).values())
+            try:
+                c = gen.gen_module(Parser(py_tokenize(concrete)).with_filename(mfile).parse_module())
+            finally:
+                _exprtypes._SUBSTITUTED_TYPE_ARGS[:] = _outer_targs
             # The defining unit's OWN return decision for the instantiated
             # function (an annotation, or the body's inferred type when the
             # template has none). Recorded so the caller declares the call site

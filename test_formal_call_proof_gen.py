@@ -745,7 +745,7 @@ class TestGeneratorSource(unittest.TestCase):
         # contracts' instantiation and `exact h_T.res` through the def.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             import formal.build as fb
-            srcf = os.path.join(tmp, "tf.moj")
+            srcf = os.path.join(tmp, "tf.py")
             with open(srcf, "w") as fh:
                 fh.write(src)
             res = fb.compile_formal(srcf,
@@ -2594,14 +2594,11 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIsNotNone(err)
             self.assertIn("list subscript has no value", err)
 
-        # ── 25. f"{t}" boundary measured, not expanded (round 26, locus 7) ──
-        # A fielded f-string over a Template refuses at the emitter
-        # with the SAME word as a fielded f-string over an Int or a
-        # plain string: the refusal is the general f-string
-        # programme's (no buffer to compose interpolated text on
-        # this path), not a Template door.  Pinned so the boundary
-        # is measured in the test, and so a future f-string landing
-        # fails here loudly instead of silently changing it.
+        # ── 25. f"{t}" over a Template ──
+        # `f"{t}"` is the template's repr text and generates on both
+        # architectures.  The Int control `f"n={n}"` is the general
+        # f-string programme: x86_64 generates, arm64's model has no
+        # value for it and says so.
         _src_ft = ('def main(n) -> Int:\n    t = t"n={n}"\n'
                    '    printf("%s", f"{t}")\n    return 0\n')
         _src_fi = ('def main(n) -> Int:\n'
@@ -2613,9 +2610,11 @@ class TestGeneratorSource(unittest.TestCase):
                     _p, err = _gen(tmp, _src_f,
                                         f"tstring_fstr_{_tag}_{arch}",
                                         arch=arch)
-                    self.assertIsNotNone(err)
-                    self.assertIn("an f-string literal on line", err)
-                    self.assertIn("INTERPOLATED text", err)
+                    if (_tag, arch) == ("int", "arm64"):
+                        self.assertIsNotNone(err)
+                        self.assertIn("no value for something", err)
+                    else:
+                        self.assertIsNone(err, err)
 
         # ── 26. Entry-state transport companions (round 27, locus 1) ──
         # Every `_discharges_*` gains a `_carries_*` companion: GIVEN

@@ -8,6 +8,18 @@ this file.
 
 ## Status
 
+### 2026-12-29: `prepend` / `insert`, and a one-letter element struct
+
+`LinkedList` `prepend`/`insert` died for every element type, `Int` included,
+and a `struct P` element did not work at all. Pinned by
+`test_linked_list_prepend_insert.py`. What landed: a generic
+`out r: Box[T]` result whose last statement assigns it is lowered to a return
+(`mojo/middle/out_result.py`); `Pointer.unsafe_*` / `init_pointee_*` on a
+struct pointer is never a phantom field or an unmodeled-base method;
+`.value()` on an `Optional[...]` parameter carried as one word is the
+identity; and a type name spelled like a parameter (`P`) is concrete when it
+is a declared struct or a substituted type argument.
+
 ### 2026-12-28 (this round): `write_sequence_to` lowered in instantiation TUs
 
 Root cause of the remaining stub in `LinkedList._write_self_to`: the call site is compiled inside an isolated generic instantiation TU where `_imported_generics` did not carry `write_sequence_to`, so `_lower_write_sequence_to` (which runs before the generic arm) was bypassed and the weak stub was emitted. Fix: register `write_sequence_to` as a prelude generic (`gimple_codegen._PRELUDE_GENERICS`, module `std.format._utils`), so `_register_imported_generics` registers it in every TU including instantiation TUs. Verified: `test_linked_list_format.py` PASS (real Mojo output), `compile_stdlib.py` 610/0, `build_stdlib_dylib.py` rc0 (254 modules, 0 skipped). One-line change in `gimple_codegen.py`.
@@ -35,12 +47,8 @@ prints `LinkedList[Int]([Int(1), Int(2), Int(3)])`.) What landed:
 
 ## Remaining, with what was measured 2026-12-28
 
-1. **A one-letter element struct crashes.** `LinkedList[P]` for a user
-   `struct P` builds, then `append` dies with `AttributeError: value`, on
-   master too. `exprtypes._is_concrete_type_arg` reads `[A-Z][0-9]?` as an
-   unbound type parameter, so `Node[P]` is never materialized. The same program
-   with the struct named `Point` is correct. The fix needs that test to know the
-   struct names declared in the unit.
+(Numbered from 2; item 1 is fixed.)
+
 2. **`repr` of an element with `write_to` and no `write_repr_to`** (and of a
    `Float32` element) writes `<T: formatting unavailable in compiled mode>`;
    real Mojo formats a struct reflectively.
