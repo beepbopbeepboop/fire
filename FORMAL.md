@@ -93,10 +93,10 @@ not just `fire_runtime.h`:
 
 | | count | note |
 |---|---|---|
-| entry points across **14** headers | **1306** | `fire_runtime.h` 1185, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 19, `fire_ssl.h` 13, `fire_coro.h` 12, `fire_cuda.h` 6, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_alloc_census.h` 4, `fire_coro_ctx.h` 3, `fire_compiler_rt.h` 1; `fire_wd.h` scans to **zero** |
-| **word in, word out** | **662** | every parameter and the return value is one 64-bit word |
+| entry points across **14** headers | **1307** | `fire_runtime.h` 1186, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 19, `fire_ssl.h` 13, `fire_coro.h` 12, `fire_cuda.h` 6, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_alloc_census.h` 4, `fire_coro_ctx.h` 3, `fire_compiler_rt.h` 1; `fire_wd.h` scans to **zero** |
+| **word in, word out** | **663** | every parameter and the return value is one 64-bit word |
 | not word-shaped | **644** | a box crosses the boundary — in an argument, in the return, or both |
-So **662 of 1306 (50.7%)** is the reachable-surface ceiling. The previous revision of this section published 418 of 920 (45.4%), and before that 402 of 863 (46.6%) and 389 of 455 (77%) — the word *share* has been stable across recent censuses. Three headers have been added since (`fire_coro.h`, `fire_metal.h`, `fire_cuda.h`), `fire_runtime.h` alone grew by 115 entry points, and `fire_coro.h` going from zero to 7 is why the header count was 13 rather than 12; `fire_compiler_rt.h` makes it 14.
+So **663 of 1307 (50.7%)** is the reachable-surface ceiling. The previous revision of this section published 418 of 920 (45.4%), and before that 402 of 863 (46.6%) and 389 of 455 (77%) — the word *share* has been stable across recent censuses. Three headers have been added since (`fire_coro.h`, `fire_metal.h`, `fire_cuda.h`), `fire_runtime.h` alone grew by 115 entry points, and `fire_coro.h` going from zero to 7 is why the header count was 13 rather than 12; `fire_compiler_rt.h` makes it 14.
 
 **Every figure in that table is read out of the document by
 `test_formal_doc_truth.py`, in both directions**, because a census published in
@@ -538,14 +538,14 @@ refused, and the refusal now names the *type* mismatch rather than a prefix.
 
 | | arm64 | x86_64 |
 |---|---|---|
-| word-shaped entry points (`runtime_abi`) | 662 | 662 |
+| word-shaped entry points (`runtime_abi`) | 663 | 663 |
 | …of which the runtime dylib actually **exports** | 564 | 565 |
 | …reachable with no heap handle the formal path cannot obtain | **482** | **482** |
 
 So the honest statement of the surface is **482 word-shaped calls are callable
 from a formal image today**, not the "0" this document published when the phase
-was written, and not the 662 of §2.2. The two gaps between the
-662 of the row above and 482 are
+was written, and not the 663 of §2.2. The two gaps between the
+663 of the row above and 482 are
 both deliberate and both named:
 
 - **82 of the 564** the library exports take a `void *` parameter the
@@ -553,7 +553,7 @@ both deliberate and both named:
   only the heap could have produced. (One of them,
   `KGEN_CompilerRT_GetArgV`, takes the address of a two-word frame and is
   callable; the count is by signature.) That is phase 6's work, not a bug.
-- **98 of the 662** the dylib does not export at all, because
+- **99 of the 663** the dylib does not export at all, because
   `runtime_dylib` links `runtime_units(arch, None)` — the core runtime, the
   coroutine runtime and the async scheduler — and not the OPTIONAL units
   (sqlite 20, ncurses 18, ssl 13, zlib 6, metal 5, cuda 5 of their word-shaped
@@ -1382,7 +1382,7 @@ site. **Trap:** proving it for a concrete `n` and generalising by hand.
 **[3] per-export contracts.** Phase 4 proper. `export_result_spec` is an
 obligation and `dylib_export_contract_of_spec` is proved, so a caller's theorem
 now consumes a contract instead of asserting one — but no real *spec* exists
-yet for any actual export. **662 of 1306** entry points are word-in/word-out
+yet for any actual export. **663 of 1307** entry points are word-in/word-out
 (§2.2) and **482** of them are callable from a formal image today (§6 phase 2),
 so there is a callable surface with no contracts on it, which is the state phase
 4 exists to end. Start with the

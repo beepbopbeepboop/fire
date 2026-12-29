@@ -8190,6 +8190,12 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                     and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
                     and node.func.obj.name in _sib) \
         or (_bare is not None and _bare in _sib and not _bare_self)
+    # Python's `next` is the builtin, never the Mojo stdlib's generic: an
+    # instantiation over a boxed receiver names a `next_*` nothing defines.
+    if (_bare == 'next' and gimple_ctypes.is_python_source(gen)
+            and not gen._locally_binds_name('next')
+            and _bare not in gen.imported_symbols):
+        _gen = False
     if (_gen and _bare == 'next' and 1 <= len(node.args) <= 2
             and not gen._locally_binds_name('next')
             and _bare not in gen.imported_symbols

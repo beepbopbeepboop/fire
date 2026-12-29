@@ -1157,8 +1157,9 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         expr_str = gen._intern_string(gimple_ctypes._c_escape(expr_text))
         
         # Conversion character
-        conv_char = conv if conv else '\0'
-        conv_val = gen._new_val('char', str(ord(conv_char)))
+        # Not `ord(conv or '\0')`: the compiled compiler's strings end at
+        # NUL, and `ord` of that empty one is not 0.
+        conv_val = gen._new_val('char', str(ord(conv)) if conv else '0')
         
         # Format spec
         if '{' in spec:
