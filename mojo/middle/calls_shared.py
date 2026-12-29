@@ -1197,9 +1197,10 @@ def _slot_param_names(chosen: dict) -> list:
     _names = [_as_str(_n) for _n in (chosen.get('param_names') or [])]
     if not chosen.get('has_varargs'):
         return _names
-    _pre = chosen.get('pre_star_count')
-    if _pre is None:
-        return _names
+    # Subscripted, with no `is None` test: `has_varargs` implies a recorded
+    # index, and the usual index is 0 (`def f(self, *nodes)`), which a
+    # compiled `.get(...) is None` cannot tell from a missing one.
+    _pre: int = chosen['pre_star_count']
     return _names[:_pre] + ['*'] + _names[_pre:]
 
 

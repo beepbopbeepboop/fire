@@ -3720,7 +3720,13 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
             gen._rt_void('mojo_set_add_str', [sp, _elv])
         else:
             _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
-            gen._rt_void('mojo_set_add_int', [sp, _elv])
+            # Unrecorded element kind: the word may be a string (the
+            # updated set and its source are both erased words), and
+            # `add_int` would file its ADDRESS where no lookup finds it.
+            _addfn = 'mojo_set_add_int'
+            if not _elem or gimple_ctypes.TypeLattice.is_word(_as_str(_elem)):
+                _addfn = 'mojo_set_add_word'
+            gen._rt_void(_addfn, [sp, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_loop_after, False)
 
     # A statically MojoList*/MojoSet*-typed argument can NEVER be a
@@ -11231,7 +11237,11 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             gen._rt_void('mojo_set_add_str', [ov, _elv])
         else:
             _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
-            gen._rt_void('mojo_set_add_int', [ov, _elv])
+            # See `_lmc_word_update`: a word of unknown kind may be a string.
+            _addfn = 'mojo_set_add_int'
+            if not _elem or gimple_ctypes.TypeLattice.is_word(_as_str(_elem)):
+                _addfn = 'mojo_set_add_word'
+            gen._rt_void(_addfn, [ov, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_after, False)
         return _mutator_none_value(gen)
     if method == 'add' and args:

@@ -17068,7 +17068,8 @@ def _gmh_is_noncontainer_arg(self, a, caller_name, st):
         # really a SET (`mojo_set_contains` is the correct arm). Reading the
         # indexed word directly keeps the membership dispatch (`mojo_in_
         # dispatch_str`, the same lowering the old `.get(..., ())` produced).
-        if _cn in _csl:
+        # Only a NAME can be a proven local; `-x`, say, is not one.
+        if _cn in _csl and isinstance(a, gimple_ctypes.IdentExpr):
             return _as_str(a.name) in _csl[_cn]
         return False
     return (gimple_ctypes.TypeLattice.is_c_int(_st) or gimple_ctypes.TypeLattice.is_cpp_bool(_st))

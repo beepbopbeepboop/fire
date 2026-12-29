@@ -129,6 +129,25 @@ static int fre_escape_char(int c) {
                  case 'v': return '\v'; case 'a': return '\a'; case '0': return 0; default: return c; }
 }
 
+/* The character an escape names, `ps->p` standing just past the backslash and
+ * the letter `e`. `\xHH`, `\uHHHH` and `\UHHHHHHHH` take exactly that many hex
+ * digits, as in CPython: read as a literal `x`, the pattern `\x00` matched the
+ * three characters "x00" instead of a NUL. */
+static int fre_escape_at(FreParser *ps, int e) {
+    int want = e == 'x' ? 2 : e == 'u' ? 4 : e == 'U' ? 8 : 0;
+    if (!want) return fre_escape_char(e);
+    unsigned v = 0;
+    for (int i = 0; i < want; i++) {
+        int h = ps->p < ps->end ? (unsigned char)*ps->p : 0;
+        int d = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
+        if (d < 0) { fre_fail(ps, "incomplete escape"); return 0; }
+        v = v * 16 + (unsigned)d;
+        ps->p++;
+    }
+    if (v > 0x10FFFF) { fre_fail(ps, "bad escape"); return 0; }
+    return (int)v;
+}
+
 static FreNode *fre_parse_alt(FreParser *ps);
 
 static FreNode *fre_parse_set(FreParser *ps) {
@@ -145,12 +164,12 @@ static FreNode *fre_parse_set(FreParser *ps) {
         if (*ps->p == '\\' && ps->p + 1 < ps->end) {
             char e = ps->p[1];
             if (strchr("dwsDWS", e)) { fre_class_add(&ps->pg->sets[si], e); ps->p += 2; continue; }
-            lo = fre_escape_char(e); ps->p += 2;
+            ps->p += 2; lo = fre_escape_at(ps, e);
         } else { lo = fre_utf8_dec(ps->p, ps->end, &len); ps->p += len; }
         int hi = lo;
         if (ps->p + 1 < ps->end && *ps->p == '-' && ps->p[1] != ']') {
             ps->p++;
-            if (*ps->p == '\\' && ps->p + 1 < ps->end) { hi = fre_escape_char(ps->p[1]); ps->p += 2; }
+            if (*ps->p == '\\' && ps->p + 1 < ps->end) { char he = ps->p[1]; ps->p += 2; hi = fre_escape_at(ps, he); }
             else { hi = fre_utf8_dec(ps->p, ps->end, &len); ps->p += len; }
             if (hi < lo) { fre_fail(ps, "bad character range"); return n; }
         }
@@ -265,7 +284,7 @@ static FreNode *fre_parse_atom(FreParser *ps) {
         if (e == 'A') { n = fre_node(ps, FN_ASSERT); n->a = FO_BOS; return n; }
         if (e == 'Z' || e == 'z') { n = fre_node(ps, FN_ASSERT); n->a = FO_EOS; return n; }
         if (e >= '1' && e <= '9') { n = fre_node(ps, FN_BACKREF); n->a = e - '0'; return n; }
-        n = fre_node(ps, FN_CHAR); n->a = fre_escape_char(e); return n;
+        n = fre_node(ps, FN_CHAR); n->a = fre_escape_at(ps, e); return n;
     }
     default: {
         n = fre_node(ps, FN_CHAR);
