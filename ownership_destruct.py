@@ -303,7 +303,8 @@ def _is_fresh_bytes_expr(node, str_params, funcs, str_locals=None, recv_struct=N
     return False
 
 
-def _is_fresh_returning_call(node, funcs, methods, structs, chain: list, str_fields=None) -> bool:
+def _is_fresh_returning_call(node, funcs, methods, structs, chain: list, str_fields=None,
+                             proved: dict = None) -> bool:
     """True iff `node` is a call to a plain identifier-named function in the
     `funcs` table that `_analyze_returns_fresh` itself proves fresh-returning
     (every path returning a display / fresh-string / fresh-bytes value, or
@@ -334,6 +335,15 @@ def _is_fresh_returning_call(node, funcs, methods, structs, chain: list, str_fie
         a field, and a closure capturing the returned local all decline the
         wrapper too. An identity callee (`return l`) therefore launders
         nothing.
+
+    `proved` caches the callee's verdict ('1' or '0'), and
+    `_summarize_params` its summaries, for one pass over one
+    `funcs`/`structs` table. The analysis starts from fresh facts, so the
+    verdict depends only on the callee and on the chain -- and of the chain
+    only on which names it holds and how long it is, which is the key.
+    Without it every assignment from a call re-analysed the callee, and every
+    call site inside that re-analysed the next one: exponential in the chain
+    depth (mojo/middle/comptime.py took four minutes here).
     """
     if not isinstance(node, N.CallExpr):
         return False
@@ -345,7 +355,17 @@ def _is_fresh_returning_call(node, funcs, methods, structs, chain: list, str_fie
     if not funcs or _nm not in funcs:
         return False
     _callee = funcs[_nm]
-    return _analyze_returns_fresh(_callee, funcs, methods, structs, chain, str_fields)
+    if proved is None:
+        return _analyze_returns_fresh(_callee, funcs, methods, structs, chain, str_fields)
+    # `str_fields` is either the pass's table or empty (a summary scan's), and
+    # the two can prove different things about an `.encode()`.
+    _key = ('F|' + _nm + '|' + ('1' if str_fields else '0') + '|' + str(len(chain)) + '|'
+            + '|'.join(sorted(chain)))
+    if _key in proved:
+        return proved[_key] == '1'
+    _fresh = _analyze_returns_fresh(_callee, funcs, methods, structs, chain, str_fields, proved)
+    proved[_key] = '1' if _fresh else '0'
+    return _fresh
 
 
 def _target_ident_names(tgt, out: list) -> None:
@@ -716,6 +736,8 @@ class _FuncFacts:
         self.str_locals: dict[str, bool] = {}
         self.recv_struct: dict[str, str] = {}
         self.str_fields: dict = {}
+        # The pass's verdict cache (see `_is_fresh_returning_call`), or None.
+        self.proved = None
         # Chain of `analyze_returns_fresh` callees currently being proved
         # fresh for THIS function (names, innermost last; empty outside an
         # `analyze_returns_fresh` scan). A transitive fresh-returning call
@@ -833,7 +855,8 @@ def _resolve_callee(func, funcs, methods):
     return None
 
 
-def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, structs=None, fresh_chain=None) -> str:
+def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, structs=None, fresh_chain=None,
+                      proved: dict = None) -> str:
     """'|'-joined names of `callee`'s parameters that PROVABLY do not escape
     it, by the same escape rules this module applies to a local: analysing
     the callee's own body with its parameters treated as ordinary names, a
@@ -868,6 +891,20 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     if callee.is_async or callee.is_generator or callee.decorators:
         memo[key] = ''
         return ''
+    # `memo` lives as long as one scan's facts, and every
+    # `_analyze_returns_fresh` starts new ones, so without a pass-wide cache the
+    # same callee was summarised again for each. `proved` is that cache (see
+    # `_is_fresh_returning_call`). Keyed by the node, not the name (two structs'
+    # `__init__`s share a name), and by the two chains that bound the answer.
+    _ckey = ''
+    if proved is not None:
+        _chain_now = fresh_chain or []
+        _ckey = ('S|' + str(id(callee)) + '|' + '|'.join(visiting) + '|'
+                 + str(len(_chain_now)) + '|' + '|'.join(sorted(_chain_now)))
+        if _ckey in proved:
+            _known = _as_str(proved[_ckey])
+            memo[key] = _known
+            return _known
     sub = _FuncFacts()
     sub.memo = memo
     sub.visiting = visiting + [key]
@@ -880,6 +917,7 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     # measured). One accumulated chain bounds the pair together.
     sub.fresh_chain = (fresh_chain or []) + [key]
     sub.structs = structs or {}
+    sub.proved = proved
     _prescan_struct_binds(callee.body, sub)
     for stmt in callee.body:
         _scan_stmt(stmt, sub, funcs, methods)
@@ -889,6 +927,8 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
         if p not in sub.disqualified and key_views_consumed(callee.body, p):
             out = out + p + '|'
     memo[key] = out
+    if proved is not None:
+        proved[_ckey] = out
     return out
 
 
@@ -942,7 +982,8 @@ def _scan_operand(op, read_only_position: bool, facts: _FuncFacts, funcs, method
 
 
 def _param_is_nonescaping(callee, pname: str, funcs, methods, facts: _FuncFacts) -> bool:
-    summary = _summarize_params(callee, funcs, methods, facts.memo, facts.visiting, facts.structs, facts.fresh_chain)
+    summary = _summarize_params(callee, funcs, methods, facts.memo, facts.visiting, facts.structs, facts.fresh_chain,
+                                facts.proved)
     return pname in summary.split('|')
 
 
@@ -1267,7 +1308,8 @@ def _scan_stmt(stmt, facts: _FuncFacts, funcs, methods):
                                _is_constructor_expr(value) or _is_fresh_string_expr(value)
                                or _is_fresh_bytes_expr(value, facts.str_params, funcs, facts.str_locals, facts.recv_struct, facts.str_fields)
                                or _is_fresh_returning_call(value, funcs, methods,
-                                                           facts.structs, facts.fresh_chain, facts.str_fields))
+                                                           facts.structs, facts.fresh_chain, facts.str_fields,
+                                                           facts.proved))
             _scan_expr(value, facts, funcs, methods)
         else:
             # Non-identifier target (subscript/member): its RHS is now
@@ -1644,6 +1686,7 @@ def _scan_function(fn: N.FunctionDef, funcs, methods, structs=None) -> _FuncFact
     docstring gives — an untyped receiver makes `facts.note_assign(...)`
     an auto-stubbed no-op."""
     facts = _FuncFacts()
+    facts.proved = {}
     facts.structs = structs or {}
     _prescan_struct_binds(fn.body, facts)
     for pname, _ in fn.params:
@@ -1929,11 +1972,17 @@ def _nested_capture_names(node) -> tuple:
     return complete, names
 
 
-def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None, str_fields=None) -> bool:
-    return _analyze_returns_fresh(fn, funcs, methods, structs, [], str_fields)
+def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None, str_fields=None,
+                          proved: dict = None) -> bool:
+    """`proved`: a dict the caller keeps for one pass over one table (see
+    `_is_fresh_returning_call`)."""
+    if proved is None:
+        proved = {}
+    return _analyze_returns_fresh(fn, funcs, methods, structs, [], str_fields, proved)
 
 
-def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: list, str_fields=None) -> bool:
+def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: list, str_fields=None,
+                           proved: dict = None) -> bool:
     """True iff EVERY call to `fn` provably returns a brand-new container that
     nothing else references, so the caller may own it (and free it).
 
@@ -1985,6 +2034,7 @@ def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: li
     facts = _FuncFacts()
     facts.allow_return = True
     facts.fresh_chain = _chain
+    facts.proved = proved
     facts.structs = structs or {}
     _prescan_struct_binds(fn.body, facts)
     for pname, _ in fn.params:
@@ -2018,7 +2068,7 @@ def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: li
             return False
         if (_is_constructor_expr(v) or _is_fresh_string_expr(v)
                 or _is_fresh_bytes_expr(v, facts.str_params, funcs, facts.str_locals, facts.recv_struct, facts.str_fields)
-                or _is_fresh_returning_call(v, funcs, methods, structs, _chain, facts.str_fields)):
+                or _is_fresh_returning_call(v, funcs, methods, structs, _chain, facts.str_fields, proved)):
             # An encode() receiver local (or struct-receiver local) must be
             # definitely assigned wherever this return runs, exactly like a
             # bare-returned local below: parameters are always assigned, so

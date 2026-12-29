@@ -90,7 +90,7 @@ static _GcRoot  *_gc_roots;
 static size_t    _gc_nroots, _gc_caproots;
 
 static inline size_t _gc_home(uintptr_t p) {
-    return (size_t)(((uint64_t)(p >> 4) * 0x9E3779B97F4A7C15ull) >> _gc_shift);
+    return (size_t)(_addr_hash((uint64_t)(p >> 4)) >> _gc_shift);
 }
 
 static void _gc_tab_alloc(size_t cap) {
@@ -459,6 +459,7 @@ static void _gc_collect(void) {
     }
     for (int i = 0; i < _gc_nweak; i++)
         if (_gc_weak_sweep[i]) _gc_weak_sweep[i]();
+    _bigstr_forget(0);
     if (_gc_sorted) { (free)(_gc_sorted); _gc_sorted = 0; }
     if (_gc_dir) { (free)(_gc_dir); _gc_dir = 0; _gc_ndir = 0; }
 
@@ -636,6 +637,7 @@ void *mojo_gc_calloc(size_t count, size_t size) {
 void *mojo_gc_realloc(void *p, size_t n) {
     if (!p) return _gc_malloc_flags(n, 0);
     _gc_before_alloc(n);
+    _bigstr_forget(p);
     _GcEnt *e = _gc_find((uintptr_t)p);
     uint64_t flags = e ? (e->meta & ~_GC_SIZE_MASK & ~_GC_F_MARK) : 0;
     size_t osz = e ? (size_t)(e->meta & _GC_SIZE_MASK) : 0;
@@ -652,6 +654,7 @@ void *mojo_gc_realloc(void *p, size_t n) {
 
 void mojo_gc_free(void *p) {
     if (!p) return;
+    _bigstr_forget(p);
     _GcEnt *e = _gc_state == 1 ? _gc_find((uintptr_t)p) : 0;
     if (e) _gc_note_returned((size_t)(e->meta & _GC_SIZE_MASK));
     _gc_take((uintptr_t)p);
