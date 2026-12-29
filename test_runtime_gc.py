@@ -181,7 +181,24 @@ int main(void) {
 }
 '''
 
+KINDS = r'''
+int main(void) {
+    for (int i = 0; i < 400000; i++) {             /* one short-lived described list each */
+        MojoList *l = mojo_list_new();
+        mojo_list_append_str(l, "x");
+        if (i % 2000 == 1999) mojo_gc_collect_now();
+    }
+    if (_reg_kinds.cap > (1u << 15)) {
+        printf("FAIL kinds table has %llu rows for ~2000 live lists\n", (unsigned long long)_reg_kinds.cap);
+        return 1;
+    }
+    printf("OK\n");
+    return 0;
+}
+'''
+
 CASES = [
+    ('the kinds table is sized by the live lists, not by every list that ever had a row', {'MOJO_GC': '1'}, KINDS),
     ('unreachable freed, reachable kept', {'MOJO_GC': '1'}, KEPT),
     ('a cycle is freed; a block reachable only through a block is kept', {'MOJO_GC': '1'}, CYCLE),
     ('strdup blocks are not scanned', {'MOJO_GC': '1'}, NOSCAN),
