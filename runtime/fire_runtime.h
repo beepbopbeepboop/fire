@@ -2587,6 +2587,12 @@ double      mojo_dict_pop_double_kw(MojoDict *d, int64_t kw, double dflt);
  * miss-raise (an integer key's miss raises `KeyError: <decimal>`, CPython's
  * own spelling for `{}.pop(5)`). */
 int64_t     mojo_dict_pop_boxed_raise_kw(MojoDict *d, int64_t kw);
+/* The `_kw` twins of the raising TYPED pop family: the raw slot word on a hit
+ * (the typed convention -- no box), the same three key kinds, the miss
+ * raising. */
+int64_t     mojo_dict_pop_int_raise_kw(MojoDict *d, int64_t kw);
+char       *mojo_dict_pop_str_raise_kw(MojoDict *d, int64_t kw);
+double      mojo_dict_pop_double_raise_kw(MojoDict *d, int64_t kw);
 /* The `_kw` twin of `mojo_dict_del_item`, with the same three key kinds every
  * other twin here dispatches on (see `_kw_kind`). */
 void        mojo_dict_del_item_kw(MojoDict *d, int64_t kw);
@@ -2787,6 +2793,23 @@ int64_t     mojo_dict_pop_none_key_boxed(MojoDict *d);
 int64_t     mojo_dict_pop_boxed_raise(MojoDict *d, char *key);
 int64_t     mojo_dict_pop_bytes_boxed_raise(MojoDict *d, MojoBytes *key);
 int64_t     mojo_dict_pop_none_key_boxed_raise(MojoDict *d);
+/* `d.pop(key)` with NO default over the TYPED value domains: the miss raises
+ * the real catchable KeyError (CPython's no-default pop is an error, not the
+ * domain's absent value -- the defaulted spellings above answer their `dflt`,
+ * which the codegen used to pad with the domain's own zero), and the hit
+ * answers the SAME raw slot word the defaulted spelling answers, so nothing a
+ * program that always hits sees changes. Three value domains over each of the
+ * three key domains; a container- or struct-valued dict rides the `_int`
+ * spelling. See the C definition's comment. */
+int64_t     mojo_dict_pop_int_raise(MojoDict *d, char *key);
+char       *mojo_dict_pop_str_raise(MojoDict *d, char *key);
+double      mojo_dict_pop_double_raise(MojoDict *d, char *key);
+int64_t     mojo_dict_pop_bytes_int_raise(MojoDict *d, MojoBytes *key);
+char       *mojo_dict_pop_bytes_str_raise(MojoDict *d, MojoBytes *key);
+double      mojo_dict_pop_bytes_double_raise(MojoDict *d, MojoBytes *key);
+int64_t     mojo_dict_pop_none_key_int_raise(MojoDict *d);
+char       *mojo_dict_pop_none_key_str_raise(MojoDict *d);
+double      mojo_dict_pop_none_key_double_raise(MojoDict *d);
 /* `del d[k]` is CPython's item deletion, not `pop`: an ABSENT key raises the
  * same catchable KeyError `mojo_dict_subscript_*` raises, and a frozen dict
  * raises the item-deletion TypeError. Lowering it to `mojo_dict_pop_int(...,
