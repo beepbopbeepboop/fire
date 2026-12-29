@@ -2593,9 +2593,14 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
         # box) was False and only the integer 0 counted — `containers/18`
         # printed 1 for five falsy entries, and `containers/36`'s
         # `sum(1 for v in d.values() if not v)` one short.
+        # A word that HOLDS a recorded container (`caps = set(...)` then
+        # `caps = sorted(x)`, one int64_t local for both) is tested by its
+        # length, as `if caps:` already does; `word == 0` called an empty list
+        # truthy, so `not caps` was False.
         if (ot in gen._CONTAINER_LEN_FN or gimple_ctypes.TypeLattice.is_cstr(ot)
                 or ginf.struct_truth_dunder(gen, ot)
                 or (gimple_ctypes.TypeLattice.is_word(ot) and (
+                    _as_str(gen._actual_types.get(ov, '')) in gen._CONTAINER_LEN_FN or
                     gen._word_is_dyn(ov) or ov in gen._dyn_word_locals
                     or ov in gen._cur_untyped_params
                     or ov in gen._capture_word_reads

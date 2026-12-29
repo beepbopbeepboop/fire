@@ -4117,6 +4117,10 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
                 continue
             if id(ident) in bare_elem_ids and _resolved in hole_only:
                 continue
+            # `yield name in text`: the slot is a bool whatever the operands
+            # are, so a param no call site could type crosses no yield ABI.
+            if _resolved in hole_only and _cm_as_str(_yield_kind(n.value)) == 'b':
+                continue
             out.add(_cm_as_str(_resolved))
     return out
 
@@ -9842,6 +9846,8 @@ def _collect_scoped_inner_gens(body: list) -> list:
                 if getattr(e, 'is_generator', False) and not getattr(e, 'is_async', False):
                     out.append((lst, ix, e, path + [(lst, ix)]))
                 continue
+            if isinstance(e, N.StructDef):
+                continue        # a class's methods are not this scope's defs
             if _is_node(e):
                 _visit_node(e, path + [(lst, ix)])
 
@@ -9878,8 +9884,11 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
         (`return gen`); a `for` over what a call through it returns drains the
         handle (`mojo_iter_word`).
 
-    Left alone: a generator that never escapes and that the stack-switch hoist
-    takes (it stays tight, called by name), one with decorators / keyword-only / star
+    A capture-free generator that never escapes moves too when the stack-switch
+    lowering takes it.
+
+    Left alone: a capturing generator that never escapes and that the stack-switch
+    hoist takes (it stays tight, called by name), one with decorators / keyword-only / star
     parameters, one that assigns a `nonlocal`, one that calls an ordinary nested
     helper of the enclosing function, and one reading a name another nested def
     provides."""
@@ -10097,7 +10106,11 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             # (summarize_stats' `iter_optimization_tables`, stored as
             # `Section.part_iter`). A non-escaping capture-free candidate
             # stays with the hoist/nested-claim machinery, as before.
-            if rebound or (not caps and not c['escapes']):
+            # ...unless the stack-switch lowering takes it: the only other
+            # home of a capture-free one is the C++ companion, which a single
+            # `.ci` cannot carry.
+            if rebound or (len(caps) == 0 and not c['escapes']
+                           and not _eligible(c['node'])[0]):
                 del cand[nm]
                 continue
             c['caps'] = caps
