@@ -24677,7 +24677,7 @@ def _scan_body_for_local_field_access(self, _struct_by_name: dict, body, own_str
             _afn = _assigned_member_ctypes.get(_akey)
             if _afn and (gimple_ctypes.TypeLattice.ends_in_star(_afn) or (gimple_ctypes.TypeLattice.is_double(_afn) or gimple_ctypes.TypeLattice.is_c_float(_afn))):
                 _mft = _afn
-            if _mft == 'int' and _boxed_dict_read_value(
+            if gimple_ctypes.TypeLattice.is_c_int(_mft) and _boxed_dict_read_value(
                     _assigned_member_values.get(_akey)) \
                     and gimple_ctypes.TypeLattice.is_int_word(_afn or ''):
                 # The member is assigned a BOXED dict read (`o.m = d.get(k)`
