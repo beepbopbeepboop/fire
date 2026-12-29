@@ -738,7 +738,7 @@ def _conforms_to_name(node):
     return None
 
 
-def _conforms_to_bases(struct_name, bases_map, _memo=None):
+def _conforms_to_bases(struct_name: str, bases_map, _memo=None):
     if _memo is None:
         _memo = {}
     if struct_name in _memo:
