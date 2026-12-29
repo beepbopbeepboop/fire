@@ -18972,14 +18972,14 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                     # (`char *`, `MojoList *`) ending where the function
                     # NAME begins — `safe` — so replace up to the first
                     # occurrence of the name, not just the first token.
-                    # NOT `_m`: the compiled path types a local by its bare
-                    # NAME across the function, and `_m` is a FunctionDef loop
-                    # variable elsewhere in gen_module_impl, so `_m.end()`
-                    # became a call to `FunctionDef_end` (undefined at link).
-                    _rt_match = re.match(r'.*?' + re.escape(safe), signature)
-                    if _rt_match and _rt_match.end() < len(signature):
-                        signature = (_home_ret_hit + ' ' + safe
-                                     + signature[_rt_match.end():])
+                    # `find`, not a match object: compiled, `.end()` here is
+                    # a dynamic call that answers the whole length, and the
+                    # extern lost its parameter list.
+                    _rt_at_name = signature.find(safe)
+                    if _rt_at_name >= 0:
+                        _rt_tail = signature[_rt_at_name + len(safe):]
+                        if _rt_tail:
+                            signature = _home_ret_hit + ' ' + safe + _rt_tail
                 signature = gimple_ctypes.c_client_sanitize_signature_text(signature)
                 # a20n446 (warnings TU): two spellings here are invalid C
                 # in a TU that neither defines the symbol nor typedefs
