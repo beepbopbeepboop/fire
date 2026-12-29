@@ -3045,6 +3045,31 @@ def _lme_mixed_field_value(gen, struct_name: str, member: str, field_type: str,
     return 'int64_t', t
 
 
+def _field_dict_types(gen, struct_name: str, member: str) -> list:
+    """`[value ctype, nested value ctype]` of the dict field `member` of
+    `struct_name`, each '' when unknown."""
+    stored = gen._field_dict_val_types.get(struct_name, {}).get(member)
+    _nested = gen._field_dict_nested_val_types.get(struct_name, {}).get(member)
+    # Cycle-breaker: the pre-digested nested maps above are themselves
+    # `dict[str, dict[str, str]]` and read back as int64_t inside the
+    # self-hosted compiler, so derive the value/nested types straight
+    # from the FLAT `_field_annotations` map (a `dict[str, str]`,
+    # intact under self-compile) when they come back empty.
+    # `not`, never `is None`: compiled, a miss is the word 0.
+    if not stored or not _nested:
+        _ann = gen._field_annotations.get(struct_name + '.' + member)
+        if _ann:
+            if not stored:
+                _av = gen._annotation_dict_val_type(_ann)
+                if _av:
+                    stored = _av
+            if not _nested:
+                _an = gen._annotation_dict_nested_val_type(_ann)
+                if _an:
+                    _nested = _an
+    return [stored or '', _nested or '']
+
+
 def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tuple[str, str]:
     """`x.field` where `x` is a struct instance and the field is in its map: loads the field through its pointer (guarded by the instance's presence bit for a minted field) and carries the field's element and nested-container kinds onto the temp.
 
@@ -3183,25 +3208,9 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
         if stored:
             _elem_put(gen, t, stored)
     elif gimple_ctypes.TypeLattice.is_dict(field_type):
-        stored = gen._field_dict_val_types.get(struct_name, {}).get(node.member)
-        _nested = gen._field_dict_nested_val_types.get(struct_name, {}).get(node.member)
-        # Cycle-breaker: the pre-digested nested maps above are themselves
-        # `dict[str, dict[str, str]]` and read back as int64_t inside the
-        # self-hosted compiler, so derive the value/nested types straight
-        # from the FLAT `_field_annotations` map (a `dict[str, str]`,
-        # intact under self-compile) when they come back empty.
-        # `not`, never `is None`: compiled, a miss is the word 0.
-        if not stored or not _nested:
-            _ann = gen._field_annotations.get(struct_name + '.' + node.member)
-            if _ann:
-                if not stored:
-                    _av = gen._annotation_dict_val_type(_ann)
-                    if _av:
-                        stored = _av
-                if not _nested:
-                    _an = gen._annotation_dict_nested_val_type(_ann)
-                    if _an:
-                        _nested = _an
+        _dict_types = _field_dict_types(gen, struct_name, node.member)
+        stored = _dict_types[0]
+        _nested = _dict_types[1]
         if stored:
             gen._dict_val_types[t] = stored
         elif node.member in gen._dict_val_types:
@@ -3621,10 +3630,11 @@ def _lme_param_struct_field(gen, node, ot: str, ov) -> tuple[str, str]:
         if dict_stored:
             gen._dict_val_types[t] = dict_stored
     elif gimple_ctypes.TypeLattice.is_dict(field_type):
-        dict_stored = gen._field_dict_val_types.get(_pst, {}).get(node.member)
+        _dict_types = _field_dict_types(gen, _pst, node.member)
+        dict_stored = _dict_types[0]
         if dict_stored:
             gen._dict_val_types[t] = dict_stored
-        _nested_p = gen._field_dict_nested_val_types.get(_pst, {}).get(node.member)
+        _nested_p = _dict_types[1]
         if _nested_p:
             gen._dict_nested_val_types[t] = _nested_p
     elif gimple_ctypes.TypeLattice.is_set(field_type):
