@@ -25594,6 +25594,10 @@ def _gmp_seed_constant_bindings_from_stmts(self, stmts: list) -> None:
                 # dynamic path instead.
                 if isinstance(_tlv, (list, dict, set)):
                     continue
+                # Nor a zero: self-built, `_eval_const`'s 0 reads as its None
+                # and is never recorded, so the global is read instead.
+                if isinstance(_tlv, int) and _tlv == 0:
+                    continue
                 self._comptime_vals[_tl_name] = _tlv
 
 
