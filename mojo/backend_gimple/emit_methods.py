@@ -9667,7 +9667,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
             and _dflt_given and _pop_tagged_ok(dflt_ty)
             and (val_mixed or dflt_is_none or gen._word_may_be_box(dflt_val)
-                 or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty))):
+                 or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty)
+                 or not gen._dict_val_is_known(ov))):
         # `gen._word_may_be_box(dflt_val)`: a default arriving as a boxed
         # word (a `= None` parameter's box) must ride the tagged spelling
         # too — the typed branch below runs it through `_to_int64`, which
@@ -9682,7 +9683,15 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         gen._word_mark_boxed(_pt)
         gen._word_mark_tagged(_pt)
         gen._word_mark_dyn(_pt)
-        _mark_int_dict_read(gen, ov, val_type, _pt)
+        # The tagged/boxed convention: a bare 0 in such a word is a STORED
+        # value or the answered default, never None -- a stored None is
+        # answered by the shared box and `is None` asks the box's kind
+        # (`_lbt_is_int_dict_read`). Mark unconditionally, known value
+        # domain or not: an unknown-domain slot may hold a None box, whose
+        # raw word IS 0, and the typed read's known-domain gate would leave
+        # that unmarked (the conflation this arm exists to avoid). Mirrors
+        # the boxed-get arm in `_ldm_get_lookup`.
+        gen._word_mark_int_read(_pt)
         return 'int64_t', _pt
     if val_known and not _tagged_ok and not dflt_is_none and _dflt_given \
             and _dict_val_domain(val_type) != _dict_val_domain(dflt_ty):
