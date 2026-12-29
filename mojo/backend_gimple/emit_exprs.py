@@ -12338,7 +12338,9 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
     # `MojoBytes *`).
     parts = _parse_percent_template(fmt_bytes)
 
-    def _lit_bytes(text):
+    def _lit_bytes(text: str):
+        # Annotated: inferred from `_part.text` alone this was a list, so the
+        # self-hosted compiler emitted every literal chunk empty.
         # Explicit accumulation loop, NOT `''.join(<genexpr>)` — see
         # `_lower_StringLiteral`'s identical fix above for why.
         body = ''
@@ -12399,7 +12401,7 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
         if _part.kind == 'lit':
             if not _part.text:
                 continue
-            part_val = _lit_bytes(_part.text)
+            part_val = _lit_bytes(_as_str(_part.text))
         else:
             # `dyn` is 0 for every spec that reaches here except a `%c`
             # (the guard above returned otherwise); a `%c`'s `*` operands
