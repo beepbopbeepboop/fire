@@ -4790,7 +4790,7 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
                     if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
                         break
                     _t = _namedtuple_arg_type(_a)
-                    if _t is not None and _ai < len(fields) and kinds[_ai] is None:
+                    if _t and _ai < len(fields) and not kinds[_ai]:
                         kinds[_ai] = _t
                 for _kwi in range(len(call.kwargs or [])):
                     _kwp = call.kwargs[_kwi]
@@ -4800,7 +4800,7 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
                     if _kidx < 0:
                         continue
                     _t = _namedtuple_arg_type(_kwp[1])
-                    if _t is not None and kinds[_kidx] is None:
+                    if _t and not kinds[_kidx]:
                         kinds[_kidx] = _t
             return
         # Positional slots first, then keywords by NAME — `namedtuple` is
@@ -4827,7 +4827,7 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
             a = _kwp[1]
             kn = kw if isinstance(kw, str) else getattr(kw, 'name', None)
             _ki = _field_index(kn)
-            if _ki < 0 or slots[_ki] is not None:
+            if _ki < 0 or slots[_ki]:
                 raise RuntimeError(
                     f'cannot compile module: {what} {name} with keyword {kn!r}, '
                     f'which is not one of its {len(fields)} fields or is given '
@@ -4837,7 +4837,7 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
             slots[_ki] = a
         _unfilled = False
         for _si in range(len(slots)):
-            if slots[_si] is None:
+            if not slots[_si]:
                 _unfilled = True
         if _unfilled:
             raise RuntimeError(
@@ -4847,13 +4847,15 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
                 'given (bug:COMPILE_FAIL_collections___init__)')
         for i, a in enumerate(slots):
             t = _namedtuple_arg_type(a)
-            if t is None:
+            if not t:
                 # Not a literal: the field keeps the kind-neutral word (see
                 # this function's docstring). A field that IS typed by some
                 # other site's literal keeps that answer — a literal is a fact
                 # about the value, an opaque expression is not.
                 continue
-            if kinds[i] is None:
+            # Truthiness: an unfilled slot of `[None] * n` is the word 0
+            # compiled, which `is None` does not match.
+            if not kinds[i]:
                 kinds[i] = t
             elif kinds[i] != t:
                 raise RuntimeError(
