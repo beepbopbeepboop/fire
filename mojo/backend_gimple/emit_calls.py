@@ -7332,7 +7332,7 @@ def _lower_write_sequence_to(gen, node: gimple_ctypes.CallExpr):
         if _as_str(_kn) not in order:
             return None
         given[_as_str(_kn)] = _kexpr
-    if gen._quick_type(node.args[0]) != 'int64_t':
+    if not gimple_ctypes.TypeLattice.is_word(gen._quick_type(node.args[0])):
         return None
     wt, wv = gen.lower_expr(node.args[0])
     ft, fv = gen.lower_expr(node.args[1])

@@ -16584,7 +16584,7 @@ def _comptime_call_probe(gen, name: str, argvals: list) -> list:
         fn_src = _elab.extract_fn_source(module_src, name)
         # A `str` result is no integer, and running the extracted function
         # (without its module's globals) can crash the compiler.
-        if fn_src and _comptime._comptime_sig_ret(fn_src, name) != 'char *':
+        if fn_src and not gimple_ctypes.TypeLattice.is_cstr(_comptime._comptime_sig_ret(fn_src, name)):
             value = int(_comptime.evaluate(fn_src, name, argvals))
             cache[key] = [1, value]
             return cache[key]
