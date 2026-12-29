@@ -1461,6 +1461,10 @@ def _lie_comptime_val(gen, name: str) -> tuple[str, str] | None:
         if _as_str(name) in getattr(gen, '_comptime_str_names', ()):
             _w = gen._new_val('int64_t', str(_ct))
             return 'char *', gen._cast('char *', _w)
+    # Only the self-hosted compiler gets a 0 here: read out of this mixed
+    # dict it is the None word, which no `isinstance` above accepts.
+    if _ct == 0:
+        return 'int64_t', gen._new_val('int64_t', '0')
     return None
 
 
