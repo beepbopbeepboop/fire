@@ -3222,7 +3222,6 @@ def test_a_disabled_test_is_registered_but_never_runs():
         'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
         'module-globals-compiled', 'nonlocal', 'rthdrscan', 'runtimedylib',
         'sqliteruntime', 'stdlib-dylib', 'stdlib-syntax', 'suite-self-test',
-        'type-string-ratchet',
     ]
     check('disabled: the real registry has no job that is not run',
           sorted(real) == sorted(expected_disabled),
@@ -3454,7 +3453,6 @@ def test_the_disabled_markers_in_the_registry_are_honest():
         'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
         'module-globals-compiled', 'nonlocal', 'rthdrscan', 'runtimedylib',
         'sqliteruntime', 'stdlib-dylib', 'stdlib-syntax', 'suite-self-test',
-        'type-string-ratchet',
     ]
     check('disabled markers: the state the section is written for is stated, '
           'not assumed',
