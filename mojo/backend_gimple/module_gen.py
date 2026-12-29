@@ -11045,7 +11045,7 @@ def _gmp_emit_struct_typedefs(self, stmts: list, imported_stmts: list, parts: li
 
 def _gmp_module_object_accessors(mod_str: str, safe_name: str, globals_list: list,
                                  extra_decls: list = None, extra_arms: list = None,
-                                 own_fallbacks: list = None) -> list[str]:
+                                 own_fallbacks: list = None, mod_path: str = '') -> list[str]:
     """The `sys.modules` half of one module: per-name get/set over its OWN
     globals, and the registration that files them under its module name.
 
@@ -11067,6 +11067,15 @@ def _gmp_module_object_accessors(mod_str: str, safe_name: str, globals_list: lis
 
     `mod_str` is the module's own name (`warnings`); `safe_name` is its C
     spelling; `globals_list` is the module's `(name, c_type, ...)` rows.
+
+    `mod_path` is the module's own source file as this compile resolved it
+    (an absolute path), carried into the registration so the handle's repr
+    spells CPython's ` from '<source path>'` qualifier -- for a compiled
+    module the compile-time source file is the only "loaded from" there ever
+    was (the item-2 remainder of the self-host dump-match gap list). Empty
+    answers `(char *)0`: the repr keeps its unqualified shape, and the
+    runtime's first-non-null-wins rule still lets a later registration that
+    names a real path fill it.
 
     `extra_decls`/`extra_arms` are the from-imported names this module
     re-exports (`_gmp_from_import_accessor_extras`): a name this module
@@ -11156,8 +11165,18 @@ def _gmp_module_object_accessors(mod_str: str, safe_name: str, globals_list: lis
     set_lines.append('}')
     lines = list(extra_decls or []) + get_lines + set_lines
     lines.append('static void _mojo_moduleattr_register_' + safe_name + ' (void) {')
+    if mod_path:
+        # A FILESYSTEM path, not a Mojo literal: escape the two characters
+        # that cannot ride raw inside a C string (a backslash in a path is
+        # legal on POSIX). `_c_escape` is for source-literal bodies -- it
+        # passes `\n`-style sequences through unchanged -- so it is the wrong
+        # tool for a path that may genuinely contain a backslash.
+        _path_arg = '"' + mod_path.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    else:
+        _path_arg = '(char *)0'
     lines.append('  mojo_register_module_object("' + _c_escape(mod_str)
-                 + '", _mojo_moduleattr_get_' + safe_name
+                 + '", ' + _path_arg
+                 + ', _mojo_moduleattr_get_' + safe_name
                  + ', _mojo_moduleattr_set_' + safe_name + ');')
     lines.append('}')
     # A load-time constructor so an INLINE build (no per-module toplevel
@@ -15899,6 +15918,15 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # callee must keep the tagged word instead of unboxing it (funcs/34).
     self._param_callback_kind: dict[str, set] = ginf.callback_kind_param_names(
         self, all_functions, module_stmts)
+    # Function VALUES whose single callee this compile can prove
+    # (`infra_infer.monomorphic_func_value_bindings`): a call through such a
+    # value carries the bound callee's return facts, the marks a direct call
+    # to it carries (the indirect-call callee name of the selfhost-
+    # workarounds doc's item-5 remainder). Nested dict, enclosing function
+    # then value name; read by `emit_calls._bound_func_callee` at the
+    # fnptr-call result marking.
+    self._bound_func_values: dict = ginf.monomorphic_func_value_bindings(
+        module_stmts)
     # The SUBSET of each callee's boxed parameters that is boxed because the
     # body only asks the value's KIND (`param_kind_test_names`): an int
     # argument for one of these must become a kind-'v' box even when it is 0,
@@ -34338,8 +34366,25 @@ def gen_module_impl(self, stmts: list):
         _of_decls, _of_arms = _gmp_own_function_accessor_arms(self, stmts, _mo_own)
         _mo_decls = _mo_decls + _of_decls
         _mo_arms = _mo_arms + _of_arms
+        # The module's own source file as THIS compile resolved it -- the
+        # `#line` filename every world sets before the body emits (the
+        # inline `_compile_imported_module` absolutizes the resolved
+        # candidate; the dylib build and a link-mode unit compile pass their
+        # `path`) -- so the registration carries it and the handle's repr
+        # spells CPython's ` from '<source path>'` qualifier. Empty (a unit
+        # with no file) answers `(char *)0`: the repr keeps its unqualified
+        # shape. `abspath` matches CPython's own `__file__` semantics
+        # (absolute, NOT symlink-resolved -- measured: CPython's module
+        # repr spells the symlinked path as given).
+        _mo_path = ''
+        try:
+            _cf = _as_str(getattr(self, '_current_filename', '') or '')
+            if _cf:
+                _mo_path = os.path.abspath(_cf)
+        except Exception:
+            _mo_path = ''
         _mo_lines = _gmp_module_object_accessors(_mo_obj_name, _mo_obj_safe, globals_list,
-                                                 _mo_decls, _mo_arms, _mo_fbs)
+                                                 _mo_decls, _mo_arms, _mo_fbs, _mo_path)
 
     if len(_mg_list) > 0 or _overflow_here:
         typedef_name = f"_{safe_name}_toplev"

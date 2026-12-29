@@ -11255,7 +11255,7 @@ MojoDict *mojo_environ_dict(void) {
  * registration constructor can run), and a registration overwrites its
  * seed with the live handle. User stores (`sys.modules[name] = m`) land
  * in this same dict, so identity and mutation semantics hold. */
-typedef struct { int64_t magic; char *name; } MojoModuleObj;
+typedef struct { int64_t magic; char *name; char *path; } MojoModuleObj;
 #define MOJO_MODULEOBJ_MAGIC 0x4d4d4f4431LL      /* "MMOD1" */
 static _PtrReg _reg_moduleobj;
 
@@ -11309,8 +11309,19 @@ static MojoDict *_mojo_sys_modules_dict_new(void)
  * the load-time `__attribute__((constructor))` the emitted block carries
  * (the Mach-O aggregator runs a module's toplevel ctor before the
  * registration ctors, so both are needed; the second call only fills in
- * the same function pointers). */
-void mojo_register_module_object(const char *name,
+ * the same function pointers).
+ *
+ * `path` is the module's OWN source file as the compiler resolved it at
+ * build time (the file its statements were compiled from), or NULL when
+ * no source is known (a hand-written registration, a synthesized unit).
+ * It is what `mojo_module_repr` spells CPython's ` from '<source path>'`
+ * qualifier from: for a compiled module the compile-time source file is
+ * the only "loaded from" there ever was, so it is the honest answer.
+ * First non-NULL wins across registrations: the idempotent double call
+ * carries the same path, and the dylib's same-name chain (a package
+ * `__init__` and its namesake submodule) keeps the first file that named
+ * one. */
+void mojo_register_module_object(const char *name, const char *path,
                                  _MojoModuleAttrGet get,
                                  _MojoModuleAttrSet set)
 {
@@ -11331,11 +11342,18 @@ void mojo_register_module_object(const char *name,
         r->handle = (MojoModuleObj *)calloc(1, sizeof *r->handle);
         r->handle->magic = MOJO_MODULEOBJ_MAGIC;
         r->handle->name = r->name;
+        r->handle->path = path ? strdup(path) : 0;
         _pr_add(&_reg_moduleobj, (uint64_t)(uintptr_t)r->handle);
         if (!_mojo_sys_modules_dict)
             _mojo_sys_modules_dict = _mojo_sys_modules_dict_new();
         mojo_dict_set_int(_mojo_sys_modules_dict, r->name,
                           (int64_t)(intptr_t)r->handle);
+    }
+    else if (path && r->handle && !r->handle->path) {
+        /* A later registration that names a source fills the one the
+         * first left unknown (a NULL-path registration first, a real
+         * source compile after). */
+        r->handle->path = strdup(path);
     }
     if ((get && r->get && r->get != get) || (set && r->set && r->set != set)) {
         _MojoModuleGetterChain *prev =
@@ -11381,23 +11399,38 @@ int64_t mojo_module_object(const char *name)
     return (int64_t)(intptr_t)r->handle;
 }
 
-/* A module handle's repr: CPython's `<module 'NAME'>` (the `(frozen)`/path
- * qualifier is CPython's own import machinery's, which this runtime cannot
- * know). A fresh heap string — the release protocol's plain-free arm
+/* A module handle's repr: CPython's `<module 'NAME' from 'PATH'>` when the
+ * registration named the module's source file (the compiler's build-time
+ * resolution — the only "loaded from" a compiled module ever had), and
+ * `<module 'NAME'>` when it did not (a hand-written registration, a
+ * synthesized unit). CPython's `(frozen)`/`(built-in)` qualifiers stay
+ * unspelled: this runtime has no frozen/builtin distinction to read. A
+ * fresh heap string — the release protocol's plain-free arm
  * (`mojo_cstr_or_int_release`) reclaims it: a handle is not a pool block,
  * a box or a registered container. */
 char *mojo_module_repr(int64_t w)
 {
-    const char *mn = ((MojoModuleObj *)(intptr_t)w)->name;
+    MojoModuleObj *m = (MojoModuleObj *)(intptr_t)w;
+    const char *mn = m->name;
     if (!mn) mn = "";
+    const char *mp = m->path;
     size_t nl = strlen(mn);
-    char *out = (char *)malloc(nl + 16);
+    size_t pl = mp ? strlen(mp) : 0;
+    /* "<module 'NAME'>" is 12 bytes with the NUL; " from 'PATH'" adds
+     * 8 + the path (the closing quote of the name is already counted). */
+    char *out = (char *)malloc(12 + nl + (mp ? 8 + pl : 0));
     if (!out) return strdup("<module '?'>");
-    memcpy(out, "<module '", 9);
-    memcpy(out + 9, mn, nl);
-    out[9 + nl] = '\'';
-    out[10 + nl] = '>';
-    out[11 + nl] = 0;
+    size_t i = 0;
+    memcpy(out + i, "<module '", 9); i += 9;
+    memcpy(out + i, mn, nl); i += nl;
+    out[i++] = '\'';
+    if (mp) {
+        memcpy(out + i, " from '", 7); i += 7;
+        memcpy(out + i, mp, pl); i += pl;
+        out[i++] = '\'';
+    }
+    out[i++] = '>';
+    out[i] = 0;
     return out;
 }
 

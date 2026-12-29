@@ -1979,11 +1979,12 @@ def _body_container_elem_seed(gen, stmts, base) -> dict:
     to that subscript AND to a list literal then has no struct/container
     disagreement to see, keeps the list's C type, and stores the node into
     it — and `isinstance(x, Node)` on it answered False through the
-    list-subclass arm (CODEGEN_selfhost_workarounds_hide_compiler_gaps item
-    7: `x = nodes[0]` then `x = [9]` declared `x` the `MojoList *` and the
-    node's `isinstance` was dead). Seeding the body's own container element
-    types makes the subscript resolve to the element, so the conflict is
-    seen and the name is boxed like every other multi-kind pointer."""
+    list-subclass arm (item 7 of the self-host gap list, deleted with its
+    fixes: `x = nodes[0]` then `x = [9]` declared `x` the `MojoList *` and
+    the node's `isinstance` was dead). Seeding the body's own container
+    element types makes the subscript resolve to the element, so the
+    conflict is seen and the name is boxed like every other multi-kind
+    pointer."""
     out: dict = dict(base)
     def _walk(nodes):
         for nd in (nodes or []):
@@ -3154,8 +3155,8 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                         confident_scalars.add(vname)
 
     # Seed this body's container element types so a subscript of a
-    # container-bound local resolves during the scan (item 7 of
-    # CODEGEN_selfhost_workarounds_hide_compiler_gaps: `x = nodes[0]` beside
+    # container-bound local resolves during the scan (item 7 of the
+    # self-host gap list, deleted with its fixes: `x = nodes[0]` beside
     # `x = [..]` saw no struct/container conflict and kept the list's C
     # type). Saved/restored like `var_types` above: the seed is this scan's,
     # never the emission table's.
