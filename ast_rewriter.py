@@ -1243,17 +1243,16 @@ def _field_call_init_false(value):
     for kw in value.kwargs:
         kname = kw[0]
         kval = kw[1]
-        if kname == 'init' and isinstance(kval, BoolLiteral) \
-                and _as_boollit_value(kval) is False:
+        # Truthiness, not `is False`: self-built, a bool read off the node is
+        # a plain word that no identity test against False matches.
+        if kname == 'init' and isinstance(kval, BoolLiteral) and not kval.value:
             return True
     return False
 
 
 def _as_boollit_value(node):
-    v = getattr(node, 'value', None)
-    if v is True or v is False:
-        return v
-    return None
+    """The truth of a BoolLiteral. Not an `is True` test: see above."""
+    return True if getattr(node, 'value', None) else False
 
 
 def _record_dataclass_noninit(stmts):
