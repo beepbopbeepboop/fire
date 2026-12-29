@@ -195,11 +195,28 @@ def default_files():
 _REFUSAL = re.compile(r'compile_to_gimple failed: (.+)')
 
 
+# Everything `--dump` writes beside the `.ci`: bootstrap compares these too.
+_SIDE_OUTPUTS = ('.tok', '.ast', '.pyi')
+
+
+def side_differences(src, ref_dir, got_dir) -> list:
+    """The `_SIDE_OUTPUTS` suffixes whose two files differ (or exist on one side)."""
+    stem = os.path.splitext(os.path.basename(src))[0]
+    out = []
+    for suffix in _SIDE_OUTPUTS:
+        a, b = os.path.join(ref_dir, stem + suffix), os.path.join(got_dir, stem + suffix)
+        here, there = os.path.exists(a), os.path.exists(b)
+        if here != there or (here and not filecmp.cmp(a, b, False)):
+            out.append(suffix)
+    return out
+
+
 def dump(argv, src, work):
     """One `--dump` in `work`; (return code, the `.ci` text or None, the error)."""
     ci = os.path.join(work, os.path.splitext(os.path.basename(src))[0] + '.ci')
-    if os.path.exists(ci):
-        os.unlink(ci)
+    for stale in [ci] + [os.path.splitext(ci)[0] + suffix for suffix in _SIDE_OUTPUTS]:
+        if os.path.exists(stale):
+            os.unlink(stale)
     env = dict(os.environ, MOJO_HOME=ROOT, PYTHONPATH=ROOT)
     try:
         # Each compile has its own ceiling: one oversized module is one FAILED
@@ -242,6 +259,9 @@ def run_file(exe, src, out_dir):
         return rel, 'FAILED', 'rc=%s' % rc
     if got != ref:
         return rel, 'DIFFERENT', '%d vs %d bytes' % (len(ref), len(got))
+    sides = side_differences(src, ref_dir, got_dir)
+    if sides:
+        return rel, 'DIFFERENT', 'same .ci, %s differ' % ' '.join(sides)
     return rel, 'identical', ''
 
 
@@ -356,6 +376,14 @@ def diffs(args):
             where[key].append((os.path.getsize(ref), name.replace('__', '/')))
     ranked = sorted(where.items(), key=lambda kv: (-len(kv[1]), min(kv[1])))
     print('%d distinct differences' % len(ranked))
+    sides = collections.defaultdict(list)
+    for name in sorted(os.listdir(os.path.join(base, 'ref'))):
+        src = name.split('__')[-1]
+        for suffix in side_differences(src, os.path.join(base, 'ref', name),
+                                       os.path.join(base, 'self', name)):
+            sides[suffix].append(name.replace('__', '/'))
+    for suffix, names in sorted(sides.items()):
+        print('%4d files differ in %s  [first: %s]' % (len(names), suffix, names[0]))
     for key, hits in ranked[:args.top]:
         print('%4d files  %s  [smallest: %s]' % (len(hits), key[0], min(hits)[1]))
         if key[0] == 'body':
