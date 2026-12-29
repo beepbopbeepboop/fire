@@ -5711,7 +5711,8 @@ class GimpleGen:
     # e.g. `alloc[T](...)` without `from std.memory import alloc` never
     # registers it in _imported_generics, so the call silently stubs to 0.
     _PRELUDE_GENERICS = {'alloc': 'std.memory.unsafe_pointer',
-                         'sort': 'std.builtin.sort'}
+                         'sort': 'std.builtin.sort',
+                         'write_sequence_to': 'std.format._utils'}
 
     # ── Generator codegen (Milestone B: narrow C++20-coroutine path) ───────
     #
