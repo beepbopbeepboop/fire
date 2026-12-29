@@ -17,6 +17,9 @@
 #include <ctype.h>
 #include <stdbool.h>
 #include <dlfcn.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <execinfo.h>
@@ -370,6 +373,21 @@ static void _cs_report(void)
 #endif /* MOJO_ALLOC_CENSUS */
 
 /* Conservative collector, on by default (MOJO_GC=0 / -DMOJO_NO_GC off): see fire_gc.inc. */
+/* The hash of an allocation address, for the open-addressed tables keyed on one
+ * (the registries, the kinds rows, the collector's block table): their home slot
+ * is its high bits. One multiply is not enough. The blocks of one size class
+ * are an arithmetic progression, and for some strides `stride * C` is close to a
+ * multiple of 2^64, so thousands of consecutive blocks got neighbouring homes:
+ * the set registry held 13k entries at under half load and averaged 1300 probes
+ * a lookup, which was most of the self-hosted compiler's run. The shift-xor
+ * between two multiplies breaks the linearity. */
+static inline uint64_t _addr_hash(uint64_t x) {
+    x *= 0x9E3779B97F4A7C15ULL;
+    x ^= x >> 32;
+    return x * 0x9E3779B97F4A7C15ULL;
+}
+static void _bigstr_forget(const void *p);    /* the big-string cache; NULL drops all */
+static inline int64_t _cpidx_strlen(const char *s);
 #include "fire_gc.inc"
 
 // Global variables to prevent optimization - force emission as definitions
@@ -1748,9 +1766,9 @@ typedef struct {
 
 static inline uint64_t _pr_home(const _PtrReg *r, uint64_t p) {
     /* >>3: heap/stack addresses are 8/16-byte aligned, the low bits carry no
-     * information. The multiplicative hash's HIGH bits are the well-mixed
-     * ones, hence the shift down rather than a mask of the product. */
-    return ((p >> 3) * 0x9E3779B97F4A7C15ULL) >> r->shift;
+     * information. The hash's HIGH bits are the well-mixed ones, hence the
+     * shift down rather than a mask. */
+    return _addr_hash(p >> 3) >> r->shift;
 }
 
 /* Every registry is a WEAK table for the collector (fire_gc.inc): its storage is raw libc memory the
@@ -2679,6 +2697,7 @@ typedef struct {
      * elements are a registered struct. Not copied either: it is a function
      * address in this image. */
     char   *(*repr_fn)(int64_t);
+    size_t klen1;      /* strlen(kinds) + 1 as last measured; 0 = not measured */
 } _KindRow;
 
 static struct {
@@ -2701,7 +2720,7 @@ static struct {
  * the factor 16 with all of them), so the multiplicative hash is what keeps
  * the clusters apart and stays required. */
 static inline uint64_t _kinds_home(uint64_t addr) {
-    return ((addr >> 3) * 0x9E3779B97F4A7C15ULL) >> _reg_kinds.shift;
+    return _addr_hash(addr >> 3) >> _reg_kinds.shift;
 }
 
 #define _KINDS_TOMB 1   /* addr of a row whose list died: occupied for probing, matches nothing */
@@ -2754,6 +2773,7 @@ static void _kinds_gc_sweep(void)
         _KindRow *r = &_reg_kinds.rows[i];
         if (r->addr <= _KINDS_TOMB || !mojo_gc_ptr_dead((const void *)(uintptr_t)r->addr)) continue;
         r->addr = _KINDS_TOMB;
+        r->klen1 = 0;
         r->kinds = NULL;
         r->owned = 0;
         r->boxes = NULL;
@@ -2825,6 +2845,7 @@ static _KindRow *_kinds_row_for_write(uint64_t addr, int *fresh)
         _reg_kinds.rows[i].owned = 0;
         _reg_kinds.rows[i].boxes = NULL;
         _reg_kinds.rows[i].repr_fn = NULL;
+        _reg_kinds.rows[i].klen1 = 0;
         _reg_kinds.used++;
         *fresh = 1;
         return &_reg_kinds.rows[i];
@@ -2869,6 +2890,7 @@ static void _kinds_release_buf(_KindRow *r)
         else if (r->owned == 1)
             free(r->kinds);
     }
+    r->klen1 = 0;
     r->kinds = NULL;
     r->owned = 0;
 }
@@ -2901,6 +2923,7 @@ static int _kinds_private(_KindRow *r, size_t len)
     priv[cap] = '\0';
     _kinds_release_buf(r);
     r->kinds = priv;
+    r->klen1 = 0;
     r->owned = 1;
     return 1;
 }
@@ -2990,6 +3013,7 @@ static void _kinds_insert_byte(MojoList *l, int64_t idx, char kind) {
     priv[n + 1] = '\0';
     _kinds_release_buf(r);
     r->kinds = priv;
+    r->klen1 = 0;
     r->owned = 1;
     if (r->boxes) { free(r->boxes); r->boxes = NULL; }
     _kinds_prune(addr);
@@ -3012,6 +3036,7 @@ static void _kinds_remove_byte(MojoList *l, int64_t idx) {
     memcpy(priv + idx, r->kinds + idx + 1, n - (size_t)idx);
     _kinds_release_buf(r);
     r->kinds = priv;
+    r->klen1 = 0;
     r->owned = 1;
     if (r->boxes) { free(r->boxes); r->boxes = NULL; }
     _kinds_prune(addr);
@@ -3030,6 +3055,7 @@ void mojo_list_set_kinds(MojoList *l, const char *kinds)
         /* mojo_list_set_kinds stores a (possibly shared) pointer: the buffer
          * it replaces is ours to free only if this row owned it. */
         _kinds_release_buf(r);
+        r->klen1 = 0;
         r->kinds = (char *)kinds;
     }
     _kinds_prune(addr);
@@ -3091,7 +3117,8 @@ void mojo_list_set_kinds_keep(MojoList *l, const char *kinds)
 /* The kind of one slot, 'i' for anything this table does not describe. */
 char mojo_list_slot_kind(MojoList *l, int64_t i)
 {
-    const char *k = mojo_list_get_kinds(l);
+    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
+    const char *k = r ? r->kinds : NULL;
     if (!k || i < 0) return 'i';
     /* The kinds string is NUL-terminated and may be SHORTER than the list (a
      * shared pool constant, or a row from before the list grew): a slot past
@@ -3101,7 +3128,10 @@ char mojo_list_slot_kind(MojoList *l, int64_t i)
      * 0xbb) and `getattr` on the box missed: the compiled compiler's
      * `AttributeError: line` at `Summarizer._stmt` over a module's statement
      * list. */
-    if (strnlen(k, (size_t)i + 1) <= (size_t)i) return 'i';
+    /* The length is kept in the row: measuring up to `i` on every read made a
+     * walk over a long list quadratic. */
+    if (!r->klen1) r->klen1 = strlen(k) + 1;
+    if ((size_t)i + 1 >= r->klen1) return 'i';
     return k[i];
 }
 
@@ -4196,6 +4226,7 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
     buf[n + 1] = '\0';
     _list_raw_push(l, raw);
     r->kinds = buf;
+    r->klen1 = (size_t)n + 2;
     r->owned = 2;
     /* A string of 'i's only (an 'i' onto an empty list) is the fallback. */
     _kinds_prune(addr);
@@ -5429,7 +5460,7 @@ static void _id_rehash(uint64_t ncap)
     _id_tab.used = 0;
     for (uint64_t i = 0; i < ocap; i++) {
         if (!ov[i]) continue;
-        uint64_t h = ((ok[i] >> 3) * 0x9E3779B97F4A7C15ULL) >> _id_tab.shift;
+        uint64_t h = _addr_hash(ok[i] >> 3) >> _id_tab.shift;
         while (_id_tab.v[h]) h = (h + 1) & (ncap - 1);
         _id_tab.k[h] = ok[i];
         _id_tab.v[h] = ov[i];
@@ -5442,7 +5473,7 @@ static void _id_rehash(uint64_t ncap)
 static uint64_t _id_slot(uint64_t key)
 {
     uint64_t mask = _id_tab.cap - 1;
-    uint64_t j = ((key >> 3) * 0x9E3779B97F4A7C15ULL) >> _id_tab.shift;
+    uint64_t j = _addr_hash(key >> 3) >> _id_tab.shift;
     while (_id_tab.v[j] && _id_tab.k[j] != key) j = (j + 1) & mask;
     return j;
 }
@@ -7760,6 +7791,7 @@ static void _kinds_splice_range(MojoList *l, int64_t start, int64_t stop,
     priv[at + mid + tail_len] = '\0';
     _kinds_release_buf(r);
     r->kinds = priv;
+    r->klen1 = 0;
     r->owned = 1;
     if (r->boxes) { free(r->boxes); r->boxes = NULL; }
     _kinds_prune(addr);
@@ -8217,7 +8249,7 @@ char *mojo_cstr_slice(char *s, int64_t start, int64_t stop)
 char *mojo_cstr_slice_cp(char *s, int64_t start, int64_t stop)
 {
     if (!s) { char *e = malloc(1); e[0] = '\0'; return e; }
-    int64_t slen = (int64_t)strlen(s);
+    int64_t slen = _cpidx_strlen(s);
     int64_t ncp = mojo_str_codepoint_len(s);
     if (stop == MOJO_SLICE_STOP_OMITTED) stop = ncp;
     if (start < 0) start += ncp;
@@ -11127,7 +11159,7 @@ static int64_t _mojo_str_find_window(char *s, char *needle, int64_t start, int64
     if (hi < 0) { hi += len; if (hi < 0) hi = 0; }
     if (hi > len) hi = len;
     if (lo > len || hi < lo) return -1;
-    int64_t blen = (int64_t)strlen(s);
+    int64_t blen = _cpidx_strlen(s);
     int64_t blo = lo >= len ? blen : mojo_utf8_codepoint_to_byte_offset(s, lo);
     int64_t bhi = hi >= len ? blen : mojo_utf8_codepoint_to_byte_offset(s, hi);
     int64_t nlen = (int64_t)strlen(needle);
@@ -11526,34 +11558,33 @@ static inline int mojo_utf8_leads_in_word(uint64_t w) {
     return 8 - __builtin_popcountll(w & ~(w << 1) & 0x8080808080808080ULL);
 }
 
-int64_t mojo_utf8_codepoint_index(char *s, int64_t byte_offset) {
-    int64_t count = 0;
-    int64_t i = 0;
-    for (; i + 8 <= byte_offset; i += 8) {          /* 8 bytes at a time, ASCII or not */
-        uint64_t w;
-        memcpy(&w, s + i, 8);
-        count += mojo_utf8_leads_in_word(w);
-    }
-    for (; i < byte_offset; i++)
-        if ((s[i] & 0xC0) != 0x80) count++;
-    return count;
-}
-
 /* len(s) on a UTF-8 char * — Python's len counts CODE POINTS, and a char *
  * here is a UTF-8 buffer. Same non-continuation test
  * (10xxxxxx) mojo_utf8_codepoint_index uses. */
-/* One-entry resume point for sequential code-point indexing. A tokenizer reads
- * `src[i]` with i rising one at a time over a whole source file, and finding the
- * byte offset of code point i from the start is O(n) per read, O(n^2) per file
- * (the compiled compiler spent over an hour in it dumping fire.py). The entry
- * remembers where the last lookup on the same buffer ended, so the next read of
- * an index at or after it resumes there. The runtime is single-threaded.
+/* What is known about the big strings in use. A C string carries no length, so
+ * a scanner that reads `src[i]`, `src[i:j]` or `src.find(x, i)` over a whole
+ * source file or a whole module's generated C paid an O(n) strlen, and an O(n)
+ * code-point walk, per operation -- quadratic, and hours for the self-hosted
+ * compiler. Each entry keeps a buffer's byte length, its code-point count once
+ * asked (equal to the length for ASCII text, when the two index spaces are the
+ * same), and where the last index conversion ended, so the next one walks only
+ * the distance from there. Several entries, because a scanner alternates between
+ * a few texts. The runtime is single-threaded.
  *
- * A buffer is identified by its address, its length, and the bytes at its
- * head and tail, so a freed buffer whose address is reused for different text
- * of the same length almost certainly misses; the entry is also only trusted
- * for the prefix it measured (`cp`/`byte` index a lead byte inside the string). */
-static struct { const char *s; int64_t len, cp, byte; uint64_t head, tail; } _cpidx_cache;
+ * A buffer is identified by its address, its length, and the bytes at its head
+ * and tail; the collector and `free` drop the entry (`_bigstr_forget`), so an
+ * address reused for other text is not mistaken for the old one. */
+#define _BIGSTR_MIN 4096
+#define _BIGSTR_N 4
+typedef struct { const char *s; int64_t len, ncp, cp, byte; uint64_t head, tail; } _BigStr;
+static _BigStr _bigstr[_BIGSTR_N];
+static int _bigstr_next;
+
+static void _bigstr_forget(const void *p)
+{
+    for (int i = 0; i < _BIGSTR_N; i++)
+        if (!p || _bigstr[i].s == (const char *)p) _bigstr[i].s = 0;
+}
 
 static inline uint64_t _cpidx_word(const char *s, int64_t len, int tail) {
     uint64_t w = 0;
@@ -11562,67 +11593,112 @@ static inline uint64_t _cpidx_word(const char *s, int64_t len, int tail) {
     return w;
 }
 
-/* strlen(s) without the scan when `s` is the big buffer the resume entry
- * already measured: a per-character reader (`src[i]` over a whole file) paid one
- * O(n) strlen per read on top of the indexing, which is quadratic by itself.
- * The entry is trusted only when the NUL is where it measured it and the head
- * and tail words still match (see the entry's comment for the reuse risk). */
-static inline int64_t _cpidx_strlen(const char *s) {
-    if (_cpidx_cache.s == s && _cpidx_cache.len >= 4096 && s[_cpidx_cache.len] == '\0'
-        && _cpidx_cache.head == _cpidx_word(s, _cpidx_cache.len, 0)
-        && _cpidx_cache.tail == _cpidx_word(s, _cpidx_cache.len, 1))
-        return _cpidx_cache.len;
-    return (int64_t)strlen(s);
+/* The entry for `s`, or NULL when it has none (or is no longer the same text). */
+static inline _BigStr *_bigstr_find(const char *s) {
+    for (int i = 0; i < _BIGSTR_N; i++) {
+        _BigStr *e = &_bigstr[i];
+        if (e->s == s && s && s[e->len] == '\0'
+            && e->head == _cpidx_word(s, e->len, 0)
+            && e->tail == _cpidx_word(s, e->len, 1))
+            return e;
+    }
+    return 0;
 }
 
-static struct { const char *s; int64_t len, ncp; uint64_t head, tail; } _cplen_cache;
+/* The entry for `s`, made if `s` is big enough to deserve one; `*len` is its
+ * byte length either way. */
+static _BigStr *_bigstr_of(const char *s, int64_t *len) {
+    _BigStr *e = _bigstr_find(s);
+    if (e) { *len = e->len; return e; }
+    int64_t n = (int64_t)strlen(s);
+    *len = n;
+    if (n < _BIGSTR_MIN) return 0;
+    e = &_bigstr[_bigstr_next];
+    _bigstr_next = (_bigstr_next + 1) % _BIGSTR_N;
+    e->s = s; e->len = n; e->ncp = -1; e->cp = 0; e->byte = 0;
+    e->head = _cpidx_word(s, n, 0);
+    e->tail = _cpidx_word(s, n, 1);
+    return e;
+}
+
+/* strlen(s) without the scan when `s` is a big buffer already measured. */
+static inline int64_t _cpidx_strlen(const char *s) {
+    int64_t len;
+    _bigstr_of(s, &len);
+    return len;
+}
+
+/* The number of code points that start in s[from, to). */
+static int64_t _utf8_leads(const char *s, int64_t from, int64_t to) {
+    int64_t count = 0, i = from;
+    for (; i + 8 <= to; i += 8) {                   /* 8 bytes at a time, ASCII or not */
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        count += mojo_utf8_leads_in_word(w);
+    }
+    for (; i < to; i++)
+        if ((s[i] & 0xC0) != 0x80) count++;
+    return count;
+}
+
+int64_t mojo_utf8_codepoint_index(char *s, int64_t byte_offset) {
+    if (byte_offset >= _BIGSTR_MIN) {
+        _BigStr *e = _bigstr_find(s);
+        if (e && byte_offset <= e->len) {
+            if (e->ncp == e->len) return byte_offset;
+            int64_t cp = (byte_offset >= e->byte)
+                ? e->cp + _utf8_leads(s, e->byte, byte_offset)
+                : e->cp - _utf8_leads(s, byte_offset, e->byte);
+            /* The resume point must sit on a lead byte. */
+            if (byte_offset == e->len || (s[byte_offset] & 0xC0) != 0x80) {
+                e->cp = cp; e->byte = byte_offset;
+            }
+            return cp;
+        }
+    }
+    return _utf8_leads(s, 0, byte_offset);
+}
+
+/* len(s) on a UTF-8 char * — Python's len counts CODE POINTS, and a char *
+ * here is a UTF-8 buffer. Same non-continuation test
+ * (10xxxxxx) mojo_utf8_codepoint_index uses. */
 int64_t mojo_str_codepoint_len(char *s) {
     if (!s) return 0;
-    int64_t len = _cpidx_strlen(s);
-    if (len < 4096) return mojo_utf8_codepoint_index(s, len);
-    /* The code-point count of a big buffer, remembered: a scanner asks
-     * `len(src)` once per loop iteration, and each ask re-counted the file. */
-    if (_cplen_cache.s == s && _cplen_cache.len == len
-        && _cplen_cache.head == _cpidx_word(s, len, 0)
-        && _cplen_cache.tail == _cpidx_word(s, len, 1))
-        return _cplen_cache.ncp;
-    int64_t n = mojo_utf8_codepoint_index(s, len);
-    _cplen_cache.s = s; _cplen_cache.len = len; _cplen_cache.ncp = n;
-    _cplen_cache.head = _cpidx_word(s, len, 0);
-    _cplen_cache.tail = _cpidx_word(s, len, 1);
-    return n;
+    int64_t len;
+    _BigStr *e = _bigstr_of(s, &len);
+    if (!e) return _utf8_leads(s, 0, len);
+    if (e->ncp < 0) e->ncp = _utf8_leads(s, 0, len);
+    return e->ncp;
 }
 
 /* Convert a codepoint index to a byte offset in a UTF-8 string. */
 int64_t mojo_utf8_codepoint_to_byte_offset(char *s, int64_t cp_idx) {
     if (!s) return 0;
     if (cp_idx <= 0) return 0;
-    int64_t len = _cpidx_strlen(s);
+    int64_t len;
+    _BigStr *e = _bigstr_of(s, &len);
     int64_t byte_off = 0;
     int64_t cp_count = 0;
-    if (len >= 4096 && _cpidx_cache.s == s && _cpidx_cache.len == len
-        && _cpidx_cache.cp <= cp_idx
-        && _cpidx_cache.head == _cpidx_word(s, len, 0)
-        && _cpidx_cache.tail == _cpidx_word(s, len, 1)) {
-        byte_off = _cpidx_cache.byte;
-        cp_count = _cpidx_cache.cp;
-    }
-    /* A look-behind (`src[i - 1]` after `src[i]`: the tokenizer's string-prefix scan) asks for
-     * an index BEFORE the resume point. Walk back from it when that is shorter than starting
-     * over, and leave the entry on the index just found, so the next forward read resumes there. */
-    if (len >= 4096 && _cpidx_cache.s == s && _cpidx_cache.len == len
-        && _cpidx_cache.cp > cp_idx && _cpidx_cache.cp - cp_idx <= cp_idx
-        && _cpidx_cache.head == _cpidx_word(s, len, 0)
-        && _cpidx_cache.tail == _cpidx_word(s, len, 1)) {
-        int64_t b = _cpidx_cache.byte, c = _cpidx_cache.cp;
-        while (c > cp_idx) {
-            b--;
-            while (b > 0 && ((unsigned char)s[b] & 0xC0) == 0x80) b--;
-            c--;
+    if (e) {
+        /* A first index asks whether the text is ASCII: one walk, then O(1). */
+        if (e->ncp < 0) e->ncp = _utf8_leads(s, 0, len);
+        if (e->ncp == len) return cp_idx < len ? cp_idx : len;
+        if (e->cp <= cp_idx) {
+            byte_off = e->byte;
+            cp_count = e->cp;
+        } else if (e->cp - cp_idx <= cp_idx) {
+            /* A look-behind (`src[i - 1]` after `src[i]`): walk back from the
+             * resume point when that is shorter than starting over. */
+            int64_t b = e->byte, c = e->cp;
+            while (c > cp_idx) {
+                b--;
+                while (b > 0 && ((unsigned char)s[b] & 0xC0) == 0x80) b--;
+                c--;
+            }
+            e->cp = cp_idx;
+            e->byte = b;
+            return b;
         }
-        _cpidx_cache.cp = cp_idx;
-        _cpidx_cache.byte = b;
-        return b;
     }
     /* Skip 8 bytes at a time (each ASCII byte is exactly one code point) before
      * the per-byte walk. */
@@ -11639,12 +11715,7 @@ int64_t mojo_utf8_codepoint_to_byte_offset(char *s, int64_t cp_idx) {
         unsigned char c = (unsigned char)s[byte_off];
         if ((c & 0xC0) != 0x80) {
             if (cp_count == cp_idx) {
-                if (len >= 4096) {
-                    _cpidx_cache.s = s; _cpidx_cache.len = len;
-                    _cpidx_cache.cp = cp_idx; _cpidx_cache.byte = byte_off;
-                    _cpidx_cache.head = _cpidx_word(s, len, 0);
-                    _cpidx_cache.tail = _cpidx_word(s, len, 1);
-                }
+                if (e) { e->cp = cp_idx; e->byte = byte_off; }
                 return byte_off;
             }
             cp_count++;
@@ -32179,6 +32250,138 @@ static void _ensure_builtin_exc_classes(void)
                             (char *)child);
     }
 }
+/* The symbol a method `name` of class `cname` (which may be NULL) was compiled
+ * to, or NULL. */
+static void *_class_method_symbol_uncached(const char *cname, const char *name)
+{
+    char buf[512];
+    if (cname) {
+        /* Pattern: ClassName___methodname__ or ClassName_methodname */
+        snprintf(buf, sizeof(buf), "%s___%s__", cname, name);
+        void *fp = dlsym(RTLD_DEFAULT, buf);
+        if (!fp) {
+            snprintf(buf, sizeof(buf), "%s___%s", cname, name);
+            fp = dlsym(RTLD_DEFAULT, buf);
+        }
+        if (!fp) {
+            snprintf(buf, sizeof(buf), "%s_%s", cname, name);
+            fp = dlsym(RTLD_DEFAULT, buf);
+        }
+        if (fp) return fp;
+    }
+    /* Also try global search for method name patterns */
+    const char *prefixes[] = {"Flag", "IntFlag", "Enum", "EnumMeta", "Base", 0};
+    for (int pi = 0; prefixes[pi]; pi++) {
+        snprintf(buf, sizeof(buf), "%s___%s__", prefixes[pi], name);
+        void *fp = dlsym(RTLD_DEFAULT, buf);
+        if (!fp) {
+            snprintf(buf, sizeof(buf), "%s_%s", prefixes[pi], name);
+            fp = dlsym(RTLD_DEFAULT, buf);
+        }
+        if (fp) return fp;
+    }
+    return 0;
+}
+
+/* Attribute lookups that miss on an instance end here, once per registered
+ * dispatcher, so both answers below are remembered, misses included. Each is a
+ * function of (a key word, an attribute name) until an image is loaded or a
+ * reader registered, and `stamp` -- which counts those -- drops the table when
+ * it moves. Plain libc memory: nothing here is a reference for the collector. */
+typedef struct { uint64_t word; char *name; void *val; } _AttrMemoEnt;
+typedef struct { _AttrMemoEnt *tab; size_t cap, n; uint64_t stamp; } _AttrMemo;
+
+static size_t _attr_memo_hash(uint64_t word, const char *name)
+{
+    uint64_t h = 1469598103934665603ULL ^ (word * 0x9E3779B97F4A7C15ULL);
+    for (; *name; name++) h = (h ^ (unsigned char)*name) * 1099511628211ULL;
+    return (size_t)(h ^ (h >> 29));
+}
+
+/* The entry for (word, name): `*found` says whether it holds an answer. NULL
+ * when the table could not be grown. */
+static _AttrMemoEnt *_attr_memo_slot(_AttrMemo *m, uint64_t word, const char *name, int *found)
+{
+    uint64_t stamp = (uint64_t)_n_classattr_readers;
+#ifdef __APPLE__
+    stamp += (uint64_t)_dyld_image_count() << 32;
+#endif
+    if (stamp != m->stamp) {
+        for (size_t i = 0; i < m->cap; i++) (free)(m->tab[i].name);
+        if (m->tab) memset(m->tab, 0, m->cap * sizeof *m->tab);
+        m->n = 0;
+        m->stamp = stamp;
+    }
+    if ((m->n + 1) * 2 > m->cap) {
+        size_t ncap = m->cap ? m->cap * 2 : 1024;
+        _AttrMemoEnt *nt = (_AttrMemoEnt *)(calloc)(ncap, sizeof *nt);
+        if (!nt) return 0;
+        for (size_t i = 0; i < m->cap; i++) {
+            if (!m->tab[i].name) continue;
+            size_t j = _attr_memo_hash(m->tab[i].word, m->tab[i].name) & (ncap - 1);
+            while (nt[j].name) j = (j + 1) & (ncap - 1);
+            nt[j] = m->tab[i];
+        }
+        (free)(m->tab);
+        m->tab = nt;
+        m->cap = ncap;
+    }
+    size_t mask = m->cap - 1, i = _attr_memo_hash(word, name) & mask;
+    for (; m->tab[i].name; i = (i + 1) & mask)
+        if (m->tab[i].word == word && !strcmp(m->tab[i].name, name)) { *found = 1; return &m->tab[i]; }
+    *found = 0;
+    return &m->tab[i];
+}
+
+static void _attr_memo_put(_AttrMemo *m, uint64_t word, const char *name, void *val)
+{
+    int found;
+    _AttrMemoEnt *e = _attr_memo_slot(m, word, name, &found);
+    if (!e || found) return;
+    size_t len = strlen(name) + 1;
+    char *copy = (char *)(malloc)(len);
+    if (!copy) return;
+    memcpy(copy, name, len);
+    e->word = word; e->name = copy; e->val = val;
+    m->n++;
+}
+
+/* Ask the class-body readers for (tag, name). Which reader answers is fixed by
+ * the pair (each is a chain of constant `tag ==`/`strcmp` arms); the WORD it
+ * answers with is the live global, so only the reader's number is kept. */
+static int _classattr_read(int64_t tag, const char *name, int64_t *out)
+{
+    static _AttrMemo memo;
+    int found;
+    _AttrMemoEnt *e = _attr_memo_slot(&memo, (uint64_t)tag, name, &found);
+    if (e && found) {
+        int idx = (int)(intptr_t)e->val;
+        return idx ? _classattr_readers[idx - 1](tag, (char *)name, out) : 0;
+    }
+    for (int i = 0; i < _n_classattr_readers; i++)
+        if (_classattr_readers[i](tag, (char *)name, out)) {
+            _attr_memo_put(&memo, (uint64_t)tag, name, (void *)(intptr_t)(i + 1));
+            return 1;
+        }
+    _attr_memo_put(&memo, (uint64_t)tag, name, 0);
+    return 0;
+}
+
+/* `_class_method_symbol_uncached`, remembered: a `dlsym` miss walks every loaded
+ * image's export trie and formats an error message, and each attribute miss on
+ * an instance asked thirteen times over -- over 90% of the self-hosted
+ * compiler's run. */
+static void *_class_method_symbol(const char *cname, const char *name)
+{
+    static _AttrMemo memo;
+    uint64_t word = (uint64_t)(uintptr_t)cname;
+    int found;
+    _AttrMemoEnt *e = _attr_memo_slot(&memo, word, name, &found);
+    if (e && found) return e->val;
+    void *fp = _class_method_symbol_uncached(cname, name);
+    _attr_memo_put(&memo, word, name, fp);
+    return fp;
+}
 static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
 {
     MojoClassRec *c = _class_find(tag);
@@ -32194,10 +32397,7 @@ static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
      * raised AttributeError even though the module's own reader,
      * once registered, answers it. The readers are keyed by tag and
      * need no record; only the bases walk below does. */
-    for (int i = 0; i < _n_classattr_readers; i++)
-        if (_classattr_readers[i](tag, (char *)name, out)) {
-            return 1;
-        }
+    if (_classattr_read(tag, name, out)) return 1;
     if (!c) return 0;
     for (int i = 0; i < c->nbases; i++) {
         if (_class_lookup(c->bases[i], name, out, depth + 1)) {
@@ -32206,38 +32406,10 @@ static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
     }
     /* Fallback: look up mangled method names in static classes/bases */
     if (name) {
-        /* Try common mangling patterns */
-        char buf[512];
-        if (c->name) {
-            /* Pattern: ClassName___methodname__ or ClassName_methodname */
-            snprintf(buf, sizeof(buf), "%s___%s__", c->name, name);
-            void *fp = dlsym(RTLD_DEFAULT, buf);
-            if (!fp) {
-                snprintf(buf, sizeof(buf), "%s___%s", c->name, name);
-                fp = dlsym(RTLD_DEFAULT, buf);
-            }
-            if (!fp) {
-                snprintf(buf, sizeof(buf), "%s_%s", c->name, name);
-                fp = dlsym(RTLD_DEFAULT, buf);
-            }
-            if (fp) {
-                *out = (int64_t)(intptr_t)fp;
-                return 1;
-            }
-        }
-        /* Also try global search for method name patterns */
-        const char *prefixes[] = {"Flag", "IntFlag", "Enum", "EnumMeta", "Base", 0};
-        for (int pi = 0; prefixes[pi]; pi++) {
-            snprintf(buf, sizeof(buf), "%s___%s__", prefixes[pi], name);
-            void *fp = dlsym(RTLD_DEFAULT, buf);
-            if (!fp) {
-                snprintf(buf, sizeof(buf), "%s_%s", prefixes[pi], name);
-                fp = dlsym(RTLD_DEFAULT, buf);
-            }
-            if (fp) {
-                *out = (int64_t)(intptr_t)fp;
-                return 1;
-            }
+        void *fp = _class_method_symbol(c->name, name);
+        if (fp) {
+            *out = (int64_t)(intptr_t)fp;
+            return 1;
         }
     }
     return 0;
