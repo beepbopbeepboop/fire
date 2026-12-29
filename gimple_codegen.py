@@ -4962,6 +4962,14 @@ class GimpleGen:
         'mojo_dict_set_str': ('void',      ['MojoDict *', 'char *', 'char *']),
         'mojo_dict_set_int': ('void',      ['MojoDict *', 'char *', 'int64_t']),
         'mojo_dict_set_double': ('void',   ['MojoDict *', 'char *', 'double']),
+        'mojo_dict_set_floatkey_int': ('void',    ['MojoDict *', 'char *', 'int64_t']),
+        'mojo_dict_set_floatkey_double': ('void', ['MojoDict *', 'char *', 'double']),
+        'mojo_dict_set_floatkey_str': ('void',    ['MojoDict *', 'char *', 'char *']),
+        'mojo_dict_set_floatkey_bool': ('void',   ['MojoDict *', 'char *', 'int']),
+        'mojo_dict_set_floatkey_none': ('void',   ['MojoDict *', 'char *']),
+        'mojo_dict_set_floatkey_word': ('void',   ['MojoDict *', 'char *', 'int64_t']),
+        'mojo_dict_set_floatkey_struct': ('void', ['MojoDict *', 'char *', 'void *']),
+        'mojo_dict_set_floatkey_other_struct_repr': ('void', ['MojoDict *', 'char *', 'void *', 'void *']),
         'mojo_dict_get_str':     ('char *',    ['MojoDict *', 'char *']),
         'mojo_dict_get_int':     ('int64_t',   ['MojoDict *', 'char *']),
         'mojo_dict_get_boxed':   ('int64_t',   ['MojoDict *', 'char *']),
@@ -7081,9 +7089,9 @@ class GimpleGen:
     # codegen: no exit code, no artifact, no test that does not lower this shape.
     def _emit_dict_int_value_store(self, dict_val: str, key_ctype: str, key_val: str,
                                    val_ctype: str, val: str, val_node=None,
-                                   key_node=None) -> None:
+                                   key_node=None, key_is_float: bool = False) -> None:
         return ginf.emit_dict_int_value_store(self, dict_val, key_ctype, key_val,
-                                              val_ctype, val, val_node, key_node)
+                                              val_ctype, val, val_node, key_node, key_is_float)
     def _declared_int_ctype(self, val: str) -> str | None:
         return ginf._declared_int_ctype(self, val)
     def _ensure_local(self, ctype: str, val: str) -> str:

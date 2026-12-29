@@ -86,11 +86,8 @@ main()
     # double's OWN BITS as a `char *` and hashed them (SIGSEGV in _str_hash).
     # The fix coerces the key to its decimal spelling in the str key domain,
     # exactly as the dict-literal store and the pair path
-    # (`d.update([(k, v), ...])`) already do. These cases assert
-    # len/lookups/membership and NOT `print(d)`: the compiled repr of a float
-    # key diverges from CPython's by design (a str-domain key prints quoted,
-    # an integral float prints as its int) — see
-    # bugs/CODEGEN_dict_float_key_repr_divergence.md.
+    # (`d.update([(k, v), ...])`) already do. These cases pin len/lookups/membership;
+    # float-key repr is covered by gimple_dict_float_bool_key_repr below.
     ('gimple_dict_fromkeys_float_key', '''\
 def main():
     d = dict.fromkeys([1.5], 0)
@@ -147,6 +144,37 @@ def main():
     print(len(d), d[1.5])
     d2 = dict([(2.5, 'b')])
     print(len(d2), d2[2.5])
+main()
+'''),
+    # Dict float/bool key repr must match CPython (integral float keeps float
+    # spelling, bool keeps True/False; non-integral float prints unquoted).
+    # Lookups already worked; only repr diverged. Covers fromkeys, pair-update,
+    # and literal stores.
+    ('gimple_dict_float_bool_key_repr', '''\
+def main():
+    d = dict.fromkeys([2.0], 0)
+    print(d)
+    print(d[2], d[2.0])
+    d2 = dict.fromkeys([True, 2], 7)
+    print(d2)
+    print(d2[True], d2[1], d2[2])
+    d3 = {}
+    d3.update([(True, 9)])
+    print(d3)
+    d4 = {1.5: "a"}
+    print(d4)
+    print(d4[1.5])
+    d5 = dict.fromkeys([1.5], "x")
+    print(d5)
+    d6 = {2.0: "a"}
+    d6[2] = "b"
+    print(d6)
+    d7 = {2: "a"}
+    d7[2.0] = "b"
+    print(d7)
+    d8 = {True: "a"}
+    d8[1] = "b"
+    print(d8)
 main()
 '''),
 ]

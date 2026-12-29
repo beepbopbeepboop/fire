@@ -12460,6 +12460,7 @@ char *mojo_dict_slot_key_repr(MojoDict *d, int64_t i)
          * `print(d)`, `list(d.keys())` and `list(d.items())` cannot disagree
          * about the key. */
         if (sl->keybool) return strdup(mojo_repr_bool((int)sl->ikey));
+        if (sl->keyfloat) return mojo_repr_float((double)sl->ikey);
         { char *_tw = mojo_type_word_repr(sl->ikey); if (_tw) return _tw; }
         return mojo_repr_int(sl->ikey);
     }
@@ -12471,6 +12472,10 @@ char *mojo_dict_slot_key_repr(MojoDict *d, int64_t i)
         const char *bk = _slot_key(sl);
         return mojo_bytes_repr(mojo_bytes_new_lit(bk, (int64_t)strlen(bk)));
     }
+    /* A non-integral float key is stored in the str domain as its decimal
+     * spelling ("1.5") so the str-key hash/lookup finds it; repr prints it
+     * unquoted (1.5, not '1.5'), matching CPython. */
+    if (sl->keyfloat) return strdup(_slot_key(sl));
     return mojo_repr_str(_slot_key(sl));
 }
 
@@ -12932,13 +12937,14 @@ static _DictSlot *_dict_find(MojoDict *d, char *key)
 { return _dict_find_k(d, key, 0 /* str key */); }
 
 static void _dict_grow(MojoDict *d);
-static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind, int keybool);
+static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind, int keybool, int keyfloat);
 
 /* seq >= 0 preserves an already-assigned insertion sequence number (used
  * only by _dict_grow's rehash, so a key's original insertion order survives
  * moving to a new, bigger slot array); seq < 0 assigns a fresh one. */
 static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
-                                     int64_t seq, int64_t kind, int64_t keykind)
+                                     int64_t seq, int64_t kind, int64_t keykind,
+                                     int keyfloat)
 {
     d = _dictsub_unwrap(d);
     if (d && d->frozen) {
@@ -12961,6 +12967,7 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
         sl->keyobj = NULL;
         sl->keybool = 0;
         sl->keyid = 0;
+        sl->keyfloat = 0;
         if (keykind == 3) {
             sl->key = _ikey_lazy ? _ikey_lazy : strdup("");
             sl->keykind = 3;
@@ -12971,6 +12978,7 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
             sl->keykind = 2;
             sl->ikey = iv;
             sl->keybool = _key_is_bool_text(key);
+            sl->keyfloat = keyfloat ? 1 : 0;
             /* A t-string Template/Interpolation identity key arrives as the
              * pointer's decimal (mojo_dict_key_word). Record the object so
              * readback yields the Template/Interpolation, not the address.
@@ -12988,6 +12996,11 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
         } else {
             sl->key = strdup(key ? key : "");
             sl->keykind = keykind;
+            /* A non-integral float key is stored in the str domain as its
+             * decimal spelling ("1.5") so the existing str-key hash/lookup
+             * finds it; keyfloat makes repr print it unquoted as 1.5, not
+             * quoted as '1.5'. */
+            sl->keyfloat = keyfloat ? 1 : 0;
         }
         sl->seq = (seq >= 0) ? seq : d->next_seq++;
         if (sl->seq >= d->next_seq) d->next_seq = sl->seq + 1;
@@ -13016,7 +13029,7 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
 
 static void _dict_set_raw_seq_kind(MojoDict *d, char *key, int64_t val, int64_t seq, int64_t kind)
 {
-    _dict_set_raw_seq_kind_k(d, key, val, seq, kind, 0 /* str key */);
+    _dict_set_raw_seq_kind_k(d, key, val, seq, kind, 0 /* str key */, 0 /* keyfloat */);
 }
 
 static void _dict_set_raw_seq(MojoDict *d, char *key, int64_t val, int64_t seq)
@@ -13027,6 +13040,11 @@ static void _dict_set_raw_seq(MojoDict *d, char *key, int64_t val, int64_t seq)
 static void _dict_set_raw(MojoDict *d, char *key, int64_t val, int64_t kind)
 {
     _dict_set_raw_seq_kind(d, key, val, -1, kind);
+}
+
+static void _dict_set_raw_floatkey(MojoDict *d, char *key, int64_t val, int64_t kind)
+{
+    _dict_set_raw_seq_kind_k(d, key, val, -1, kind, 0 /* str key */, 1 /* keyfloat */);
 }
 
 static void _dict_grow(MojoDict *d)
@@ -13134,6 +13152,7 @@ void mojo_dict_set_none(MojoDict *d, char *key)
 {
     _dict_set_raw(d, key, 0, 4);
 }
+
 
 /* An `int | None` field read back off a struct: in this word model the
  * None value IS the zero word, the same slot the integer 0 stores (see
@@ -13261,6 +13280,49 @@ void mojo_dict_set_word(MojoDict *d, char *key, int64_t w)
     int64_t v;
     int64_t kind = _dict_box_slot_kind(w, &v);
     _dict_set_raw(d, key, v, kind);
+}
+
+/* Float-keyed variants: the key OBJECT was a Python float. The slot keeps the
+ * same hash/equality domain as before (integral float -> int domain; non-integral
+ * -> str domain as decimal), but records keyfloat=1 so repr prints the float
+ * spelling (2.0 / 1.5) instead of the int / quoted-str spelling. */
+void mojo_dict_set_floatkey_int(MojoDict *d, char *key, int64_t v)
+{
+    _dict_set_raw_floatkey(d, key, _int_slot_word(v), 0);
+}
+void mojo_dict_set_floatkey_double(MojoDict *d, char *key, double v)
+{
+    int64_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    _dict_set_raw_floatkey(d, key, bits, 1);
+}
+void mojo_dict_set_floatkey_str(MojoDict *d, char *key, char *v)
+{
+    _dict_set_raw_floatkey(d, key, (int64_t)(uintptr_t)v, 2);
+}
+void mojo_dict_set_floatkey_bool(MojoDict *d, char *key, int v)
+{
+    _dict_set_raw_floatkey(d, key, v ? 1 : 0, 3);
+}
+void mojo_dict_set_floatkey_none(MojoDict *d, char *key)
+{
+    _dict_set_raw_floatkey(d, key, 0, 4);
+}
+void mojo_dict_set_floatkey_word(MojoDict *d, char *key, int64_t w)
+{
+    int64_t v;
+    int64_t kind = _dict_box_slot_kind(w, &v);
+    _dict_set_raw_floatkey(d, key, v, kind);
+}
+void mojo_dict_set_floatkey_struct(MojoDict *d, char *key, void *obj)
+{
+    _dict_set_raw_floatkey(d, key, (int64_t)(uintptr_t)obj, 5);
+}
+void mojo_dict_set_floatkey_other_struct_repr(MojoDict *d, char *key, void *obj, void *fn)
+{
+    _dict_set_raw_floatkey(d, key, (int64_t)(uintptr_t)obj, 6);
+    _DictSlot *sl = _dict_find_k(d, key, 0);
+    if (sl && sl->key) sl->repr = fn;
 }
 
 void mojo_dict_set_none_key_word(MojoDict *d, int64_t w)
@@ -13781,7 +13843,7 @@ static void _dict_set_bytes_raw(MojoDict *d, MojoBytes *key, int64_t val, int64_
 {
     if (!d) return;
     char *k = mojo_bytes_cstr_key(key);
-    _dict_set_raw_seq_kind_k(d, k, val, -1, kind, 1 /* bytes key */);
+    _dict_set_raw_seq_kind_k(d, k, val, -1, kind, 1 /* bytes key */, 0 /* keyfloat */);
     /* The bytes OBJECT, beside the characters the store just copied. Without it
      * `keys()`/`items()` yield the key's TEXT — `{b'x': 1}` read back as
      * `['x']` where CPython gives `[b'x']`. Shared, not copied: bytes are
@@ -23079,10 +23141,12 @@ static char *_dict_key_repr(_DictSlot *sl)
     if (sl->keykind == 2) {
         if (sl->keybool) return strdup(sl->ikey ? "True" : "False");
         if (sl->key_from_str) return mojo_repr_str(_slot_key(sl));
+        if (sl->keyfloat) return mojo_repr_float((double)sl->ikey);
         { char *_tw = mojo_type_word_repr(sl->ikey); if (_tw) return _tw; }
         return mojo_repr_int(sl->ikey);
     }
     if (sl->keykind == 3) return strdup("None");
+    if (sl->keyfloat) return strdup(_slot_key(sl));
     return mojo_repr_str(_slot_key(sl));
 }
 
@@ -23480,9 +23544,9 @@ void mojo_dict_update(MojoDict *dst, MojoDict *src) {
         _DictSlot *s = &src->slots[order[oi]];
         if (!s->key) continue;
         if (s->keykind == 2 && !s->key_from_str)
-            _dict_set_ik(dst, s->ikey, s->val, s->kind, s->keybool);
+            _dict_set_ik(dst, s->ikey, s->val, s->kind, s->keybool, s->keyfloat);
         else
-            _dict_set_raw_seq_kind_k(dst, _slot_key(s), s->val, -1, s->kind, s->keykind);
+            _dict_set_raw_seq_kind_k(dst, _slot_key(s), s->val, -1, s->kind, s->keykind, s->keyfloat);
         /* A key OBJECT travels with the entry, or a copy/merge/union would hand
          * out `T1...` strings / bare text where the original hands out the
          * tuple / the bytes value (containers/16's shape, one call away).
@@ -23528,7 +23592,7 @@ void mojo_globals_overflow_merge(MojoDict *dst, MojoDict *ov) {
         _DictSlot *s = &ov->slots[order[oi]];
         if (!s->key) continue;
         if (mojo_dict_contains(dst, s->key)) continue;
-        _dict_set_raw_seq_kind_k(dst, s->key, s->val, -1, s->kind, s->keykind);
+        _dict_set_raw_seq_kind_k(dst, s->key, s->val, -1, s->kind, s->keykind, s->keyfloat);
     }
     free(order);
 }
@@ -24047,7 +24111,7 @@ static void _dict_set_pair_kinded(MojoDict *d, char kk, int64_t kraw,
         default: break;   /* int, container, no metadata: the raw word */
     }
     if (kk == MOJO_KIND_INT || kk == MOJO_KIND_BOOL) {
-        _dict_set_ik(d, kraw, val, kind, 0);
+        _dict_set_ik(d, kraw, val, kind, kk == MOJO_KIND_BOOL ? 1 : 0, 0);
         return;
     }
     if (kk == MOJO_KIND_BYTES) {
@@ -24069,11 +24133,11 @@ static void _dict_set_pair_kinded(MojoDict *d, char kk, int64_t kraw,
          * release is. */
         if (dk >= -9223372036854775808.0 && dk < 9223372036854775808.0
                 && dk == (double)(int64_t)dk) {
-            _dict_set_ik(d, (int64_t)dk, val, kind, 0);
+            _dict_set_ik(d, (int64_t)dk, val, kind, 0, 1);
             return;
         }
         char *fk = mojo_str_from_double(dk);
-        _dict_set_raw(d, fk, val, kind);
+        _dict_set_raw_seq_kind_k(d, fk, val, -1, kind, 0 /* str key */, 1 /* keyfloat */);
         /* A POOL block (mojo_str_from_double allocates from `_int_str_block`,
          * which registers it in `_int_blocks` for the process lifetime): back
          * to the pool it came from, never free() — a freed address left in the
@@ -24164,11 +24228,12 @@ static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64
          * dict/frozendict.fromkeys over string-key lists is unchanged. */
         if (kk == MOJO_KIND_INT || kk == MOJO_KIND_BOOL) {
             int64_t ival = kraw;
-            if (vkind == 1) { _dict_set_ik(out, ival, val, 1, 0); }
-            else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2, 0); }
-            else if (vkind == 3) { _dict_set_ik(out, ival, val, 3, 0); }
-            else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4, 0); }
-            else { _dict_set_ik(out, ival, val, 0, 0); }
+            int keybool = (kk == MOJO_KIND_BOOL) ? 1 : 0;
+            if (vkind == 1) { _dict_set_ik(out, ival, val, 1, keybool, 0); }
+            else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2, keybool, 0); }
+            else if (vkind == 3) { _dict_set_ik(out, ival, val, 3, keybool, 0); }
+            else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4, keybool, 0); }
+            else { _dict_set_ik(out, ival, val, 0, keybool, 0); }
             continue;
         }
         if (kk == MOJO_KIND_DOUBLE) {
@@ -24176,11 +24241,13 @@ static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64
             if (dvk >= -9223372036854775808.0 && dvk < 9223372036854775808.0
                     && (double)(int64_t)dvk == dvk) {
                 int64_t ival = (int64_t)dvk;
-                if (vkind == 1) { _dict_set_ik(out, ival, val, 1, 0); }
-                else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2, 0); }
-                else if (vkind == 3) { _dict_set_ik(out, ival, val, 3, 0); }
-                else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4, 0); }
-                else { _dict_set_ik(out, ival, val, 0, 0); }
+                /* Integral float key: same int hash domain as 1.0 == 1, but
+                 * the key OBJECT was a float so repr must spell it `2.0`. */
+                if (vkind == 1) { _dict_set_ik(out, ival, val, 1, 0, 1); }
+                else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2, 0, 1); }
+                else if (vkind == 3) { _dict_set_ik(out, ival, val, 3, 0, 1); }
+                else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4, 0, 1); }
+                else { _dict_set_ik(out, ival, val, 0, 0, 1); }
                 continue;
             }
             /* non-integral float key: coerce to its decimal spelling and
@@ -24191,13 +24258,14 @@ static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64
              * BITS as a `char *` and hashed them (SIGSEGV in `_str_hash`,
              * addr = e.g. 0x3ff8000000000000 for 1.5) — fixed 2026-12-29,
              * regression: test_regress_gimple_frozendict.py's float-key
-             * fromkeys cases. */
+             * fromkeys cases. keyfloat=1 so repr prints the float unquoted
+             * (1.5, not '1.5'), matching CPython. */
             char *fk = mojo_str_from_double(dvk);
-            if (vkind == 1) { double dv; memcpy(&dv, &val, sizeof(dv)); mojo_dict_set_double(out, fk, dv); }
-            else if (vkind == 2) { mojo_dict_set_str(out, fk, (char *)(intptr_t)val); }
-            else if (vkind == 3) { mojo_dict_set_bool(out, fk, (int)val); }
-            else if (vkind == 4) { mojo_dict_set_none(out, fk); }
-            else { mojo_dict_set_int(out, fk, val); }
+            if (vkind == 1) { double dv; memcpy(&dv, &val, sizeof(dv)); int64_t bits; memcpy(&bits, &dv, sizeof(bits)); _dict_set_raw_seq_kind_k(out, fk, bits, -1, 1, 0, 1); }
+            else if (vkind == 2) { _dict_set_raw_seq_kind_k(out, fk, (int64_t)(intptr_t)val, -1, 2, 0, 1); }
+            else if (vkind == 3) { _dict_set_raw_seq_kind_k(out, fk, val ? 1 : 0, -1, 3, 0, 1); }
+            else if (vkind == 4) { _dict_set_raw_seq_kind_k(out, fk, 0, -1, 4, 0, 1); }
+            else { _dict_set_raw_seq_kind_k(out, fk, _int_slot_word(val), -1, 0, 0, 1); }
             /* A POOL block (mojo_str_from_double's contract): back to the
              * pool it came from, never free() — the `_int_blocks` registry
              * outlives the block, so a freed address left in it would mark
@@ -27922,11 +27990,12 @@ static void _dict_note_key_object(MojoDict *d, char *ck, int64_t keykind, int64_
 /* Insert or overwrite the entry for integer key `k`. A NEW key allocates
  * nothing: its decimal string is built on first read (`_slot_key`).
  *
- * `keybool` says the key OBJECT is True/False, and is applied only when this
- * call CREATES the slot: CPython keeps the first key object, so an int store
- * over a bool-keyed entry must leave it True (and vice versa). */
+ * `keybool` says the key OBJECT is True/False, and `keyfloat` says the key
+ * OBJECT was a Python float; both apply only when this call CREATES the slot:
+ * CPython keeps the first key object, so an int store over a bool/float-keyed
+ * entry must leave it True/2.0 (and vice versa). */
 static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
-                         int keybool)
+                         int keybool, int keyfloat)
 {
     if (!d) return;
     if (d->frozen) {
@@ -27941,6 +28010,7 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
         sl->keykind = 2;
         sl->ikey = k;
         sl->keybool = keybool ? 1 : 0;
+        sl->keyfloat = keyfloat ? 1 : 0;
         sl->keyid = 0;
         sl->keyobj = NULL;
         if (!sl->keybool && k >= 65536) {
@@ -28365,7 +28435,7 @@ void mojo_dict_set_int_kw(MojoDict *d, int64_t kw, int64_t v)
         return;
     }
     if (k == _KW_BYTES) { mojo_dict_set_bytes_int(d, (MojoBytes *)(intptr_t)kw, v); return; }
-    _dict_set_ik(d, iw, v, 0, _kw_is_bool_box(kw));
+    _dict_set_ik(d, iw, v, 0, _kw_is_bool_box(kw), 0);
 }
 
 void mojo_dict_set_double_kw(MojoDict *d, int64_t kw, double v)
@@ -28381,7 +28451,7 @@ void mojo_dict_set_double_kw(MojoDict *d, int64_t kw, double v)
     if (k == _KW_BYTES) { mojo_dict_set_bytes_double(d, (MojoBytes *)(intptr_t)kw, v); return; }
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
-    _dict_set_ik(d, iw, bits, 1, _kw_is_bool_box(kw));
+    _dict_set_ik(d, iw, bits, 1, _kw_is_bool_box(kw), 0);
 }
 
 void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
@@ -28395,7 +28465,7 @@ void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
         return;
     }
     if (k == _KW_BYTES) { mojo_dict_set_bytes_str(d, (MojoBytes *)(intptr_t)kw, v); return; }
-    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 2, _kw_is_bool_box(kw));
+    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 2, _kw_is_bool_box(kw), 0);
 }
 
 /* The remaining three VALUE KINDS' `_kw` twins, same three-arm shape as the
@@ -28427,7 +28497,7 @@ void mojo_dict_set_bool_kw(MojoDict *d, int64_t kw, int64_t v)
         return;
     }
     if (k == _KW_BYTES) { mojo_dict_set_bytes_bool(d, (MojoBytes *)(intptr_t)kw, (int)v); return; }
-    _dict_set_ik(d, iw, v, 3, _kw_is_bool_box(kw));
+    _dict_set_ik(d, iw, v, 3, _kw_is_bool_box(kw), 0);
 }
 
 void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
@@ -28441,7 +28511,7 @@ void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
         return;
     }
     if (k == _KW_BYTES) { mojo_dict_set_bytes_none(d, (MojoBytes *)(intptr_t)kw); return; }
-    _dict_set_ik(d, iw, 0, 4, _kw_is_bool_box(kw));
+    _dict_set_ik(d, iw, 0, 4, _kw_is_bool_box(kw), 0);
 }
 
 /* The `_kw` twin of mojo_dict_set_word, with the same three-arm `_kw_kind`
@@ -28461,7 +28531,7 @@ void mojo_dict_set_word_kw(MojoDict *d, int64_t kw, int64_t w)
     if (k == _KW_BYTES) { mojo_dict_set_bytes_word(d, (MojoBytes *)(intptr_t)kw, w); return; }
     int64_t v;
     int64_t kind = _dict_box_slot_kind(w, &v);
-    _dict_set_ik(d, iw, v, kind, _kw_is_bool_box(kw));
+    _dict_set_ik(d, iw, v, kind, _kw_is_bool_box(kw), 0);
 }
 
 void mojo_dict_set_struct_kw(MojoDict *d, int64_t kw, void *v)
@@ -28475,7 +28545,7 @@ void mojo_dict_set_struct_kw(MojoDict *d, int64_t kw, void *v)
         return;
     }
     if (k == _KW_BYTES) { mojo_dict_set_bytes_struct(d, (MojoBytes *)(intptr_t)kw, v); return; }
-    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 5, _kw_is_bool_box(kw));
+    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 5, _kw_is_bool_box(kw), 0);
 }
 
 void mojo_dict_set_other_struct_kw(MojoDict *d, int64_t kw, void *v)
@@ -28489,7 +28559,7 @@ void mojo_dict_set_other_struct_kw(MojoDict *d, int64_t kw, void *v)
         return;
     }
     if (k == _KW_BYTES) { mojo_dict_set_bytes_other_struct(d, (MojoBytes *)(intptr_t)kw, v); return; }
-    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 6, _kw_is_bool_box(kw));
+    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 6, _kw_is_bool_box(kw), 0);
 }
 
 int mojo_dict_contains_kw(MojoDict *d, int64_t kw)

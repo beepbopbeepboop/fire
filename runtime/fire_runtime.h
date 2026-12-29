@@ -2298,10 +2298,20 @@ typedef struct {
                      * keeps this entry in the str domain (keykind 0) and cannot
                      * collide with a real int or str key. FIRST WRITE WINS like
                      * keybool. Zero-defaulted. */
-    /* Layout: the five small tags above (`kind`, `keykind`, `key_from_str`,
-     * `keybool`, `keyid`) are bytes and sit together, so a slot is still 7
-     * words (56 B): every dict carries 8 inline slots, and the whole-closure
-     * compile holds millions of dicts that are never freed. */
+    int8_t   keyfloat; /* 1 when the key OBJECT was a Python float. The key's
+                     * hash/equality domain is unchanged (an integral float
+                     * lives in the int domain, keykind 2, so `1.0` and `1`
+                     * are one entry; a non-integral float lives in the str
+                     * domain as its decimal spelling, keykind 0, like "1.5").
+                     * This flag only drives repr: an integral float prints as
+                     * `2.0` (not `2`), a non-integral float prints unquoted as
+                     * `1.5` (not `'1.5'`). FIRST WRITE WINS like keybool:
+                     * only a FRESH slot records it, so `d[1.0]=a; d[1]=b`
+                     * keeps the float key object. Zero-defaulted. */
+    /* Layout: the six small tags above (`kind`, `keykind`, `key_from_str`,
+     * `keybool`, `keyid`, `keyfloat`) are bytes and sit together, so a slot is
+     * still 7 words (56 B): every dict carries 8 inline slots, and the
+     * whole-closure compile holds millions of dicts that are never freed. */
     int64_t  ikey;    /* the integer, for keykind == 2; otherwise unused */
     void    *repr;    /* kind 6 only: the repr function (int64_t -> char *) of THIS
                      * slot's struct type, recorded by mojo_dict_set_other_struct_repr.
@@ -2600,6 +2610,18 @@ void        mojo_dict_set_bool(MojoDict *d, char *key, int v);
  * it every plain `0` in a dict printed as `None`, because the generic value
  * repr answers "None" for a zero word. */
 void        mojo_dict_set_none(MojoDict *d, char *key);
+/* Float-keyed variants: the key was a Python float (integral or not). The
+ * hash/equality domain is unchanged (integral float -> int domain; non-integral
+ * -> str domain as decimal), but the slot records keyfloat=1 so repr prints the
+ * float spelling (2.0, 1.5) not the int/quoted-str spelling. */
+void        mojo_dict_set_floatkey_int(MojoDict *d, char *key, int64_t v);
+void        mojo_dict_set_floatkey_double(MojoDict *d, char *key, double v);
+void        mojo_dict_set_floatkey_str(MojoDict *d, char *key, char *v);
+void        mojo_dict_set_floatkey_bool(MojoDict *d, char *key, int v);
+void        mojo_dict_set_floatkey_none(MojoDict *d, char *key);
+void        mojo_dict_set_floatkey_word(MojoDict *d, char *key, int64_t w);
+void        mojo_dict_set_floatkey_struct(MojoDict *d, char *key, void *obj);
+void        mojo_dict_set_floatkey_other_struct_repr(MojoDict *d, char *key, void *obj, void *fn);
 /* A BOX-HOLDING word stored as a dict VALUE (stage 5c): a mixed struct field
  * read (`c.s` beside `None`) or a mixed-kind local. The static C type is
  * `int64_t`, so the slot's kind has to come from the box itself — without it
