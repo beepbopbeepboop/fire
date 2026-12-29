@@ -2581,6 +2581,9 @@ void        mojo_dict_del_item_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt);
 char       *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt);
 int64_t     mojo_dict_setdefault_boxed_kw(MojoDict *d, int64_t kw, int64_t dflt);
+int64_t     mojo_dict_setdefault_none_kw(MojoDict *d, int64_t kw);
+double      mojo_dict_setdefault_double_kw(MojoDict *d, int64_t kw, double dflt);
+int64_t     mojo_dict_setdefault_boxed_double_kw(MojoDict *d, int64_t kw, double dflt);
 void        mojo_dict_set_double(MojoDict *d, char *key, double v);
 void        mojo_dict_set_bytes_double(MojoDict *d, MojoBytes *key, double v);
 void        mojo_dict_set_str(MojoDict *d, char *key, char *v);
@@ -2705,6 +2708,14 @@ char       *mojo_dict_setdefault_str(MojoDict *d, char *key, char *dflt);
  * boxed kind (a stored None reads as None, a stored 0 does not), the miss
  * inserting `dflt` as the typed spelling does. See the C definition. */
 int64_t     mojo_dict_setdefault_boxed(MojoDict *d, char *key, int64_t dflt);
+/* No-arg / None-default setdefault: insert None when absent and answer the
+ * slot's boxed word (a kind-4 None box on miss, the hit's own kind on hit). */
+int64_t     mojo_dict_setdefault_none(MojoDict *d, char *key);
+/* Double-default setdefault: insert a double when absent and answer it. */
+double      mojo_dict_setdefault_double(MojoDict *d, char *key, double dflt);
+/* Unknown-domain double-default setdefault: the hit answered boxed by the
+ * slot's own kind, the miss inserting a double and answering its box. */
+int64_t     mojo_dict_setdefault_boxed_double(MojoDict *d, char *key, double dflt);
 MojoList   *mojo_dict_keys(MojoDict *d);
 /* 1 when any key of `d` is not a str key (an int/bool/bytes/None/tuple key
  * domain slot), the `**`-spread key-kind validation the call binders emit
