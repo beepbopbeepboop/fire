@@ -1963,6 +1963,51 @@ def _collect_local_container_elems(gen, stmts: list) -> None:
         elif isinstance(node, gimple_ctypes.WithStmt):
             gen._collect_local_container_elems(node.body)
 
+def _body_container_elem_seed(gen, stmts, base) -> dict:
+    """`base` (the ambient container-elem table) plus THIS body's own
+    `name = <container>` element types.
+
+    The local-type scan (`_infer_local_var_types_core`) types a subscript
+    `nodes[0]` from `gen._elem_types`, but `_reset_func` empties that table
+    per function, so during the DECLARATION inference a subscript of a
+    container-bound local falls to the int64_t unknown fallback. A name bound
+    to that subscript AND to a list literal then has no struct/container
+    disagreement to see, keeps the list's C type, and stores the node into
+    it — and `isinstance(x, Node)` on it answered False through the
+    list-subclass arm (CODEGEN_selfhost_workarounds_hide_compiler_gaps item
+    7: `x = nodes[0]` then `x = [9]` declared `x` the `MojoList *` and the
+    node's `isinstance` was dead). Seeding the body's own container element
+    types makes the subscript resolve to the element, so the conflict is
+    seen and the name is boxed like every other multi-kind pointer."""
+    out: dict = dict(base)
+    def _walk(nodes):
+        for nd in (nodes or []):
+            if (isinstance(nd, gimple_ctypes.AssignStmt)
+                    and isinstance(nd.target, gimple_ctypes.IdentExpr)):
+                try:
+                    e = gen._quick_container_elem(nd.value)
+                except Exception:
+                    e = None
+                if e:
+                    out[_as_str(nd.target.name)] = _as_str(e)
+            elif isinstance(nd, gimple_ctypes.IfStmt):
+                _walk(nd.then_body)
+                for _, eb in (getattr(nd, 'elifs', None) or []):
+                    _walk(eb)
+                _walk(getattr(nd, 'else_body', None))
+            elif isinstance(nd, (gimple_ctypes.ForStmt, gimple_ctypes.WhileStmt)):
+                _walk(nd.body)
+            elif isinstance(nd, gimple_ctypes.TryStmt):
+                _walk(nd.body)
+                for h in (getattr(nd, 'handlers', None) or []):
+                    _walk(getattr(h, 'body', None))
+                _walk(getattr(nd, 'else_body', None))
+                _walk(getattr(nd, 'finally_body', None))
+            elif isinstance(nd, gimple_ctypes.WithStmt):
+                _walk(nd.body)
+    _walk(stmts)
+    return out
+
 def _quick_row_elem(gen, node) -> str | None:
     """The element type of the ROWS a returned list holds, when each row is a
     container display: `[(it, it + "!") for it in items]` and `[(a, b), (c, d)]`
@@ -3103,10 +3148,19 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                     if _is_confident_scalar(gen, node.value.right):
                         confident_scalars.add(vname)
 
+    # Seed this body's container element types so a subscript of a
+    # container-bound local resolves during the scan (item 7 of
+    # CODEGEN_selfhost_workarounds_hide_compiler_gaps: `x = nodes[0]` beside
+    # `x = [..]` saw no struct/container conflict and kept the list's C
+    # type). Saved/restored like `var_types` above: the seed is this scan's,
+    # never the emission table's.
+    _saved_elem_types = gen._elem_types
+    gen._elem_types = _body_container_elem_seed(gen, func.body, _saved_elem_types)
     try:
         collect_assigned_types(func.body)
     finally:
         gen.var_types = _saved_var_types
+        gen._elem_types = _saved_elem_types
         gen._scan_scratch_top = _scratch_mark
 
     # Augmented assignments join only names the scan already knows are BOUND

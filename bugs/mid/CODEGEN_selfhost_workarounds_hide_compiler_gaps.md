@@ -3,7 +3,7 @@
 Found 2026-12-27 while making the self-built compiler's `--dump` match. Each was
 avoided in the compiler's source or left alone; user programs can still hit them.
 
-## Status 2026-12-28: items 1-5,8,9 fixed; items 6,7 open
+## Status 2026-12-28: items 1-5,7,8,9 fixed; item 6 open
 
 Items 1-5 were fixed on branch `work/bug-mid-codegen-selfhost-workarounds-hid`
 (commits `31c0be691` items 1/2/3/5, `f6353710c` item 4) and landed on master in
@@ -86,8 +86,24 @@ assumption all five items were the whole doc; master had since grown items
    True). Original symptom from the 2026-12-27 dump-match work; needs a
    reproducer pinned to the actual failing shape (a naive untyped-param case
    passed in this tree, so the real trigger is narrower than the headline).
-7. **OPEN.** A local reused for a node and later a list gets one C type, and
-   `isinstance` on it silently answers False.
+7. **FIXED (this branch).** A local reused for a node and later a list got one
+   C type and `isinstance` on it silently answered False. ROOT CAUSE: the
+   declaration-time local-type scan (`resolve_shared._infer_local_var_types_core`)
+   types a subscript `nodes[0]` from `gen._elem_types`, but `_reset_func`
+   empties that table per function, so a subscript of a container-bound local
+   fell to the int64_t unknown fallback. A name bound to that subscript AND a
+   list literal (`x = nodes[0]` then `x = [9]`) therefore showed no
+   struct/container disagreement, kept the list's C type (`MojoList * x;`), and
+   stored the node into it; `isinstance(x, Node)` then lowered through the
+   list-subclass arm (`mojo_listsub_isinst`) and answered False. The fix seeds
+   the body's own container element types during the scan
+   (`_body_container_elem_seed`, saved/restored like `var_types`), so the
+   subscript resolves to the element, the conflict is seen, and the name is
+   boxed like every other multi-kind pointer. A later inference pass already
+   boxed it once the emission pass had populated `_elem_types`; the declaration
+   now agrees. Pinned by
+   `test_codegen_subscript_node_then_list_isinstance.py` (4 cases; the two
+   rebind cases exit-False before the fix, all pass after).
 8. **FIXED (already, by item 1).** `re.sub` with a callback and a pattern known
    only at run time used to fall to the POSIX engine (no `\b`, no lookarounds).
    The item-1 fix routes the callback form through the run-time pattern handle
@@ -110,7 +126,8 @@ assumption all five items were the whole doc; master had since grown items
    `test_shutil_rmtree_not_compiled.py` (links and raises the marker; was a
    link error before).
 
-Next step: items 6, 7, 9 one at a time (ratchet case first where the shape is
-known), then the remainders filed above.
+Next step: item 6 (still open — its headline `list(x) == ['Enum']` shape needs
+a reproducer pinned to the actual failing shape; the naive untyped-param cases
+already match CPython), then the remainders filed above.
 
 Done when: every case matches CPython.
