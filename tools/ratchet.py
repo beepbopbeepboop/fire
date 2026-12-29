@@ -232,6 +232,9 @@ def dump(argv, src, work):
     except subprocess.TimeoutExpired:
         return 'timeout', None, ''
     if rc.returncode != 0:
+        # Kept: a failure that does not reproduce leaves nothing else to read.
+        with open(os.path.join(work, 'dump.log'), 'wb') as f:
+            f.write(rc.stdout + rc.stderr)
         # A compiler may leave a partial `.ci` behind when it refuses.
         said = _REFUSAL.findall((rc.stdout + rc.stderr).decode('utf8', 'replace'))
         return rc.returncode, None, said[-1] if said else ''
