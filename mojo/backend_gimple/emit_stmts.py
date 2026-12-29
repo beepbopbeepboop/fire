@@ -2561,12 +2561,29 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             gimple_ctypes.TypeLattice.ends_in_star(_declared_t)
             and not (gimple_ctypes.TypeLattice.is_const_cstr(_declared_t) or gimple_ctypes.TypeLattice.is_cstr(_declared_t))
             and _as_str(v) in getattr(gen, '_dict_get_boxed_temps', ()))
+        # The same conflict ONE HOP LATER, through a copy: the name a boxed
+        # dict read was bound to keeps its box (FLAG_INT_READ rides the carry
+        # and `_int_read_bind` keeps the box at the bind), so a copy `y = x`
+        # of that name hands this store a bind-tagged word -- and a
+        # container/pointer-declared target unwraps the temp's box above, so
+        # it must unwrap the copy's too, not refuse. Real: the compiler's own
+        # `_emit_call` binds `mangled_sig = gen._mangled_signature_ctypes
+        # .get(fname)` and then `param_types = mangled_sig` -- a MojoList*-
+        # declared name one assignment away from the read, which the refusal
+        # below fired on (gimple_check, emit_infra.py, 2026-12-29).
+        _boxed_read_copy_into_container = (
+            gimple_ctypes.TypeLattice.ends_in_star(_declared_t)
+            and not (gimple_ctypes.TypeLattice.is_const_cstr(_declared_t) or gimple_ctypes.TypeLattice.is_cstr(_declared_t))
+            and _copy_src is not None
+            and gen._word_is_int_read(v) and gen._word_may_be_box(v))
         # BIND side again (`bind_tagged`, not `is_tagged`): a tagged word that
         # reached this store through a copy (an `or` merge's temp, a coercion)
         # is not a claim that the name is represented as a box, so it neither
         # refuses a container-typed name nor keeps the box -- exactly as when
         # such a copy was carried as a `DynWord`.
-        _tagged_bind = ((gen._word_bind_tagged(v) and not _boxed_get_into_container)
+        _tagged_bind = ((gen._word_bind_tagged(v)
+                         and not _boxed_get_into_container
+                         and not _boxed_read_copy_into_container)
                         or _for_copy or _call_tagged)
         # A float/str/bool/int store into a box-holding name is boxed by its
         # kind here, BEFORE any refusal below reads the value's C type, so it

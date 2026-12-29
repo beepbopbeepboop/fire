@@ -7632,6 +7632,94 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
     return 'unknown'
 
 
+def _boxed_dict_read(gen, node, caller_key, caller_struct) -> bool:
+    """Is this `.get`/`.pop`/`.setdefault` call the BOXED dict read -- the one
+    `_ldm_get_lookup` lowers to `mojo_dict_get_boxed*`: no default argument,
+    and the receiver dict's value domain is not one that keeps its own C type
+    (str/container)? Its miss is the shared None box, so a field storing the
+    read holds a word whose None IS the box.
+
+    A typed read's miss is the bare 0/NULL the word compare already answers,
+    and a list's `.pop` is not a dict read at all, so both answer False
+    (silence -- the store keeps `value_class_of`'s own answer). The receiver's
+    dict-ness and value domain: an IdentExpr receiver is read through
+    `_dict_val_of` (an unrecorded name is the unknown domain the boxed read
+    covers) unless usage inference typed it a list; a `self.<field>` /
+    `<ident>.<field>` receiver asks the struct's field table (`struct_field_types`
+    for the dict-ness, `_field_dict_val_types` for the domain). An
+    unresolvable receiver is silence.
+    """
+    _args = getattr(node, 'args', None) or []
+    if len(_args) != 1 or (getattr(node, 'kwargs', None) or []):
+        return False
+    _obj = getattr(node.func, 'obj', None)
+    _vt = None
+    if isinstance(_obj, gimple_ctypes.IdentExpr):
+        _n = _as_str(_obj.name)
+        if _n == 'self':
+            return False
+        _vt = _as_str(gen._dict_val_of(_n))
+        _it = _as_str(_pv_var_type(gen, _as_str(caller_key), _n))
+        if gimple_ctypes.TypeLattice.is_list(_it):
+            return False
+    elif isinstance(_obj, gimple_ctypes.MemberExpr) \
+            and isinstance(_obj.obj, gimple_ctypes.IdentExpr):
+        _on = _as_str(_obj.obj.name)
+        _sn = ''
+        if _on == 'self':
+            _sn = _as_str(caller_struct or '')
+        else:
+            _t = _pv_var_type(gen, _as_str(caller_key), _on)
+            if gimple_ctypes.TypeLattice.ends_in_star(_t):
+                _sn = _as_str(gimple_exprtypes._struct_name_of(_t))
+        if not _sn:
+            return False
+        _ft = _as_str((getattr(gen, 'struct_field_types', None) or {})
+                      .get(_sn, {}).get(_as_str(_obj.member)))
+        if not gimple_ctypes.TypeLattice.is_dict(_ft):
+            return False
+        _dv = _as_dict((getattr(gen, '_field_dict_val_types', None) or {})
+                       .get(_sn, {})).get(_as_str(_obj.member))
+        _vt = _as_str(_dv) if _dv else 'int64_t'
+    else:
+        return False
+    if _vt in ('mixed', 'mixedbox'):
+        _vt = 'int64_t'
+    return not (gimple_ctypes.TypeLattice.is_list(_vt)
+                or gimple_ctypes.TypeLattice.is_cstr(_vt)
+                or gimple_ctypes.TypeLattice.is_dict(_vt)
+                or gimple_ctypes.TypeLattice.is_set(_vt)
+                or gimple_ctypes.TypeLattice.is_bytes(_vt))
+
+
+def _field_store_value_class(gen, value_node, caller_key, caller_struct,
+                             depth) -> str:
+    """The value class of one `self.<field> = <value>` store: `value_class_of`,
+    plus the one store shape it is deliberately silent about -- a BOXED dict
+    read (see `_boxed_dict_read`). Such a read's miss IS the shared None box
+    and a stored `None` is a kind-4 slot answered with that same box, so the
+    field's None convention is the box, and `'none'` is the class
+    `_lbt_struct_store_arm`, `struct_member_none_store` and `mixed_field_names`
+    read to ask only the box kind for the field (item 2 of
+    the dict-read-of-zero-is-None remainder).
+
+    The extension stays here and NOT in `value_class_of` itself: that
+    predicate also classifies LOCAL bindings, where a `'none'` for a dict read
+    would be a lie -- a local bound from one is not refs-only, and
+    `_refs_only_names` would then spell its stored 0 as `None`."""
+    _cls = _as_str(value_class_of(gen, value_node, caller_key,
+                                  caller_struct, depth))
+    if _cls != 'unknown':
+        return _cls
+    if isinstance(value_node, gimple_ctypes.CallExpr) \
+            and isinstance(value_node.func, gimple_ctypes.MemberExpr) \
+            and _as_str(value_node.func.member) in ('get', 'pop',
+                                                    'setdefault') \
+            and _boxed_dict_read(gen, value_node, caller_key, caller_struct):
+        return 'none'
+    return _cls
+
+
 def _field_store_classes(gen, struct, field_name, depth) -> list:
     """The value class of every `self.<field_name> = <value>` store in
     `struct`'s methods (one entry per store)."""
@@ -7644,7 +7732,8 @@ def _field_store_classes(gen, struct, field_name, depth) -> list:
         for i in range(len(found)):
             if _as_str(found[i][0]) != field_name:
                 continue
-            classes.append(value_class_of(gen, found[i][1], ckey, sname, depth + 1))
+            classes.append(_field_store_value_class(
+                gen, found[i][1], ckey, sname, depth + 1))
     return classes
 
 
@@ -7716,7 +7805,7 @@ def struct_member_none_store(gen, struct, field_name) -> int:
             if isinstance(_fval, gimple_ctypes.IdentExpr) \
                     and param_default_is_none(_m, _as_str(_fval.name)):
                 return 2
-            _cls = value_class_of(gen, _fval, _ckey, _sname, 1)
+            _cls = _field_store_value_class(gen, _fval, _ckey, _sname, 1)
             if _cls == 'none' or _cls == 'mixed':
                 _ans = 1
     return _ans
@@ -7882,6 +7971,19 @@ def member_may_be_none_box(gen, field_name) -> bool:
     site too, and a member-keyed cache would go stale if a shared gen's
     `_pv_structs` changed under it."""
     _fname = _as_str(field_name)
+    # A PHANTOM field minted from a boxed dict read (`o.m = d.get(k)` at a
+    # bare receiver): the mint's own record (`_phantom_none_box_fields`) says
+    # the field's miss IS the shared None box, and no self-store survey sees
+    # a bare-receiver write -- `_field_store_classes` only walks
+    # `self.<m> = ...` stores, so this record is the whole evidence for the
+    # external shape (item 2 of the dict-read-of-zero-is-None remainder).
+    # Any struct's record
+    # qualifies: the reader's receiver may be erased, exactly as the rest of
+    # this function's evidence is name-keyed.
+    _pnf = getattr(gen, '_phantom_none_box_fields', None) or {}
+    for _sn0 in list(_pnf.keys()):
+        if _fname in _as_set(_pnf[_sn0]):
+            return True
     _structs = getattr(gen, '_pv_structs', None) or {}
     _field_maps = getattr(gen, 'struct_field_types', None) or {}
     _ans = False
@@ -8709,7 +8811,8 @@ def mixed_field_names(struct: object, gen: object = None) -> list:
             if fname not in stores:
                 stores[fname] = 0
                 order.append(fname)
-            _vc = _as_str(value_class_of(gen, found[i][1], ckey, sname, 0))
+            _vc = _as_str(_field_store_value_class(gen, found[i][1], ckey,
+                                                   sname, 0))
             _bit = 0
             if _vc == 'none':
                 _bit = 1
@@ -13571,6 +13674,27 @@ def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
         gen._emit_call('void', '', 'mojo_dict_set_' + _bs + 'word',
                        [('MojoDict *', dict_val), (key_ctype, key_val),
                         ('int64_t', val)])
+        return
+    # A POINTER-typed or refs-none word: in this word model its `None` IS the
+    # bare 0/NULL (a NULL pointer value, a refs-only field's zero -- stage 5c
+    # rule 1), and the plain int setter below would store that zero as
+    # `kind == 0`, the slot of the integer 0. Every kind-aware reader then
+    # conflated the two: a boxed `.get` of the slot answered the bare 0 where
+    # CPython's stored `None` is the kind-4 slot answered with the shared
+    # None box, and `print(d)` spelled the stored None `0`. The store asks the
+    # runtime instead: `mojo_box_none_if_null` turns the zero into the None
+    # box and `mojo_dict_set_word` records the kind the box carries (kind 4
+    # for it; the pointer otherwise keeps kind 0, the container/pointer
+    # convention every non-zero value here already had). A Python bool is
+    # excluded: its bare 0 is `False`, a value of its own kind (kind 3).
+    if (not gimple_exprtypes.is_python_bool_expr(gen, val_node)
+            and (gimple_ctypes.TypeLattice.ends_in_star(val_ctype)
+                 or gen._word_is_refs_none(val))):
+        _nbw = gen._rt_call('int64_t', 'mojo_box_none_if_null',
+                            [gen._to_int64(val_ctype, val)])
+        gen._emit_call('void', '', 'mojo_dict_set_' + _bs + 'word',
+                       [('MojoDict *', dict_val), (key_ctype, key_val),
+                        ('int64_t', _nbw)])
         return
     vv64 = gen._to_int64(val_ctype, val)
     _suffix = 'bool' if gimple_exprtypes.is_python_bool_expr(gen, val_node) else 'int'

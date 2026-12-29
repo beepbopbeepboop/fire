@@ -11,7 +11,7 @@ from fire_compiler import _ann_absent
 import dataclasses
 import os
 import re
-from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _as_lambda_node, _sms_key
+from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, Generator, WithItem, ExceptHandler, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _as_lambda_node, _as_structdef_node, _sms_key
 import regex_compile
 import mlir
 import ownership_destruct
@@ -2575,6 +2575,175 @@ def _tag_literal_call_args(fd, cn, out: dict, key: str = None) -> None:
             out.setdefault(_rk, set()).add(_pn)
 
 
+_DICT_READ_MEMBERS = ('get', 'pop', 'setdefault')
+
+# The literal shapes whose VALUE is a reference: a receiver dict with any of
+# them stored gets a TYPED read (str getter / container C type) whose miss is
+# the NULL the word compare answers, not the shared None box -- so a global
+# written only from such a dict's reads is not an int-read global
+# (`int_read_global_names`).
+_REF_VALUE_NODES = (StringLiteral, ListExpr, DictExpr, SetExpr, TupleExpr)
+# The builtins whose RESULT is a reference (a `M = list(...)` / `str(...)`
+# receiver): the read of such a dict is typed the same way.
+_REF_CALL_BUILTINS = frozenset({'str', 'list', 'dict', 'set', 'tuple',
+                                'bytes', 'frozenset'})
+
+
+def int_read_global_names(module_stmts, all_functions,
+                          all_structs_for_methods) -> set:
+    """The module-global names whose EVERY write is a dict read.
+
+    `top = M.get('a')` at toplevel binds the global to a `.get` answer -- a
+    miss is the shared None box, a stored value is the word -- and a read of
+    `top` inside a function (`top is None`) has no local bindings to ask: the
+    word facts are per-function, and the toplevel write's marks never reach
+    this function's records (`_lbt_is_int_dict_read` asks only the current
+    function's bindings today). This whole-module scan is the evidence that
+    fills the gap (item 3 of the dict-read-of-zero-is-None remainder).
+
+    A name qualifies when it is assigned at least once at TOPLEVEL and every
+    assignment to it anywhere in the module -- toplevel, function bodies,
+    method bodies; an in-function assignment counts even without a `global`
+    declaration, the BUG-2026-018 bare-name write shape -- is a
+    `.get`/`.pop`/`.setdefault` call with NO default on a plain-IdentExpr
+    receiver whose toplevel value evidence (a dict literal's values, a
+    subscript store's value) says scalar-or-unknown. A str/container
+    evidence disqualifies: that read is typed and its miss is the NULL. ANY
+    other binding shape -- a scalar/None store, a for/with/except/walrus/
+    unpack target, an aug-assign, a toplevel def/class/import of the name --
+    disqualifies it too. The scan is conservative in both directions: a name
+    it cannot account for stays out (today's compare), and a write it cannot
+    prove is a boxed read stays out.
+
+    The same bodies `callsite_tagged_literal_params` walks: `module_stmts`
+    (the toplevel), every free function and every method. Nodes under a
+    NESTED def/class are skipped for the inner body's flag (their bindings
+    are the nested scope's), except the def/class NAME itself, which the
+    enclosing body's flag decides."""
+    writes: dict = {}          # name -> list of (rhs node or None, toplevel)
+    _domain_ev: dict = {}      # receiver name -> list of value nodes
+
+    def _note_write(_nm, _rhs, _tl) -> None:
+        writes.setdefault(_as_str(_nm), []).append((_rhs, _tl))
+
+    def _note_domain(_nm, _vnode) -> None:
+        _domain_ev.setdefault(_as_str(_nm), []).append(_vnode)
+
+    def _target_writes(_t, _rhs, _tl) -> None:
+        """Record every name a binding target writes. A Subscript target
+        (`M[k] = v`) is an ELEMENT write: it does not rebind `M`, but its
+        value is domain evidence for `M`."""
+        if isinstance(_t, IdentExpr):
+            _note_write(_t.name, _rhs, _tl)
+        elif isinstance(_t, SubscriptExpr) \
+                and isinstance(_t.obj, IdentExpr):
+            if _rhs is not None:
+                _note_domain(_t.obj.name, _rhs)
+        elif isinstance(_t, (TupleExpr, ListExpr)):
+            for _el in (_as_list(_t.elements) or []):
+                if isinstance(_el, IdentExpr):
+                    _note_write(_el.name, None, _tl)
+
+    def _is_dict_read(_node) -> bool:
+        return (isinstance(_node, CallExpr)
+                and isinstance(_node.func, MemberExpr)
+                and _as_str(_node.func.member) in _DICT_READ_MEMBERS
+                and len(_as_list(getattr(_node, 'args', None) or [])) <= 1
+                and not (getattr(_node, 'kwargs', None) or []))
+
+    def _receiver_ok(_call) -> bool:
+        """The write's receiver: a plain name whose toplevel evidence says
+        scalar-or-unknown (no str/container value stored into it)."""
+        _recv = getattr(_call.func, 'obj', None)
+        if not isinstance(_recv, IdentExpr):
+            return False
+        _rn = _as_str(_recv.name)
+        if _rn == 'self':
+            return False
+        for _ev in (_domain_ev.get(_rn) or []):
+            if isinstance(_ev, _REF_VALUE_NODES):
+                return False
+            if isinstance(_ev, CallExpr) \
+                    and isinstance(_ev.func, IdentExpr) \
+                    and _as_str(_ev.func.name) in _REF_CALL_BUILTINS:
+                return False
+        return True
+
+    def _walk_body(_body, _tl) -> None:
+        _nodes = gimple_exprtypes._walk_ast(_body or [])
+        # Nodes under a nested def/class belong to the nested scope: skip
+        # them (the same `inside` construction `_pv_bind_local_structs`
+        # uses), except the def/class node itself, whose NAME the enclosing
+        # body's flag decides.
+        _inside: set = set()
+        for _n in _nodes:
+            if isinstance(_n, (FunctionDef, StructDef, TraitDef)):
+                for _k in gimple_exprtypes._walk_ast(_n):
+                    if _k is not _n:
+                        _inside.add(gimple_exprtypes._nid(_k))
+        for _n in _nodes:
+            if gimple_exprtypes._nid(_n) in _inside:
+                continue
+            if isinstance(_n, AssignStmt):
+                _target_writes(_n.target, _n.value, _tl)
+            elif isinstance(_n, AugAssignStmt):
+                _target_writes(_n.target, None, _tl)
+            elif isinstance(_n, MultiAssignStmt):
+                for _t in (_as_list(getattr(_n, 'targets', None) or [])):
+                    _target_writes(_t, None, _tl)
+            elif isinstance(_n, VarDecl):
+                _note_write(_as_str(getattr(_n, 'name', '')),
+                            getattr(_n, 'value', None), _tl)
+            elif isinstance(_n, (ForStmt, Generator, ComptimeForStmt)):
+                _target_writes(getattr(_n, 'target', None), None, _tl)
+            elif isinstance(_n, WithItem):
+                _target_writes(getattr(_n, 'alias', None), None, _tl)
+            elif isinstance(_n, ExceptHandler):
+                if getattr(_n, 'name', None):
+                    _note_write(_as_str(_n.name), None, _tl)
+            elif isinstance(_n, WalrusExpr):
+                _note_write(getattr(_n, 'name', ''),
+                            getattr(_n, 'value', None), _tl)
+            elif isinstance(_n, (FunctionDef, StructDef, TraitDef,
+                                 LambdaExpr)):
+                if _tl:
+                    _note_write(getattr(_n, 'name', ''), None, _tl)
+            elif isinstance(_n, ComptimeVarStmt):
+                if _tl:
+                    _note_write(getattr(_n, 'target', ''), None, _tl)
+            elif isinstance(_n, ImportStmt):
+                if _tl:
+                    _ia = getattr(_n, 'alias', None)
+                    _note_write(_as_str(_ia) if _ia
+                                else _as_str(getattr(_n, 'module', ''))
+                                .split('.')[0], None, _tl)
+
+    _walk_body(module_stmts, True)
+    for _s in (all_functions or []):
+        if isinstance(_s, FunctionDef):
+            _walk_body(getattr(_as_funcdef_node(_s), 'body', None), False)
+    for _s in (all_structs_for_methods or []):
+        if isinstance(_s, StructDef):
+            for _m in (_as_list(getattr(_as_structdef_node(_s),
+                                        'methods', None) or [])):
+                _walk_body(getattr(_as_funcdef_node(_m), 'body', None),
+                           False)
+
+    _out: set = set()
+    for _nm in writes:
+        _rows = writes[_nm]
+        if not any(_tl for (_r, _tl) in _rows):
+            continue
+        _ok = True
+        for (_r, _tl) in _rows:
+            if not _is_dict_read(_r) or not _receiver_ok(_r):
+                _ok = False
+                break
+        if _ok:
+            _out.add(_nm)
+    return _out
+
+
 def param_tagged_defaults(func, names: set[str]) -> dict:
     """`{parameter name: default expression}` for each of `names` that has a
     declared default. `emit_infra._box_param_call_args` boxes an OMITTED
@@ -3040,9 +3209,40 @@ def param_none_box_names(gen, func) -> set:
     return out
 
 
+def _annotated_scalar_param_names(params) -> set:
+    """The ANNOTATED, non-star parameter names whose annotation is a plain
+    scalar (the int/float/bool vocabulary, Mojo or Python spelling): the slots
+    a call site can hand the shared None BOX to even though the annotation
+    names a value type -- Python enforces nothing, so `def f(x: int)` receives
+    what `f(d.get('z'))` actually passes.
+
+    Excluded: `object` (no representation decision -- its call sites decide,
+    and the untyped/dyn machinery already covers it), `Optional[...]`/
+    `Union[...]`/`|` spellings (the erased-representation rules own those,
+    `param_none_default_word_names` for the `= None` default), and anything
+    that is not a scalar annotation (a pointer/struct slot keeps its NULL
+    convention, where the bare 0 IS None)."""
+    out: set = set()
+    for _p in (params or []):
+        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+        if not _pn or _pn.startswith('*'):
+            continue
+        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
+        if _ann_absent(_ann) or not isinstance(_ann, str):
+            continue
+        _a = _ann.strip()
+        if not _a or _a == 'object':
+            continue
+        if 'Optional' in _a or 'Union' in _a or '|' in _a:
+            continue
+        if gimple_ctypes.is_scalar_annotation(_a):
+            out.add(_pn)
+    return out
+
+
 def param_none_test_names(gen, func) -> set:
-    """UNANNOTATED parameter names whose body asks a question only the TAGGED
-    word can answer: an identity/equality test against `None`
+    """Parameter names whose body asks a question only the TAGGED word can
+    answer: an identity/equality test against `None`
     (`x is None`, `x is not None`, `x == None`, `x != None`).
 
     `param_boxed_names` INCLUDES these, for the same reason it includes a
@@ -3053,9 +3253,14 @@ def param_none_test_names(gen, func) -> set:
     True for the integer 0: `def type_name(v): if v is None: ...` reported the
     integer 0 as NoneType where CPython says int (params/29).
 
-    The test must be on the parameter NAME itself, and the parameter must be
-    unannotated: an annotated `Optional[...]` slot keeps its own (erased)
-    representation, which every other rule already handles.
+    The test must be on the parameter NAME itself. The parameter is UNANNOTATED
+    or ANNOTATED SCALAR (`_annotated_scalar_param_names`: item 4 of
+    the dict-read-of-zero-is-None remainder -- an annotation is a
+    claim the call sites can violate, so `def f(x: int)` handed a missing dict
+    read receives the shared None BOX and the body's test must ask the box's
+    kind instead of folding to the constant False the proven-int fold answers
+    for a declared scalar). An annotated `Optional[...]` slot keeps its own
+    (erased) representation, which every other rule already handles.
 
     A parameter that the body uses as a REFERENCE — an attribute read off it
     (`node.left`), a subscript, or a `for` iterable — is NOT included, even
@@ -3068,14 +3273,39 @@ def param_none_test_names(gen, func) -> set:
     kinds are all values (`def type_name(v): ... type(v) ...`)."""
     out: set = set()
     _untyped = _untyped_param_names(getattr(func, 'params', None) or [])
-    if not _untyped:
+    _names = _untyped | _annotated_scalar_param_names(
+        getattr(func, 'params', None) or [])
+    if not _names:
         return out
     _none_tested, _reference_used = _untyped_param_usage(
-        getattr(func, 'body', None) or [], _untyped)
+        getattr(func, 'body', None) or [], _names)
     for _pn in _none_tested:
         if _pn not in _reference_used:
             out.add(_pn)
     return out
+
+
+def param_none_box_question_params(gen, func) -> set:
+    """The ANNOTATED SCALAR parameters of `func` whose body asks a None
+    question about the parameter itself -- the callee-side half of
+    `param_none_test_names`'s annotated extension.
+
+    The three `_reset_func` call sites union this into
+    `none_default_params` (`infra_infer.param_none_default_word_names`'s
+    output): the body's `x is None` then asks the box's kind
+    (`_lbt_boxed_none_compare`'s `_none_default` arm) and the proven-int fold
+    (`_lbt_proven_int_is_none`) stays silent for the parameter, because a call
+    site can hand it the shared None BOX whatever its annotation says. The
+    unannotated None-tested parameters need no seeding (the untyped-parameter
+    machinery already marks them), and `= None`-defaulted ones are already in
+    `param_none_default_word_names`."""
+    _cand = _annotated_scalar_param_names(getattr(func, 'params', None) or [])
+    _cand -= _untyped_param_names(getattr(func, 'params', None) or [])
+    if not _cand:
+        return set()
+    _none_tested, _reference_used = _untyped_param_usage(
+        getattr(func, 'body', None) or [], _cand)
+    return {_pn for _pn in _none_tested if _pn not in _reference_used}
 
 
 # The calls whose argument is asked about its KIND, not its value. `type(x)`
