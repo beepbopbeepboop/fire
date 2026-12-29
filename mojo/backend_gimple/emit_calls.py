@@ -4514,6 +4514,18 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """`getattr(obj, name[, default])`.
 
     One arm of `_lower_call`, which tests the condition and calls this."""
+    # `getattr(mod, 'Cls'[, d])` naming a class the imported module defines
+    # is `mod.Cls`. The dispatch below answers only struct instances, so the
+    # module's placeholder word always got the default: self-built,
+    # `SliceExpr = getattr(_fc, 'SliceExpr', None)` was None.
+    if (isinstance(node.args[0], gimple_ctypes.IdentExpr)
+            and isinstance(node.args[1], gimple_ctypes.StringLiteral)
+            and _as_str(node.args[0].name) in gen._module_alias_names
+            and _as_str(node.args[0].name) not in gen.var_types
+            and _gfs.module_member_is_struct(gen, _as_str(node.args[0].name),
+                                             _as_str(node.args[1].value))):
+        return gex._lower_MemberExpr(gen, gimple_ctypes.MemberExpr(
+            obj=node.args[0], member=_as_str(node.args[1].value)))
     # `getattr(f, "_cached", None)` where `f` is a free function
     # memoizing a value on itself (see `_func_attrs`'s pre-scan
     # docstring, gen_module Phase 1) — read the real backing global

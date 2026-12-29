@@ -31599,7 +31599,9 @@ def gen_module_impl(self, stmts: list):
     # below needs; the single-answer `_ctor_scalar_obs` cannot hold both.
     _ctor_struct_cands: dict = {}        # "<struct>::<pname>" -> [ "<Struct> *", ... ]
 
-    def _note_struct_cand(_k, _t):
+    # Typed: unannotated, `_t` is a word self-built, so `not in` compared
+    # addresses and one struct was listed (and dispatched on) twice.
+    def _note_struct_cand(_k: str, _t: str):
         if not gimple_ctypes.TypeLattice.ends_in_star(_t):
             return
         _cl = _ctor_struct_cands.get(_k)

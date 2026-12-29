@@ -73,14 +73,14 @@ UnaryOp = _fc.UnaryOp
 BinaryOp = _fc.BinaryOp
 CompareChain = _fc.CompareChain
 CallExpr = _fc.CallExpr
-TupleExpr = getattr(_fc, 'TupleExpr', None)
-ListExpr = getattr(_fc, 'ListExpr', None)
-DictExpr = getattr(_fc, 'DictExpr', None)
-DottedLiteral = getattr(_fc, 'DottedLiteral', None)
-SubscriptExpr = getattr(_fc, 'SubscriptExpr', None)
-SliceExpr = getattr(_fc, 'SliceExpr', None)
-Comprehension = getattr(_fc, 'Comprehension', None)
-TernaryExpr = getattr(_fc, 'TernaryExpr', None)
+TupleExpr = _fc.TupleExpr
+ListExpr = _fc.ListExpr
+DictExpr = _fc.DictExpr
+DottedLiteral = _fc.DottedLiteral
+SubscriptExpr = _fc.SubscriptExpr
+SliceExpr = _fc.SliceExpr
+Comprehension = _fc.Comprehension
+TernaryExpr = _fc.TernaryExpr
 ComptimeVarStmt = _fc.ComptimeVarStmt
 # Static ComptimeVarStmt view of a boxed handle, for the same reason
 # fire_compiler._as_comptimevar_node exists: a field read straight off a
@@ -2681,11 +2681,17 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
     if SliceExpr is not None and isinstance(node, SliceExpr):
         if not _const_foldable(node.obj, bindings, call_hook, conforms_to_pred):
             return False
-        for _part in (getattr(node, 'start', None),
-                      getattr(node, 'stop', None),
-                      getattr(node, 'step', None)):
-            if _part is not None and not _const_foldable(_part, bindings, call_hook, conforms_to_pred):
-                return False
+        # One test per bound, not a loop over a tuple of them: self-built, an
+        # absent bound stored in a tuple comes back as the integer 0, not None.
+        _lo = getattr(node, 'start', None)
+        if _lo is not None and not _const_foldable(_lo, bindings, call_hook, conforms_to_pred):
+            return False
+        _hi = getattr(node, 'stop', None)
+        if _hi is not None and not _const_foldable(_hi, bindings, call_hook, conforms_to_pred):
+            return False
+        _by = getattr(node, 'step', None)
+        if _by is not None and not _const_foldable(_by, bindings, call_hook, conforms_to_pred):
+            return False
         return True
     if TernaryExpr is not None and isinstance(node, TernaryExpr):
         return (_const_foldable(node.condition, bindings, call_hook, conforms_to_pred)
