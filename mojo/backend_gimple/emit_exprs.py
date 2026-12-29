@@ -3924,6 +3924,14 @@ _SYS_FLAGS_INT_FIELDS = (
 )
 
 
+def _some_struct_has_field(gen, name: str) -> bool:
+    """Whether any registered struct declares a field called `name`."""
+    for _sn in gen.struct_field_types:
+        if name in gen.struct_field_types[_sn]:
+            return True
+    return False
+
+
 def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # `type(x).__name__` first: it must lower its ARGUMENT, not the
     # `type(...)` result, or the value that decides the answer is gone (see
@@ -5763,13 +5771,16 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # Opaque Python object typed as int, void *, or built-in container — use runtime attribute accessor
         # GIMPLE requires function args to be simple vars, not cast expressions
         if (node.member == 'handlers'
-                and gimple_ctypes.TypeLattice.is_int_word_or_voidp(ot)):
+                and gimple_ctypes.TypeLattice.is_int_word_or_voidp(ot)
+                and not _some_struct_has_field(gen, 'handlers')):
             # A `logging` shim logger (an opaque word) has no handler
             # registry: the shim writes through `mojo_logging_emit` straight
             # to stderr, so an empty list is the truthful "no handlers
             # configured" and keeps `if not logger.handlers:` from reaching
             # the runtime getattr (which raised on the NULL module marker
-            # before the shim).
+            # before the shim). Not when a struct has a `handlers` field: the
+            # word is then an instance, and a fresh list in place of its field
+            # dropped every `copied.handlers.append(h)`.
             return 'MojoList *', gen._rt_call('MojoList *', 'mojo_list_new', [])
         # A genuine 4-byte 'int' (as opposed to the 8-byte int64_t most
         # producers actually emit under this same 'int' type tag) is a

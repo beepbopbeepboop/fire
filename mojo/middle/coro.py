@@ -1305,7 +1305,10 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
         # A slice of a name whose kind is unknown is a sequence the SAME KIND as
         # the name (a str, a bytes, a list): a pointer word, never a float, so it
         # can travel as a tagged word without boxing.
-        if env.get(expr.obj.name) in (None, 'w'):
+        # Membership first: compiled, a `.get` miss on this str|tuple dict is the
+        # int 0, which is not found in `(None, 'w')`.
+        _sliced = _cm_as_str(expr.obj.name)
+        if _sliced not in env or env[_sliced] in (None, 'w'):
             return 'w'
         return None
     # `os.fspath(x)` / `fsencode(x)`: a str or bytes -- a pointer word.
@@ -2598,6 +2601,22 @@ def _is_none_yield(y) -> bool:
         or (isinstance(y.value, N.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(y.value.name)))
 
 
+def _is_list_local(expr, env: dict | None) -> bool:
+    """Whether `expr` is a bare name `env` records as a `('list', kind)` local.
+
+    Spelled as `_yield_kind`'s IdentExpr arm is: compiled, an `isinstance(...,
+    tuple)` written over `env.get(name)` folded to False and dropped the arm."""
+    if not isinstance(expr, N.IdentExpr) or env is None:
+        return False
+    _nm = _cm_as_str(expr.name)
+    if _nm not in env:
+        return False
+    v = env[_nm]
+    if isinstance(v, tuple):
+        return _cm_as_str(v[0]) == 'list'
+    return False
+
+
 def _generator_value_kind(fn: N.FunctionDef,
                           env: dict | None = None,
                           delegated=None) -> tuple[str | None, str]:
@@ -2617,9 +2636,7 @@ def _generator_value_kind(fn: N.FunctionDef,
             if _is_none_yield(n):
                 has_none = True
                 k = 'i'
-            elif isinstance(n.value, N.IdentExpr) \
-                    and isinstance((env or {}).get(n.value.name), tuple) \
-                    and (env or {}).get(n.value.name, ('',))[0] == 'list':
+            elif _is_list_local(n.value, env):
                 # A BARE list name yields the list itself, not its element:
                 # `_yield_kind`'s IdentExpr arm answers the ELEMENT kind
                 # (for `yield xs[i]` shapes), which typed a bare-list slot

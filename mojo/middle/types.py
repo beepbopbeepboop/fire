@@ -4449,6 +4449,7 @@ _STRING_ONLY_METHODS = frozenset({
     'upper', 'format', 'isalnum', 'isdigit', 'isspace', 'isupper',
     'islower', 'isalpha', 'zfill', 'capitalize', 'title', 'join',
     'partition', 'rpartition', 'swapcase', 'expandtabs', 'casefold',
+    'isidentifier', 'isprintable', 'isnumeric', 'istitle',
 })
 
 
