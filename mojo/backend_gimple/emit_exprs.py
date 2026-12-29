@@ -65,7 +65,8 @@ import mojo.backend_gimple.emit_infra as ginf
 import mojo.middle.infra_infer as ginf_mid
 from mojo.middle.loops_shared import enumerate_start_nodes, template_items, _TEMPLATE_PARTS
 from mojo.middle.module_shared import (
-    builtin_module_constant, bare_global_read_plan, _gmi_host_const_literal)
+    builtin_module_constant, bare_global_read_plan, _gmi_host_const_literal,
+    stat_constant_text, host_opcode_table)
 # `_BOXED_CONTAINER_CTYPES` now lives in `mojo.middle.types` next to
 # `_CONTAINER_KIND_TYPES` (see its own comment for why it left this file) and
 # is imported under its own name: `import *` would drop the leading underscore.
@@ -2978,21 +2979,16 @@ def _mark_boxed_field_read(gen, struct_name, member, field_type, t) -> None:
 
 
 def _stat_module_constant(gen, node):
-    """`stat.S_IRUSR` & co: the `stat` module's integer constants, resolved at
-    compile time from the host's own `stat` (values are platform ABI, fixed for
-    the build). None unless `node` is `<stat module name>.<UPPER_CASE int>`."""
+    """`stat.S_IRUSR` & co: the decimal text of one of the `stat` module's
+    integer constants (`module_shared.stat_constant_text`). '' unless `node`
+    is `<stat module name>.<such a constant>`."""
     if not (isinstance(node.obj, gimple_ctypes.IdentExpr)
-            and node.obj.name not in gen.var_types
-            and _as_str(node.member).isupper() and _as_str(node.member).startswith('S_')):
-        return None
+            and node.obj.name not in gen.var_types):
+        return ''
     _imp = getattr(gen, 'imported_symbols', {}).get(node.obj.name) or {}
     if node.obj.name != 'stat' and _imp.get('module') != 'stat':
-        return None
-    import stat as _stat_mod
-    _v = getattr(_stat_mod, node.member, None)
-    if isinstance(_v, int) and not isinstance(_v, bool):
-        return _v
-    return None
+        return ''
+    return stat_constant_text(_as_str(node.member))
 
 
 # `os.path.<name>` functions the runtime implements, as function VALUES in the
@@ -4011,8 +4007,8 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     if len(gen._frames_mods) > 0 and node.member in _FRAME_ATTRS:
         return _lme_frame_attr(gen, node)
     _sc = _stat_module_constant(gen, node)
-    if _sc is not None:
-        return 'int64_t', gen._cast('int64_t', f"{_sc}")
+    if _sc:
+        return 'int64_t', gen._cast('int64_t', _sc)
     # `os.walk` / `glob.glob` / `glob.iglob` as a VALUE (passed, stored): the
     # runtime's own function, by address (see calls_shared._callable_value_symbol).
     if (isinstance(node.obj, gimple_ctypes.IdentExpr)
@@ -4626,37 +4622,16 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             # summarize_stats' `_load_metadata_from_source`).
             #
             # The dicts are host constants of the same class as
-            # `sys.platform` above: fold the HOST interpreter's own
-            # `opcode` module values into a dict literal at compile
-            # time (the dylib's Lib anchor is the same host interpreter
-            # family the argparse TU is compiled from). On the
-            # self-hosted compiler the lazy import declines (None) and
-            # the read keeps its previous fall-through instead of
-            # inventing a table. Residual: reads INSIDE opcode's own TU
-            # (its module-level re-export loop) still see the unbound
+            # `sys.platform` above: fold the host stdlib's own tables into a
+            # dict literal at compile time (the dylib's Lib anchor is the same
+            # host interpreter family the argparse TU is compiled from). They
+            # are READ FROM THE FILE, not imported: the self-hosted compiler
+            # has no host `opcode` module. Residual: reads INSIDE opcode's own
+            # TU (its module-level re-export loop) still see the unbound
             # globals — a separate locus in that TU's import binding.
-            try:
-                import opcode as _host_opcode
-                _ov = getattr(_host_opcode, node.member, None)
-            except Exception:
-                _ov = None
-            # The host values are `frozendict`s (3.15's
-            # `_opcode_metadata` mappings), not plain dicts: accept any
-            # mapping of str -> int by its items.
-            _ov_items = None
-            if _ov is not None:
-                try:
-                    _ov_items = list(_ov.items())
-                except Exception:
-                    _ov_items = None
-            if _ov_items is not None and all(
-                    isinstance(_k, str) and isinstance(_v, int)
-                    for _k, _v in _ov_items):
-                _pairs = [(StringLiteral(value=_k, line=node.line, col=node.col),
-                           IntLiteral(value=_v, line=node.line, col=node.col))
-                          for _k, _v in _ov_items]
-                return gen.lower_expr(DictExpr(
-                    pairs=_pairs, line=node.line, col=node.col))
+            _ov_table = host_opcode_table(_as_str(node.member), node.line, node.col)
+            if _ov_table is not None:
+                return gen.lower_expr(_ov_table)
         if _canon == 'sys' and node.member == 'maxsize':
             # `sys.maxsize` as a VALUE: the host's largest `Py_ssize_t`, which is
             # `INT64_MAX` on every 64-bit target this compiler emits for (its

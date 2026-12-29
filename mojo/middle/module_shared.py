@@ -14,6 +14,8 @@ from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLitera
 from fire_compiler import ExceptHandler, _ann_absent
 from module_loader import load_module, get_symbol_type
 import ast_rewriter
+from host_python import host_stdlib_dir
+from mojo.middle.module_parse import parse_module_file
 import mlir
 import regex_compile
 import mojo.middle.cross_module as _cross_module
@@ -470,6 +472,55 @@ def builtin_module_constant_names(module: str) -> tuple:
     markers, so it must be able to ask which names exist without holding a
     second copy of the keys)."""
     return tuple(_BUILTIN_MODULE_CONSTANTS.get(module, {}).keys())
+
+
+# The `S_*` integer constants of the `stat` module: platform ABI, fixed for
+# the build. A table rather than the running interpreter's `stat`, which the
+# self-hosted compiler does not have.
+_STAT_CONSTANTS = {
+    'S_ENFMT': 0o2000, 'S_IEXEC': 0o100, 'S_IFBLK': 0o60000,
+    'S_IFCHR': 0o20000, 'S_IFDIR': 0o40000, 'S_IFDOOR': 0,
+    'S_IFIFO': 0o10000, 'S_IFLNK': 0o120000, 'S_IFPORT': 0,
+    'S_IFREG': 0o100000, 'S_IFSOCK': 0o140000,
+    'S_IFWHT': 0o160000 if sys.platform == 'darwin' else 0,
+    'S_IREAD': 0o400, 'S_IRGRP': 0o40, 'S_IROTH': 0o4, 'S_IRUSR': 0o400,
+    'S_IRWXG': 0o70, 'S_IRWXO': 0o7, 'S_IRWXU': 0o700, 'S_ISGID': 0o2000,
+    'S_ISUID': 0o4000, 'S_ISVTX': 0o1000, 'S_IWGRP': 0o20, 'S_IWOTH': 0o2,
+    'S_IWRITE': 0o200, 'S_IWUSR': 0o200, 'S_IXGRP': 0o10, 'S_IXOTH': 0o1,
+    'S_IXUSR': 0o100,
+}
+
+
+def stat_constant_text(name: str) -> str:
+    """The decimal text of `stat.<name>`, or ''. Text, so that a constant that
+    is 0 still reads as an answer."""
+    if name not in _STAT_CONSTANTS:
+        return ''
+    return str(_STAT_CONSTANTS[name])
+
+
+def host_opcode_table(member: str, line: int, col: int):
+    """The `DictExpr` for `opcode.opmap` / `opcode._specialized_opmap`, read
+    from the host stdlib's `_opcode_metadata.py`, or None."""
+    path = os.path.join(host_stdlib_dir(), '_opcode_metadata.py')
+    if not os.path.isfile(path):
+        return None
+    for stmt in parse_module_file(path):
+        if not (isinstance(stmt, AssignStmt) and isinstance(stmt.target, IdentExpr)
+                and stmt.target.name == member):
+            continue
+        value = stmt.value
+        if not isinstance(value, CallExpr):      # `frozendict(NAME=int, ...)`
+            return None
+        pairs = []
+        for kw in value.kwargs:
+            number = kw[1]
+            if not isinstance(number, IntLiteral):
+                return None
+            pairs.append((StringLiteral(value=_as_str(kw[0]), line=line, col=col),
+                          IntLiteral(value=number.value, line=line, col=col)))
+        return DictExpr(pairs=pairs, line=line, col=col)
+    return None
 
 
 import re as _re
