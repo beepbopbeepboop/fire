@@ -3190,16 +3190,17 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
         # self-hosted compiler, so derive the value/nested types straight
         # from the FLAT `_field_annotations` map (a `dict[str, str]`,
         # intact under self-compile) when they come back empty.
-        if stored is None or _nested is None:
+        # `not`, never `is None`: compiled, a miss is the word 0.
+        if not stored or not _nested:
             _ann = gen._field_annotations.get(struct_name + '.' + node.member)
             if _ann:
-                if stored is None:
+                if not stored:
                     _av = gen._annotation_dict_val_type(_ann)
-                    if _av is not None:
+                    if _av:
                         stored = _av
-                if _nested is None:
+                if not _nested:
                     _an = gen._annotation_dict_nested_val_type(_ann)
-                    if _an is not None:
+                    if _an:
                         _nested = _an
         if stored:
             gen._dict_val_types[t] = stored
