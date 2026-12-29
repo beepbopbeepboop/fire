@@ -5080,7 +5080,16 @@ def _lc_next_word_receiver(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]
                 _hasd = gen._new_val('int', '1')
                 _dt2, _dv2 = gen.lower_expr(_a1)
                 _dw = gen._to_int64(_dt2, _dv2)
-        _nr = gen._call_expr('int64_t', 'mojo_next_word',
+        _a0 = node.args[0]
+        # `iter(word)` lowers to the word itself, so `next(iter(x))` over a
+        # container must ask the run time for its first element.
+        _next_fn = 'mojo_next_word'
+        if (isinstance(_a0, gimple_ctypes.CallExpr)
+                and isinstance(_a0.func, gimple_ctypes.IdentExpr)
+                and _a0.func.name == 'iter' and len(_a0.args) == 1
+                and not gen._locally_binds_name('iter')):
+            _next_fn = 'mojo_next_iter_word'
+        _nr = gen._call_expr('int64_t', _next_fn,
                              [('int64_t', gen._to_int64(_w_t, _w_v)), ('int', _hasd),
                               ('int64_t', _dw)])
         gen._word_mark_dyn(_nr)
@@ -8738,7 +8747,8 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 _it_at = gen._quick_type(_it_inner)
             except Exception:
                 _it_at = ''
-        if (gimple_ctypes.TypeLattice.is_set(_it_at) or gimple_ctypes.TypeLattice.is_list(_it_at)):
+        if (gimple_ctypes.TypeLattice.is_set(_it_at) or gimple_ctypes.TypeLattice.is_list(_it_at)
+                or gimple_ctypes.TypeLattice.is_dict(_it_at)):
             return _lower_next_iter_container(gen, node)
     # `next(it)` / `next(it, default)` on a resumable list-iterator local
     # (bound earlier by `it = iter(<list>)`, tracked in `_list_iter_cursor`).
@@ -11140,6 +11150,13 @@ def _lower_next_iter_container(gen, node: gimple_ctypes.CallExpr) -> tuple[str, 
     _it = node.args[0]
     _inner = _it.args[0] if getattr(_it, 'args', None) else None
     at, av = gen.lower_expr(_inner)
+    _kinded_keys = False
+    if gimple_ctypes.TypeLattice.is_dict(at):
+        # A dict iterates its keys.
+        _key_elem, _kinded_keys = ginf._dict_key_list_elem(gen, av)
+        av = gen._rt_call('MojoList *', 'mojo_dict_keys', [av])
+        at = 'MojoList *'
+        _elem_put(gen, av, _key_elem)
     # The element type of `x`, which for a DICT-ITEMS list is a pair — a
     # 2-element MojoList — and not the dict's value type. `_elem_of` reports
     # `int64_t` here because `.items()` records the dict's VALUE type on
@@ -11177,13 +11194,16 @@ def _lower_next_iter_container(gen, node: gimple_ctypes.CallExpr) -> tuple[str, 
     bb_have = gen._new_bb(); bb_empty = gen._new_bb(); bb_done = gen._new_bb()
     gen._cond_goto(have, bb_have, bb_empty)
     gen._emit_label(bb_have)
-    if suf == 'str':
+    if _kinded_keys:
+        first = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{src}", zero])
+        gen._word_mark_boxed(result)
+    elif suf == 'str':
         first = gen._rt_call('char *', 'mojo_list_get_str', [f"{src}", zero])
     elif gimple_ctypes.TypeLattice.is_double(suf):
         first = gen._rt_call('double', 'mojo_list_get_double', [f"{src}", zero])
     else:
         first = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{src}", zero])
-    gen._safe_coerce_emit(suf, elem, first, result)
+    gen._safe_coerce_emit('int64_t' if _kinded_keys else suf, elem, first, result)
     gen._goto(bb_done)
     gen._emit_label(bb_empty)
     if len(node.args) == 2:
