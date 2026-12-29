@@ -12363,7 +12363,7 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
     # `MojoBytes *`).
     parts = _parse_percent_template(fmt_bytes)
 
-    def _lit_bytes(text):
+    def _lit_bytes(text: str):
         # Explicit accumulation loop, NOT `''.join(<genexpr>)` — see
         # `_lower_StringLiteral`'s identical fix above for why.
         body = ''
