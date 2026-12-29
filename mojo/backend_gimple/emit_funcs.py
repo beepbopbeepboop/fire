@@ -5334,8 +5334,16 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
                     param_defaults=getattr(node, 'param_defaults', None),
                     default_none_params=ginf.param_default_none_names(
                         gen, node, _as_str(node.name)),
-                    none_default_params=ginf.param_none_default_word_names(
-                        gen, node, _as_str(node.name)),
+                    none_default_params=(
+                        ginf.param_none_default_word_names(
+                            gen, node, _as_str(node.name))
+                        # Item 4 of the dict-read-of-zero-is-None remainder:
+                        # an annotated SCALAR parameter whose body asks a
+                        # None question -- the call sites can hand it the
+                        # shared None BOX whatever its annotation says, so
+                        # the body's identity test must ask the box's kind
+                        # and the proven-int fold must stay silent for it.
+                        | ginf.param_none_box_question_params(gen, node)),
                     mixed_field_params=ginf.param_mixed_field_names(
                         gen, _as_str(node.name)),
                     bigint_params=ginf.param_bigint_names(
@@ -7258,9 +7266,11 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                     default_none_params=ginf.param_default_none_names(
                         gen, node,
                         f"{struct_name}_{_as_str(node.name)}{overload_id}"),
-                    none_default_params=ginf.param_none_default_word_names(
-                        gen, node,
-                        f"{struct_name}_{_as_str(node.name)}{overload_id}"),
+                    none_default_params=(
+                        ginf.param_none_default_word_names(
+                            gen, node,
+                            f"{struct_name}_{_as_str(node.name)}{overload_id}")
+                        | ginf.param_none_box_question_params(gen, node)),
                     mixed_field_params=ginf.param_mixed_field_names(
                         gen, f"{struct_name}_{_as_str(node.name)}{overload_id}"),
                     bigint_params=ginf.param_bigint_names(

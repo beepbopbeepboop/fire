@@ -2882,6 +2882,14 @@ class GimpleGen:
         # same statement would collide and whichever ran second would read
         # the other's candidates back.
         self._field_scan_assign_cache: dict = {}
+        # `{struct name: {field name}}` for every PHANTOM field the mint
+        # typed from a boxed dict read (`o.m = d.get(k)` at a bare receiver,
+        # item 2 of the dict-read-of-zero-is-None remainder): the field's
+        # miss is the shared None BOX, and no `self.<m> = ...` store is
+        # visible to `_field_store_classes` for a bare-receiver write, so
+        # this record is the compare-side evidence (`member_may_be_none_box`)
+        # that the field may hold the box.
+        self._phantom_none_box_fields: dict = {}
         # Phase 3 (same doc, same pattern): per-function/method memoization
         # of `_infer_param_types`'s own expensive per-parameter AST scan
         # (`analyze_param_usage`, gen_module's Pass 1.3 unannotated-parameter

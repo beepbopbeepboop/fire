@@ -5468,8 +5468,11 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
                     param_defaults=getattr(ci.inner_def, 'param_defaults', None),
                     default_none_params=ginf.param_default_none_names(
                         gen, ci.inner_def, _as_str(ci.lifted_name)),
-                    none_default_params=ginf.param_none_default_word_names(
-                        gen, ci.inner_def, _as_str(ci.lifted_name)))
+                    none_default_params=(
+                        ginf.param_none_default_word_names(
+                            gen, ci.inner_def, _as_str(ci.lifted_name))
+                        | ginf.param_none_box_question_params(
+                            gen, ci.inner_def)))
     # Set module context for global field access -- same fix, same reason
     # as _gen_struct_method's identical line just above: a lifted closure
     # is emitted BEFORE its owning gen_func/_gen_struct_method call sets

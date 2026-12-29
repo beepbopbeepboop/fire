@@ -11826,6 +11826,26 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                                 and isinstance(vv.elements[1], (ListExpr, TupleExpr))
                                 and all(isinstance(_pe, StringLiteral) for _pe in vv.elements[1].elements)
                                 for k, vv in _pairs)
+                            # A dict literal whose values are all scalars or
+                            # strings (`d: dict[str, int] = {'a': 0, 'b': 2}`,
+                            # or a mixed `{'n': None, 's': 'x'}`) stores each
+                            # entry through the setter its kind owns: the
+                            # `else` below leaves the dict EMPTY, and `C.d['b']`
+                            # raised KeyError where CPython answers the stored
+                            # value (the class-body dict literal defect written
+                            # up in the dict-read-of-zero-is-None remainder).
+                            # The value-type record is the same join a regular
+                            # dict literal records (`dict_literal_val_ctype`,
+                            # the one definition both lowerings share), so the
+                            # read side -- the boxed subscript this shape takes,
+                            # and any typed getter a later read picks -- agrees
+                            # with what the stores wrote.
+                            _all_scalar = bool(_pairs) and all(
+                                isinstance(k, StringLiteral)
+                                and (isinstance(vv, (IntLiteral, FloatLiteral,
+                                                     BoolLiteral, StringLiteral))
+                                     or self._is_none_literal(vv))
+                                for k, vv in _pairs)
                             if _all_str:
                                 for k, vv in _pairs:
                                     _di.append(_register_literal(vv.value))
@@ -11849,6 +11869,23 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                                     _di.append(f'  mojo_list_append_str ({_sl}, "{_c_escape(vv.elements[0].value)}");')
                                     _di.append(f'  mojo_list_append_int ({_sl}, (int64_t){_pl});')
                                     _di.append(f'  mojo_dict_set_int ({mangled}, "{_c_escape(k.value)}", (int64_t){_sl});')
+                                class_attr_inits.extend(_di)
+                            elif _all_scalar:
+                                for k, vv in _pairs:
+                                    _key = _c_escape(k.value)
+                                    if isinstance(vv, IntLiteral):
+                                        _di.append(f'  mojo_dict_set_int ({mangled}, "{_key}", {_signed_int64_c_literal(vv.value)});')
+                                    elif isinstance(vv, FloatLiteral):
+                                        _di.append(f'  mojo_dict_set_double ({mangled}, "{_key}", {_float_c_literal(vv.value)});')
+                                    elif isinstance(vv, BoolLiteral):
+                                        _di.append(f'  mojo_dict_set_bool ({mangled}, "{_key}", {1 if vv.value else 0});')
+                                    elif isinstance(vv, StringLiteral):
+                                        _di.append(_register_literal(vv.value))
+                                        _di.append(f'  mojo_dict_set_str ({mangled}, "{_key}", "{_c_escape(vv.value)}");')
+                                    else:
+                                        _di.append(f'  mojo_dict_set_none ({mangled}, "{_key}");')
+                                self._global_dict_val_types[mangled] = (
+                                    gimple_exprtypes.dict_literal_val_ctype(self, _pairs))
                                 class_attr_inits.extend(_di)
                             else:
                                 class_attr_inits.append(f"  {mangled} = mojo_dict_new();")
@@ -15973,6 +16010,13 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     _gen_tag_defs: dict = _gmp_module_generator_defs(self)
     self._callsite_tagged_params: dict = ginf.callsite_tagged_literal_params(
         module_stmts, all_functions, all_structs_for_methods, _gen_tag_defs)
+    # The module-global names whose EVERY write is a dict read (item 3 of
+    # the dict-read-of-zero-is-None remainder): a toplevel
+    # `top = M.get('a')` stores the boxed read's word, and a function's
+    # `top is None` has no local bindings to ask -- the whole-module scan is
+    # the evidence `_lbt_is_int_dict_read` reads for those globals.
+    self._int_read_global_names: set = ginf.int_read_global_names(
+        module_stmts, all_functions, all_structs_for_methods)
     # The closure counterpart's rows (nested defs, keyed by LIFTED name —
     # `_gmi_closure_callsite_tagged_params`, which ran earlier in this same
     # pass): merged here because the assignment above RESETS the table, and
@@ -24435,6 +24479,26 @@ def _gmp_collect_imported_names(self, stmts: list, _imported_names: set) -> None
                     _imported_names.add(_im_bound)
 
 
+def _boxed_dict_read_value(value) -> bool:
+    """Is this assigned value a BOXED dict read -- a `.get`/`.pop`/
+    `.setdefault` call with NO default argument?
+
+    The phantom-field mint asks it (item 2 of the dict-read-of-zero-is-None
+    remainder): such a read's miss is the shared None box, so a field minted
+    from it must be the int64_t word (a 4-byte `int` truncates the box) and
+    its None convention is the box.
+    The receiver's value DOMAIN is not asked here: a str/container-domain
+    read types the mint from `_quick_type` already (the `ends_in_star` /
+    double overrides above run first), so this arm only ever fires for a
+    read whose quick type is the plain word.
+    """
+    return (isinstance(value, CallExpr)
+            and isinstance(value.func, MemberExpr)
+            and _as_str(value.func.member) in ('get', 'pop', 'setdefault')
+            and len(_as_list(getattr(value, 'args', None) or [])) <= 1
+            and not (getattr(value, 'kwargs', None) or []))
+
+
 def _scan_body_for_local_field_access(self, _struct_by_name: dict, body, own_struct_name):
     # Collect EVERY struct type each local name is ever bound to, then
     # keep only unambiguous names. The candidate scan is flow-insensitive
@@ -24475,6 +24539,7 @@ def _scan_body_for_local_field_access(self, _struct_by_name: dict, body, own_str
     # not represented, exactly as `local_type_sets` drops an ambiguous
     # name rather than guessing.
     _assigned_member_ctypes = {}
+    _assigned_member_values = {}
     for stmt in body:
         for obj_name, fn, value in _gmh_scan_stmt_member_assigns(self, stmt):
             _k = (obj_name, fn)
@@ -24484,6 +24549,7 @@ def _scan_body_for_local_field_access(self, _struct_by_name: dict, body, own_str
                 _assigned_member_ctypes[_k] = self._quick_type(value)
             except Exception:
                 pass
+            _assigned_member_values[_k] = value
     for stmt in body:
         for obj_name, fn in _gmh_scan_stmt_member_candidates(self, stmt):
             target_struct = local_types.get(obj_name)
@@ -24607,9 +24673,27 @@ def _scan_body_for_local_field_access(self, _struct_by_name: dict, body, own_str
             # member assigned an ordinary integer keeps exactly the
             # declaration it has always had.
             _mft = 'int'
-            _afn = _assigned_member_ctypes.get((obj_name, fn))
+            _akey = (obj_name, fn)
+            _afn = _assigned_member_ctypes.get(_akey)
             if _afn and (gimple_ctypes.TypeLattice.ends_in_star(_afn) or (gimple_ctypes.TypeLattice.is_double(_afn) or gimple_ctypes.TypeLattice.is_c_float(_afn))):
                 _mft = _afn
+            if _mft == 'int' and _boxed_dict_read_value(
+                    _assigned_member_values.get(_akey)) \
+                    and gimple_ctypes.TypeLattice.is_int_word(_afn or ''):
+                # The member is assigned a BOXED dict read (`o.m = d.get(k)`
+                # at a bare receiver -- item 2 of the dict-read-of-zero-is-None
+                # remainder): the read's miss is the shared None BOX, and
+                # storing it through a
+                # 4-byte `int` field TRUNCATES the box to its low 32 bits --
+                # `o.m is None` then compared the truncated address and
+                # `print(o.m)` printed the address decimal. The field is the
+                # int64_t word (a box fits a word), and the record below is
+                # the compare-side evidence (`member_may_be_none_box`) that
+                # this field's None is the box: no `self.<m> = ...` store is
+                # visible to `_field_store_classes` for a bare-receiver write.
+                _mft = 'int64_t'
+                self._phantom_none_box_fields.setdefault(
+                    _as_str(target_struct), set()).add(_as_str(fn))
             self.struct_field_types[target_struct][fn] = _mft
             if target_def is not None and not any(
                     isinstance(f, VarDecl) and f.name == fn for f in target_def.fields):

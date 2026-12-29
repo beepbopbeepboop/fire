@@ -88,10 +88,15 @@ FLAG_RUNTIME_KINDED = 256  # a container whose slot kinds are known only at
                           # lives on the value as well as in its
                           # `_struct_slot_kinds` row.
 
-FLAG_INT_READ = 512       # a word read out of a dict known to hold ints
-                          # (`.get`/`.pop`/`.setdefault`): a 0 is the stored
-                          # integer, and an absent key or a stored None is the
-                          # shared None box, never the bare 0. `carry` moves it.
+FLAG_INT_READ = 512       # a word read out of a dict whose None is the shared
+                          # box and never the bare 0: a read out of a dict
+                          # KNOWN to hold ints or bools (`.get`/`.pop`/
+                          # `.setdefault`: a 0 is the stored integer), and
+                          # EVERY no-default boxed get (`mojo_dict_get_boxed*`,
+                          # known domain or not -- its miss is the box, and a
+                          # stored None is a kind-4 slot answered with that
+                          # same box once the store side records it, so its
+                          # bare 0 is a stored value too). `carry` moves it.
 
 
 class ValueInfo:
