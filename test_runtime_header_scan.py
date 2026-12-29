@@ -827,7 +827,8 @@ def test_every_declaration_is_seen():
     # 1283 -> 1286. `--fix` wrote every quoted figure from the live scan.
     # 1166 -> 1167 (2026-12-27, mojo_needle_str: the left operand of `in <str>`).
     # 1184 -> 1185 (2026-12-29, mojo_unicodedata_lookup, `char *` in and out).
-    for header, want in (('fire_runtime.h', 1185),   # --fix writes the live figure
+    # 1185 -> 1186 (2026-12-29, mojo_exc_obj_or_msg).
+    for header, want in (('fire_runtime.h', 1186),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
     # `MojoList *` parameter), the box-shaped sibling of the int/str/double
