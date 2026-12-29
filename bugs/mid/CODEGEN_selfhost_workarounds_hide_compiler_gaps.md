@@ -3,7 +3,7 @@
 Found 2026-12-27 while making the self-built compiler's `--dump` match. Each was
 avoided in the compiler's source or left alone; user programs can still hit them.
 
-## Status 2026-12-28: items 1-5,7,8,9 fixed; item 6 open
+## Status 2026-12-28: items 1-9 fixed; two remainders open
 
 Items 1-5 were fixed on branch `work/bug-mid-codegen-selfhost-workarounds-hid`
 (commits `31c0be691` items 1/2/3/5, `f6353710c` item 4) and landed on master in
@@ -82,10 +82,35 @@ assumption all five items were the whole doc; master had since grown items
      FIXED 2026-12-28 (test_codegen_nested_def_callee_return_facts.py).
    * an INDIRECT call (function VALUE, `show(fn, arg)`) has no callee name to
      consult at all — same doc's family.
-6. **OPEN.** `list(x) == ['Enum']` on an untyped `x` is always False (CPython
-   True). Original symptom from the 2026-12-27 dump-match work; needs a
-   reproducer pinned to the actual failing shape (a naive untyped-param case
-   passed in this tree, so the real trigger is narrower than the headline).
+6. **FIXED (this branch).** `list(x) == ['Enum']` on an untyped `x` was
+   always False (CPython True). The naive untyped-param shape passed in this
+   tree; the real trigger is the MERGE — `x or []`, and the ternary/`and`
+   twin. ROOT CAUSE: each merge edge stores its branch through
+   `_safe_coerce_emit`/`_copy`, and `carry_value_info` carries the source's
+   container-element record into the merge temp — but the merge temp holds
+   WHICHEVER branch was selected, not one branch's value, so the "dst holds
+   the same VALUE as src" premise is false exactly there. An empty-list
+   literal's `int64_t` STORAGE default (`_lower_list_literal`: "that is a
+   STORAGE default, not evidence") landed on the merge temp from the `[]`
+   edge (the carry fills from the LEFT branch first, so a falsy `[]` left
+   won even when the selected value was the right's string list), and `==`
+   reads the table as its element code: `(x or []) == ['Enum']` became
+   `mojo_list_eq(a, b, MOJO_EQ_INT, MOJO_EQ_STR)`, whose per-slot arm
+   answers `ea != eb` for EVERY slot — False for every list whatever it
+   held. The compiler source's `list(sd.bases or []) != ['Enum']`
+   (ast_rewriter.py `_plain_enum_members`) and `list(getattr(func,
+   'decorators', None) or []) == ['classmethod']` (infra_infer.py) are
+   exactly this shape — which is why the self-built compiler rejected every
+   enum. The fix (`_merge_forget_disagreeing_elem`, emit_exprs.py, called
+   from both the `or`/`and` merge and `_lower_TernaryExpr`) drops the merge
+   temp's `_elem_types`/`_nested_elem_types` records when the two branches
+   disagree or one has none, so consumers read the runtime's per-slot kinds
+   — the answer a direct attribute read (no merge) already gave. The two
+   element-by-element comparisons in the compiler source are now redundant
+   but LEFT IN PLACE: reverting them is a self-host-build change this lane
+   cannot verify. Pinned by `test_codegen_merge_elem_type.py` (12 cases;
+   the 7 merge cases fail before the fix — `rejected` for every enum,
+   False for every `==` — all 12 pass after).
 7. **FIXED (this branch).** A local reused for a node and later a list got one
    C type and `isinstance` on it silently answered False. ROOT CAUSE: the
    declaration-time local-type scan (`resolve_shared._infer_local_var_types_core`)
@@ -126,8 +151,13 @@ assumption all five items were the whole doc; master had since grown items
    `test_shutil_rmtree_not_compiled.py` (links and raises the marker; was a
    link error before).
 
-Next step: item 6 (still open — its headline `list(x) == ['Enum']` shape needs
-a reproducer pinned to the actual failing shape; the naive untyped-param cases
-already match CPython), then the remainders filed above.
+Next step: the two remainders filed above — item 2's module-repr ` from
+'<source path>'` qualifier (the compiled runtime tracks no source paths;
+cosmetic) and item 5's INDIRECT call (function VALUE) callee return facts —
+then optionally reverting the two now-redundant element-by-element
+comparisons (ast_rewriter.py `_plain_enum_members`, infra_infer.py
+`_infer_param_types`) to the original `list(...)` spelling; that revert is
+a self-host-build change and needs a stage build to verify, which this lane
+does not run.
 
 Done when: every case matches CPython.
