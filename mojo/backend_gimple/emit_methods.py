@@ -7639,6 +7639,14 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             return 'char *', gen._intern_string('surrogateescape')
         return 'char *', gen._intern_string('utf-8')
 
+    # `unicodedata.lookup(name)`: answered by the runtime from the system's
+    # ICU. The compiler itself calls it to decode `\N{...}` in a literal.
+    if (isinstance(func.obj, gimple_ctypes.IdentExpr) and func.obj.name == 'unicodedata'
+            and func.member == 'lookup' and len(node.args) == 1
+            and 'unicodedata' not in gen.var_types):
+        _t, _v = gen.lower_expr(node.args[0])
+        return 'char *', gen._call_expr('char *', 'mojo_unicodedata_lookup', [(_t, _v)])
+
     # `hashlib.blake2b(...)`/`.md5(...)`/`.sha256(...)`: a mutable byte
     # accumulator (`h.update(x)` called repeatedly, `h.hexdigest()` read at
     # the end) — genuinely unsupported before this, so `h`'s type fell

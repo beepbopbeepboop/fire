@@ -13324,7 +13324,7 @@ def _in_defines_contains(gen, sn: str):
     seen = set()
     stack = [sn]
     while stack:
-        cur = stack.pop()
+        cur = _as_str(stack.pop())
         if not cur or cur in seen:
             continue
         seen.add(cur)

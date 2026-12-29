@@ -1328,6 +1328,10 @@ class FuncState:
         self.fs_struct_layout: dict = {}
         self.fs_layout_hint: str = ''
         self.fscurrent_func_name: str = ''
+        # Declared like the rest: an undeclared one has no struct field in the
+        # self-built compiler, where the restored node came back truncated to
+        # 32 bits and reading its annotation segfaulted.
+        self.fs_current_func_node: object = None
         self.fs_loop_depth: int = 0
         self.fs_captures: dict = {}
         self.fs_env_param: str = ''

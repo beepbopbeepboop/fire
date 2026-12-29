@@ -6255,7 +6255,7 @@ def _gmi_record_class_value_aliases(self, stmts) -> None:
 
 
 def _gmi_has_unresolved_base(_struct_bases_map: dict, _all_struct_names: set,
-                             _memo: dict, _name, _stack: list):
+                             _memo: dict, _name: str, _stack: list):
     """Hoisted out of gen_module_impl — see `_gmi_prefold_toplevel_
     comptime`'s docstring. Recursive; the memo dict, the name set, and the
     cycle-guard `_stack` (a LIST, not a frozenset — `_stack | {_name}` set
@@ -6268,7 +6268,12 @@ def _gmi_has_unresolved_base(_struct_bases_map: dict, _all_struct_names: set,
     result` lowered to `mojo_list_set_int` -> Bus error (lldb-confirmed).
     The original nested closure inherited the type from the enclosing
     `_unresolved_base_memo: dict = {}` declaration; a hoisted param has no
-    such context."""
+    such context.
+
+    `_name: str` is load-bearing too: untyped, `_name in _stack` compiled to an
+    address comparison, so the cycle guard never fired on the two distinct
+    strings of `class C(mod.C)` and the self-built compiler recursed until
+    memory ran out."""
     if _name in _memo:
         return _memo[_name]
     if _name in _stack:
@@ -12073,7 +12078,7 @@ def _gmp_fill_missing_global_decls(self, _declared_global_inits: dict, _declared
                     self._global_to_module[_gname_s] = current_mod_name
 
 
-def _gmp_mro(name, sdef_by: dict, bases_map: dict, seen: set | None = None) -> list:
+def _gmp_mro(name: str, sdef_by: dict, bases_map: dict, seen: set | None = None) -> list:
     """The struct's MRO names, for `_gmp_generator_returning_methods`.
 
     MODULE-LEVEL, taking its maps as parameters, and not the nested closure it

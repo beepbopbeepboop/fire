@@ -1067,7 +1067,12 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             # (T3 `static_env.for ek=` empty, funcs_24/flow_30).
             if lk:
                 if isinstance(lk, tuple):
-                    ek = lk[1]
+                    # Through a list-typed name: `lk` is typed `char *` by
+                    # `_literal_kind`'s annotation, so `lk[1]` read the second
+                    # BYTE of the pair, and `for nm in ("e",)` gave `nm` a
+                    # garbage kind (a KeyError self-hosted).
+                    _pair: list = lk
+                    ek = _pair[1]
                 elif _cm_as_str(lk) == 'p':
                     ek = 'p'          # `for c in 'ab':` -- characters are strings
         if isinstance(ek, str):
@@ -1468,22 +1473,18 @@ def _generator_tuple_unify(shapes):
             ar = len(s)
     out: list = []
     for i in range(ar):
-        kinds: list[str] = []
-        for s in shapes:
-            if i < len(s):
-                if isinstance(s[i], str):
-                    _kk: str = s[i]
-                    _have = False
-                    for _seen in kinds:
-                        if _seen == _kk:
-                            _have = True
-                    if not _have:
-                        kinds.append(_kk)
-        if len(kinds) > 1:
-            return None
         _slot: str = ''
-        if len(kinds) == 1:
-            _slot = kinds[0]
+        for s in shapes:
+            # Typed row and read: an untyped `s[i]` hands the str back as a BOX
+            # self-hosted, and collecting boxes in a list to read one back gave
+            # a KeyError of a stray byte for `yield nm, x` in a `for nm in` loop.
+            row: list[str] = s
+            if i < len(row):
+                _kk: str = row[i]
+                if _kk:
+                    if _slot and _slot != _kk:
+                        return None
+                    _slot = _kk
         out.append(_slot)
     return out
 

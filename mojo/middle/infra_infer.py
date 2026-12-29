@@ -6581,7 +6581,7 @@ def _fn_def_returns_closure(fn) -> bool:
         return False
     return True
 
-def _cri_mro(name, sdef_by: dict, bases_map: dict, seen=None) -> list:
+def _cri_mro(name: str, sdef_by: dict, bases_map: dict, seen=None) -> list:
     """The struct's MRO names over `bases_map` (DFS pre-order, first
     occurrence wins). Module-level, mirroring module_gen's `_gmp_mro` —
     the same shape the self-hosted path compiles."""
