@@ -33327,7 +33327,10 @@ int mojo_struct_isinst(int64_t obj, int64_t want)
 int mojo_listsub_isinst(int64_t w, int64_t want)
 {
     int64_t tag = _listsub_owner_tag(w);
-    if (!tag) return 0;
+    /* No owner: the static `list` type of the value was only an inference
+     * (a parameter typed from `len(x.elements)`-like evidence can hold a
+     * struct), so read the word's own tag, which is 0 for a real list. */
+    if (!tag) return mojo_struct_isinst(w, want);
     if (tag == want) return 1;
     return _class_derives(tag, want, 0);
 }
