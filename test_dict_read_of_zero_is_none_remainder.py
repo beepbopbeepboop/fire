@@ -1,8 +1,8 @@
 """Regression test: a dict read of a stored 0 is not None in the four
 remainder shapes (compiled path).
 
-The 2026-12-29 fix (doc bugs/mid/CODEGEN_dict_read_of_zero_is_none_remainder.md,
-deleted with it) left four shapes open where `_lbt_boxed_none_compare`'s union
+The 2026-12-29 fix (doc deleted with it) left four shapes open where
+`_lbt_boxed_none_compare`'s union
 arm asked "None box OR word 0" of a `.get`-bound word and a STORED 0 answered
 the `== 0` half as None, each measured with a dict {'a': 0}:
 
