@@ -81,6 +81,74 @@ def main():
     print(fk([None, 'a'], 5)[None])
 main()
 '''),
+    # Float keys in fromkeys (segfault fixed 2026-12-29): a NON-integral float
+    # key used to fall through to the legacy string path, which read the
+    # double's OWN BITS as a `char *` and hashed them (SIGSEGV in _str_hash).
+    # The fix coerces the key to its decimal spelling in the str key domain,
+    # exactly as the dict-literal store and the pair path
+    # (`d.update([(k, v), ...])`) already do. These cases assert
+    # len/lookups/membership and NOT `print(d)`: the compiled repr of a float
+    # key diverges from CPython's by design (a str-domain key prints quoted,
+    # an integral float prints as its int) — see
+    # bugs/CODEGEN_dict_float_key_repr_divergence.md.
+    ('gimple_dict_fromkeys_float_key', '''\
+def main():
+    d = dict.fromkeys([1.5], 0)
+    print(len(d))
+    print(d[1.5])
+    print(1.5 in d)
+    d[2.5] = 1
+    print(len(d), d[2.5])
+main()
+'''),
+    ('gimple_dict_fromkeys_mixed_int_float_keys', '''\
+def main():
+    d = dict.fromkeys([1, 2.5], 0)
+    print(len(d))
+    print(d[1], d[2.5])
+main()
+'''),
+    ('gimple_dict_fromkeys_appended_float_keys', '''\
+def main():
+    ds = []
+    ds.append(1.5)
+    ds.append(2.5)
+    d = dict.fromkeys(ds, 0)
+    print(len(d))
+    print(d[1.5], d[2.5])
+main()
+'''),
+    ('gimple_frozendict_fromkeys_float_key', '''\
+def main():
+    fd = frozendict.fromkeys([1.5], 0)
+    print(len(fd))
+    print(fd[1.5])
+    print(1.5 in fd)
+main()
+'''),
+    # An integral float key narrows to the int key (1.0 == 1): the pre-existing
+    # behaviour, pinned so the float-key fix cannot regress it.
+    ('gimple_dict_fromkeys_integral_float_key', '''\
+def main():
+    d = dict.fromkeys([2.0], 0)
+    print(len(d))
+    print(d[2], d[2.0])
+main()
+'''),
+    # The pair path's double arm (`dict([(k, v)])` / `.update([(k, v)])`) with
+    # a non-integral float key: same coercion, and the pooled decimal block
+    # goes back to the pool it came from (a free() of it left a dangling entry
+    # in the _int_blocks registry, which could mark an unrelated later string
+    # as int-key text).
+    ('gimple_dict_pair_float_key', '''\
+def main():
+    d = {}
+    d.update([(1.5, 'a')])
+    print(len(d), d[1.5])
+    d2 = dict([(2.5, 'b')])
+    print(len(d2), d2[2.5])
+main()
+'''),
 ]
 
 ERROR_CASES = [
