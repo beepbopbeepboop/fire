@@ -11142,7 +11142,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         # last) was silently ignored; always popped the last element.
         if args:
             idx_type, idx_v = gen.lower_expr(args[0])
-            idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+            idx64 = ginf.index_int64(gen, idx_v)
         else:
             # GIMPLE rejects a bare `(int64_t)-1` initializer directly
             # ("non-trivial conversion in integer_cst") — needs the
@@ -11297,7 +11297,13 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             return 'int64_t', _index_or_raise(gen, gen._call_expr(
                 'int64_t', 'mojo_list_index_none', [('MojoList *', ov)]), _LIST_MISS)
         at, av = gen.lower_expr(args[0])
-        at, av = _list_needle_as_elem_domain(gen, ov, args[0], at, av)
+        # An unclassified WORD may be a str box, so it is not the `char *` the
+        # element type would suggest: the runtime classifies it, as `in` does.
+        if (gimple_ctypes.TypeLattice.is_word(at)
+                and not gen._word_is_int_word(av)):
+            return 'int64_t', _index_or_raise(gen, gen._call_expr(
+                'int64_t', 'mojo_list_index_word',
+                [('MojoList *', ov), ('int64_t', av)]), _LIST_MISS)
         # A CONTAINER needle: `index` is `==`, by value for tuples/lists, not
         # the pointer identity `_int` compares (see mojo_list_index_value).
         if (gimple_ctypes.TypeLattice.is_list(at)
@@ -11726,7 +11732,7 @@ def _pointer_element_address_at(gen, node, ot, ov, idx_val, has_idx: int) -> tup
         iv = idx_val
     else:
         _, iv = gen.lower_expr(idx_expr)
-    idx64 = gen._new_val('int64_t', f'(int64_t) {iv}')
+    idx64 = ginf.index_int64(gen, iv)
     gen._ptr_helpers_needed.add(elem_ct)
     addr = gen._rt_call(ptr_ct, f'_mojo_at_{gimple_ctypes._c_id(elem_ct)}',
                         [base, idx64])

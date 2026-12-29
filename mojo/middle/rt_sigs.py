@@ -787,6 +787,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_list_index_none': ['int64_t', 'MojoList *'],
     'mojo_list_index_str': ['int64_t', 'MojoList *', 'char *'],
     'mojo_list_index_value': ['int64_t', 'MojoList *', 'int64_t'],
+    'mojo_list_index_word': ['int64_t', 'MojoList *', 'int64_t'],
     'mojo_list_inherit_kinds': ['void', 'MojoList *', 'MojoList *'],
     'mojo_list_init': ['void', 'MojoList *'],
     'mojo_list_insert_double': ['void', 'MojoList *', 'int64_t', 'double'],

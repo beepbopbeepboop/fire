@@ -25124,6 +25124,30 @@ int64_t mojo_list_index_none(MojoList *l) {
     }
     return -1;
 }
+
+/* `list.index(w)` for an `int64_t` WORD of unknown kind: the same
+ * classification as mojo_list_contains_word, so `x in l` and `l.index(x)`
+ * agree. Comparing the word as an integer missed every equal string held at
+ * another address. */
+int64_t mojo_list_index_word(MojoList *l, int64_t w)
+{
+    if (!l) return -1;
+    if (_range_is_lazy_ptr(l)) return _range_index_of_word(l, w);
+    if (mojo_is_str_box(w))
+        return mojo_list_index_str(l, (char *)(intptr_t)mojo_str_box_word(w));
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'n') return mojo_list_index_none(l);
+        if (bx->kind == 'd')
+            return mojo_list_index_double(l, mojo_double_from_bits(bx->bits));
+        w = bx->bits;
+    }
+    if (mojo_boxed_is_str(w)) {
+        int64_t at = mojo_list_index_str(l, (char *)(intptr_t)w);
+        if (at >= 0) return at;
+    }
+    return mojo_list_index_int(l, w);
+}
 /* Missing stubs for imported modules */
 /* tokenize is provided by compiled mojo_compiler code, not the runtime */
 

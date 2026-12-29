@@ -1729,6 +1729,7 @@ int mojo_list_contains_none(MojoList *l);
  * definitions. */
 int mojo_list_contains_value(MojoList *l, int64_t v);
 int64_t mojo_list_index_value(MojoList *l, int64_t v);
+int64_t mojo_list_index_word(MojoList *l, int64_t w);
 int64_t mojo_list_count_value(MojoList *l, int64_t v);
 void mojo_list_remove_value(MojoList *l, int64_t v);
 /* `l.count(x)` — occurrence COUNT, not membership; see each definition.

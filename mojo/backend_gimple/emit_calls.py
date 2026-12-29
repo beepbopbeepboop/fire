@@ -23096,7 +23096,7 @@ def _emit_struct_subscript_write(gen, obj_v: str, obj_t: str, idx_v: str, val: s
         dp = gen._new_val(ftype, f"{obj_v}->{fname}")
         vp = gen._cast('void *', dp)
         i64p = gen._cast('int64_t *', vp)
-    idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
+    idx64 = ginf.index_int64(gen, idx_v)
     gen._ptr_helpers_needed.add('int64_t')
     addr = gen._rt_call('int64_t *', '_mojo_at_int64_t', [f"{i64p}", idx64])
     v64 = gen._new_temp('int64_t')
@@ -23269,7 +23269,7 @@ def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
             dp = gen._cast(et_ptr, raw)
             cn = gimple_ctypes._c_id(tracked)
             gen._ptr_helpers_needed.add(tracked)
-            idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+            idx64 = ginf.index_int64(gen, iv)
             addr = gen._rt_call(et_ptr, f"_mojo_at_{cn}", [f"{dp}", idx64])
             t = gen._new_val(tracked, f"*{addr}")
             return tracked, t
@@ -23279,7 +23279,7 @@ def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
         et = gimple_ctypes._elem_type(ftype)
         cn = gimple_ctypes._c_id(et)
         gen._ptr_helpers_needed.add(et)
-        idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+        idx64 = ginf.index_int64(gen, iv)
         addr = gen._rt_call(ftype, f"_mojo_at_{cn}", [f"{dp}", idx64])
         if gimple_ctypes.TypeLattice.is_void(et):
             return ftype, addr
@@ -23305,7 +23305,7 @@ def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
     # Span/List sugar shape, not plain data structs).
     cn = gimple_ctypes._c_id(ot[:-2])
     gen._ptr_helpers_needed.add(ot[:-2])
-    idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+    idx64 = ginf.index_int64(gen, iv)
     addr = gen._rt_call(ot, f"_mojo_at_{cn}", [f"{ov}", idx64])
     return ot, addr
 
@@ -23387,7 +23387,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         # in mojo_list_get_int. Found via fire_compiler.py's own
         # `rest[0]` in _strip_string_prefix_and_quotes.
         cp = gen._cast('char *', gen._ensure_local(ot, ov))
-        idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+        idx64 = ginf.index_int64(gen, iv)
         # `s[i]` on a str is a 1-char STRING, not a character code —
         # the same rule as _gen_for_cstr / _compr_cstr_loop (see those
         # for what returning a bare `char` broke). `mojo_char_at_str` is
@@ -23676,7 +23676,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
         _si = node.index.value
         if 0 <= _si < len(_sk):
             _skd = _sk[_si]
-            idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+            idx64 = ginf.index_int64(gen, iv)
             if gimple_ctypes.TypeLattice.is_double(_skd):
                 return 'double', gen._rt_call('double', 'mojo_list_get_double_checked', [f"{ov}", idx64])
             if _skd == 'none' or _skd == 'n':
@@ -23727,7 +23727,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
         _si = node.index.value
         if 0 <= _si < len(_ts):
             _sct = _as_str(_ts[_si])
-            idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+            idx64 = ginf.index_int64(gen, iv)
             if gimple_ctypes.TypeLattice.is_double(_sct):
                 return 'double', gen._rt_call('double', 'mojo_list_get_double_checked', [f"{ov}", idx64])
             if gimple_ctypes.TypeLattice.is_cstr(_sct):
@@ -23777,7 +23777,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
             _mark_unknown_list_elem(gen, ov, t)
             return 'int64_t', t
     suf  = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, ov))
-    idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+    idx64 = ginf.index_int64(gen, iv)
     # A list that records its OWN per-slot kinds, read at an index that is
     # not a compile-time constant, is the one read with no static answer:
     # the loop variable of `for x in struct.unpack('<if', buf)` and the
@@ -24505,14 +24505,14 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     _bsub_r = gen._bytes_subclass_of(ot)
     if _bsub_r and not gen._struct_defines_method(_bsub_r, '__getitem__'):
         bp = gen._new_val('MojoBytes *', f"{ov}->_data")
-        idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+        idx64 = ginf.index_int64(gen, iv)
         return 'int64_t', gen._rt_call('int64_t', 'mojo_bytes_get_checked', [bp, idx64])
 
     if gimple_ctypes.TypeLattice.is_list(ot):
         return _ls_list_arm(gen, node, iv, ot, ov)
 
     if gimple_ctypes.TypeLattice.is_str(ot):
-        idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+        idx64 = ginf.index_int64(gen, iv)
         t = gen._rt_call('char *', 'mojo_char_at_str_cp', [f"mojo_str_data({ov})", idx64])
         return 'char *', t
 
@@ -24522,7 +24522,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         # out-of-range index RAISES (the _checked helper): it used to answer
         # 0, which is not a neutral value here — 0 is a real byte, so
         # `if b[i] == 0:` on a short buffer silently took the true branch.
-        idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+        idx64 = ginf.index_int64(gen, iv)
         t = gen._rt_call('int64_t', 'mojo_bytes_get_checked', [f"{ov}", idx64])
         # The read answers a byte VALUE and keeps nothing of the receiver,
         # so a fresh receiver (`s.encode()[0]`, `b[1:3][0]`) is dead behind
@@ -24532,7 +24532,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
 
     if gimple_ctypes.TypeLattice.is_memoryview(ot):
         # mv[i] -> int (1-D byte view). Negative index handled in the helper.
-        idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+        idx64 = ginf.index_int64(gen, iv)
         t = gen._rt_call('int64_t', 'mojo_memoryview_get', [f"{ov}", idx64])
         return 'int64_t', t
 
@@ -24616,7 +24616,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # p[i] via _mojo_at_ helper (ptr arithmetic not allowed in __GIMPLE)
     et = gimple_ctypes._elem_type(ot)
     cn = gimple_ctypes._c_id(et)
-    idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
+    idx64 = ginf.index_int64(gen, iv)
     # A `char *` is this codegen's plain `str`, so `_elem_type` says `char`
     # and the generic branch below would hand back the character CODE — as a
     # pointer INTO the string, which is not even NUL-terminated. But `s[i]` on

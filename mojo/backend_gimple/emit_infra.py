@@ -11740,6 +11740,15 @@ def struct_instance_truthiness(gen, sn: str, ctype: str, val: str):
     return None
 
 
+def index_int64(gen, val: str) -> str:
+    """`val` as a sequence index, in an `int64_t` temp. An int word may be a
+    box (the tagged read of a zero in a tuple), whose address is not the
+    index."""
+    if gen._word_may_be_box(val):
+        return _to_int64(gen, 'int64_t', val)
+    return gen._new_val('int64_t', f"(int64_t) {val}")
+
+
 def _to_int64(gen, ctype: str, val: str) -> str:
     """Cast val to int64_t; emits to a temp so the result is always an lvalue."""
     # A value read out of a heterogeneous container at an index that is not a

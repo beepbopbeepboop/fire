@@ -839,7 +839,7 @@ def test_every_declaration_is_seen():
     # are box-shaped by the live rule (the `MojoDict *` receiver crosses as a
     # box), so box 644 -> 650 and total 1306 -> 1312, the word figure unmoved;
     # `--fix` wrote every quoted figure from the live scan.
-    for header, want in (('fire_runtime.h', 1192),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1193),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
     # `MojoList *` parameter), the box-shaped sibling of the int/str/double
