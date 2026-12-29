@@ -6885,7 +6885,10 @@ def _gmi_capture_nested_class_enclosing_reads(self, stmts: list) -> None:
                     _gmi_target_leaf_names(_ecm.params[_ecp][0], _ecm_own)
                 _gmi_local_binding_names(_ecm.body, _ecm_own)
                 _caps: dict = {}
-                for _er in _used_idents_node(_ecm.body):
+                # Sorted: the order here is the order of the class's `_cap_*`
+                # fields and globals, and a set's own order differs from run
+                # to run and between the two compilers.
+                for _er in sorted(_used_idents_node(_ecm.body)):
                     _ern = _as_str(_er)
                     # A `global` declaration in the DECLARING frame makes the
                     # name a module variable there, so the method must read
@@ -31762,9 +31765,12 @@ def gen_module_impl(self, stmts: list):
                     # its candidates are recorded so a method called on it can
                     # dispatch on the receiver's runtime `__mojo_type_id`
                     # instead of lowering to the scalar no-op stub.
-                    _pc = _ctor_struct_cands.get(_skey2) or []
-                    if len(_pc) >= 2 and all(gimple_ctypes.TypeLattice.ends_in_star(_p) for _p in _pc):
-                        _pcn = sorted([_p[:-2] for _p in _pc])
+                    # A name of its own: `_pc` is a `char *` earlier in this
+                    # function, which typed this list as a string in the
+                    # self-built compiler (no dispatch was ever generated).
+                    _ptr_cands = _ctor_struct_cands.get(_skey2) or []
+                    if len(_ptr_cands) >= 2 and all(gimple_ctypes.TypeLattice.ends_in_star(_p) for _p in _ptr_cands):
+                        _pcn = sorted([_p[:-2] for _p in _ptr_cands])
                         self._poly_slot_cands[_skey2] = _pcn
                         self._poly_struct_defs = {
                             s.name: s for s in all_functions if isinstance(s, StructDef)}
