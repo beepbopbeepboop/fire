@@ -64,6 +64,7 @@ import mojo.middle.iter_factory as iter_factory
 from mojo.middle.exprtypes import _walk_ast_invalidate, _walk_ast
 from mojo.middle.closures import closure_lifted_name
 from mojo.middle.funcs_shared import _scan_from_imports_flat
+from mojo.middle.out_result import lower_pointer_out_results
 from fire_compiler import (
     _BUILTIN_TRAITS, CallExpr, FloatLiteral, FromImportStmt, FunctionDef,
     IdentExpr, IntLiteral, MemberExpr, Parser, ReturnStmt, StringLiteral,
@@ -607,7 +608,7 @@ def _merged_fn_args(work, base, n):
     if not (isinstance(n.func, SubscriptExpr) and isinstance(n.func.obj, IdentExpr)):
         return None
     explicit = _bracket_args(work.gen, n.func)
-    if not explicit or not all(_is_concrete(a) for a in explicit):
+    if not explicit or not all(_is_concrete(a, work.gen) for a in explicit):
         return None
     import elaborate as el
     module_src = _module_src(work.gen, base, 'fn')
@@ -653,7 +654,7 @@ def _fn_args_bindable(work, base, args, merged_from_omission,
     answer for it."""
     if literal_inference:
         for _a in args:
-            if not _is_concrete(_a):
+            if not _is_concrete(_a, work.gen):
                 return False
         return True
     if _fn_args_are_types(work, base, args):
@@ -693,7 +694,7 @@ def _concrete_args(work, kind, base, node, scope=None):
         if not isinstance(node.func.obj, IdentExpr):
             return None
         args = _bracket_args(work.gen, node.func)
-        if not args or not all(_is_concrete(a) for a in args):
+        if not args or not all(_is_concrete(a, work.gen) for a in args):
             return None
         return args
     if _literal_args(node) is None:
@@ -702,8 +703,11 @@ def _concrete_args(work, kind, base, node, scope=None):
             else _infer_fn_args(work, base, node))
 
 
-def _is_concrete(a) -> bool:
-    return gimple_exprtypes._is_concrete_type_arg(a)
+def _is_concrete(a, gen) -> bool:
+    # The struct table: a one-letter struct name (`P`) is a type, not an
+    # unbound parameter.
+    return gimple_exprtypes._is_concrete_type_arg(
+        a, set(gen.struct_field_types) | set(getattr(gen, '_local_struct_names', ())))
 
 
 def _infer_struct_args(work, base, ctypes):
@@ -3363,7 +3367,7 @@ def _collect_inner(work, rec, queue):
             # it only inspects the head before `[`.
             if (base in gen._imported_generic_structs and args
                     and base not in _NEVER_MATERIALIZED_STRUCTS
-                    and all(_is_concrete(a) for a in args)
+                    and all(_is_concrete(a, work.gen) for a in args)
                     and not any('Self.' in a for a in args)):
                 key = ('struct', base, tuple(args))
                 work.enqueue(key, depth + 1, queue)
@@ -3387,7 +3391,7 @@ def _collect_inner(work, rec, queue):
         # instantiation and is left to `_concrete_args`.
         if base == rec['base'] and isinstance(n.func, SubscriptExpr):
             _args = _bracket_args(gen, n.func)
-            if _args is None or not all(_is_concrete(a) for a in _args):
+            if _args is None or not all(_is_concrete(a, work.gen) for a in _args):
                 raise RuntimeError(
                     f'self recursive call to {base!r} will cause an '
                     f'infinite loop')
@@ -3658,7 +3662,7 @@ _ELEM_COPY_RE = re.compile(
     r'([ \t]*)var elem = self\._inner_a_elem\.unsafe_value\(\)\.copy\(\)')
 
 
-def _erased_pointee_struct(resolved):
+def _erased_pointee_struct(resolved, gen):
     """`(Struct, args)` when the first argument of an erased-word
     alias (`Optional[Pointer[Node[Int], o]]`, `Pointer[Node[Int], o]`) is a
     pointer to a generic struct instantiated at scalar types, or at a
@@ -3695,7 +3699,7 @@ def _erased_pointee_struct(resolved):
     def _pointee_arg_ok(a):
         if a in gimple_ctypes._TYPE_MAP:
             return True
-        if not _is_concrete(a):
+        if not _is_concrete(a, gen):
             return False
         _head = a.split('[', 1)[0].strip()
         return _head[:1].isupper()
@@ -3950,7 +3954,7 @@ def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
             # the layout/type readers already erase, and nothing is enqueued
             # (materializing `Optional` is the regression
             # `_protocol_only_overloads` documents).
-            pointee = _erased_pointee_struct(resolved)
+            pointee = _erased_pointee_struct(resolved, work.gen)
             if pointee is None and _erased_pointee_is_self(resolved):
                 # `Optional[Pointer[Self, o]]` (a node's own link): the
                 # pointee is the struct being spliced; nothing to enqueue.
@@ -4075,7 +4079,7 @@ def _eval_pointer_fields(work, mm, base, concrete):
         if end is None:
             continue
         ann = concrete[m.start(2):end].strip()
-        pointee = _erased_pointee_struct([ann])
+        pointee = _erased_pointee_struct([ann], work.gen)
         if pointee is None:
             continue
         pbase, pargs = pointee
@@ -4233,7 +4237,7 @@ def _eval_direct_annotation_mentions(work, mm, base, concrete):
         if targs is None or not all(
                 isinstance(v, str) and v for v in targs.values()):
             return None
-        if not all(_is_concrete(v) for v in targs.values()):
+        if not all(_is_concrete(v, work.gen) for v in targs.values()):
             return None
         return (_mm_mangle(mbase, targs),
                 ('struct', mbase, tuple(targs[p] for p in params)))
@@ -4328,7 +4332,7 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
             # the layout/type readers already erase, and nothing is enqueued
             # (materializing `Optional` is the regression
             # `_protocol_only_overloads` documents).
-            pointee = _erased_pointee_struct(resolved)
+            pointee = _erased_pointee_struct(resolved, work.gen)
             if pointee is None and _erased_pointee_is_self(resolved):
                 # `Optional[Pointer[Self, o]]` (a node's own link): the
                 # pointee is the struct being spliced; nothing to enqueue.
@@ -4888,6 +4892,9 @@ def _materialize(work, key):
     except Exception as e:
         work.refuse(f'{base}[{", ".join(args)}]: parse: {type(e).__name__}: {e}')
         return None
+    # An `out` result is a return here too (middle/out_result): these
+    # statements are appended after the module's own were lowered.
+    lower_pointer_out_results(parsed)
     # The `_ProductN.__next__` flatten rewrite, on the parsed statements
     # (see `_rewrite_product_next_stmts`). Only the measured arities and
     # the `_Product` bases it was measured on; anything else keeps its

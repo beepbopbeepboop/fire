@@ -4959,7 +4959,7 @@ def _generic_instantiation_mojo_type(gen, typ):
     if not inner:
         return None
     args = [a.strip() for a in gimple_ctypes._split_top_level_commas(inner)]
-    if not args or not all(gimple_exprtypes._is_concrete_type_arg(a) for a in args):
+    if not args or not all(gimple_exprtypes._is_concrete_type_arg(a, gen.struct_field_types) for a in args):
         return None
     return text
 
@@ -5009,7 +5009,7 @@ def _bracket_ctor_mojo_type(gen, call):
             anns.append(gen._type_expr_to_ann(e))
         except Exception:
             return None
-    if not anns or not all(a and gimple_exprtypes._is_concrete_type_arg(a)
+    if not anns or not all(a and gimple_exprtypes._is_concrete_type_arg(a, gen.struct_field_types)
                             for a in anns):
         return None
     return '%s[%s]' % (base, ', '.join(anns))
@@ -5129,7 +5129,7 @@ def _generic_struct_ctor_type(gen, value, resolve, seen):
                 module_src, base, _ctypes, arg_mojo_types=_proofs)
         except Exception:
             _targs = None
-        if _targs and all(_ta and gimple_exprtypes._is_concrete_type_arg(_ta)
+        if _targs and all(_ta and gimple_exprtypes._is_concrete_type_arg(_ta, gen.struct_field_types)
                           for _ta in _targs):
             _result = '%s[%s]' % (base, ', '.join(_targs))
     _cache[_ckey] = _result
@@ -5918,7 +5918,7 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             # ...]]`, a VALUE parameter) is concrete too: `_is_concrete_type_arg`
             # reads its outer base as '' and declines it, which stubbed
             # `_exp_taylor`'s polynomial call to 0 in its isolated unit.
-            if not all(gimple_exprtypes._is_concrete_type_arg(t)
+            if not all(gimple_exprtypes._is_concrete_type_arg(t, gen.struct_field_types)
                        or t.lstrip().startswith('[') for t in type_args):
                 return None
             # A type arg can itself be a generic-struct instantiation
@@ -5976,7 +5976,7 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
                     # elaborate; otherwise this would try (and fail, or
                     # worse, wrongly succeed) to monomorphize a struct
                     # against unbound Self.X placeholders.
-                    if not all(gimple_exprtypes._is_concrete_type_arg(sa) for sa in sub_args):
+                    if not all(gimple_exprtypes._is_concrete_type_arg(sa, gen.struct_field_types) for sa in sub_args):
                         new_type_args.append(ta)
                         continue
                     mangled = gen._ensure_generic_struct(base, sub_args)
@@ -6296,7 +6296,7 @@ def _materialize_generic_struct_mentions(gen, ann: str) -> str:
         _args = [a.strip() for a in gimple_ctypes._split_top_level_commas(_inner)
                  if a.strip()] \
             if _inner else []
-        if not _args or not all(gimple_exprtypes._is_concrete_type_arg(a)
+        if not _args or not all(gimple_exprtypes._is_concrete_type_arg(a, gen.struct_field_types)
                                 for a in _args):
             return _out
         _mangled = _ensure_generic_struct(gen, _base, _args)
@@ -6417,7 +6417,7 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
     # inconsistently-mangled struct/symbol that collides with the real
     # compiled definition ("conflicting types") — confirmed regression
     # once _imported_generic_structs started actually being populated.
-    if not all(gimple_exprtypes._is_concrete_type_arg(ta) for ta in type_args):
+    if not all(gimple_exprtypes._is_concrete_type_arg(ta, gen.struct_field_types) for ta in type_args):
         return None
     try:
         module_src = gen._generic_source_text(source)

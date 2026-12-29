@@ -3098,17 +3098,30 @@ def _struct_type_id(name: str) -> int:
         i = i + 1
     return h
 
-def _is_concrete_type_arg(ann: str) -> bool:
+# Type arguments already substituted into the instantiation unit being built
+# (`monomorphize.instantiate` sets it for the duration of one unit): real types
+# by construction, whatever they are spelled like.
+_SUBSTITUTED_TYPE_ARGS: list = []
+
+
+def _is_concrete_type_arg(ann: str, structs=None) -> bool:
     """Whether a generic type argument is a concrete type (Int64, String, a struct,
     DType.int64) rather than an unbound type parameter (T, U, T0, *Ts, Self.T,
     Self.Types[i]). Only concrete args may be instantiated — substituting one
-    symbol for another never converges and blows up the elaborator."""
+    symbol for another never converges and blows up the elaborator.
+
+    `structs` is the table of struct names the unit knows
+    (`gen.struct_field_types`): a one-letter or letter-digit name (`P`, `V2`)
+    is spelled like a type parameter, and is one only when no struct of that
+    name exists."""
     if not isinstance(ann, str) or not ann:
         return False
     base = ann.split('[', 1)[0].strip()
     if base.startswith('Self') or base.startswith('*') or (not base):
         return False
-    if re.fullmatch('[A-Z][0-9]?', base):
+    if (re.fullmatch('[A-Z][0-9]?', base)
+            and (structs is None or base not in structs)
+            and base not in _SUBSTITUTED_TYPE_ARGS):
         return False
     if _is_value_attribute_ref(base):
         return False

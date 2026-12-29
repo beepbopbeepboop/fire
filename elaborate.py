@@ -32,6 +32,7 @@ from mojo.middle.comptime_fn import resolve_struct_aliases, resolve_fn_comptime_
 from gimple_codegen import _mojo_type
 from mojo.middle.exprtypes import _is_concrete_type_arg
 from mojo.middle.types import _body_builds_struct_tuple
+from mojo.middle.out_result import lower_pointer_out_results
 
 
 class ConformanceError(Exception):
@@ -4738,7 +4739,10 @@ def _elab_signature(concrete_src: str, name: str):
     `ret_ctype` is None when the function has no return annotation: its return
     type is then the body's inferred type, which only the defining unit knows
     (see monomorphize.defined_return_ctype), not this source's signature."""
-    for s in Parser(py_tokenize(concrete_src)).parse_module():
+    stmts = Parser(py_tokenize(concrete_src)).parse_module()
+    # The same `out`-result shapes the defining unit lowers to returns.
+    lower_pointer_out_results(stmts)
+    for s in stmts:
         if isinstance(s, FunctionDef) and s.name == name:
             # `-> type_of(x)` names a PARAMETER, not a type (std.math's
             # `exp`/`expm1`/`floor` family): `_mojo_type` reads it as an

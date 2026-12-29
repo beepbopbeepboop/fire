@@ -24618,6 +24618,17 @@ def _scan_body_for_local_field_access(self, _struct_by_name: dict, body, own_str
                     and not any(m.name == fn for m in
                                 (target_def.methods if target_def else ()))):
                 continue
+            # `p.unsafe_write(v)` on a `Pointer[S]` is a pointer method: the
+            # pointer and the struct value are one C type here, and minting a
+            # field turned the store into a call through an empty slot
+            # (`LinkedList.prepend`).
+            if (fn in ('unsafe_write', 'unsafe_write_move_from',
+                       'unsafe_take_pointee', 'unsafe_offset',
+                       'unsafe_deinit_pointee', 'init_pointee_move',
+                       'init_pointee_copy')
+                    and not any(m.name == fn for m in
+                                (target_def.methods if target_def else ()))):
+                continue
             # `fn` is a genuinely declared METHOD on this struct (or one
             # of its bases) — an ordinary `obj.method(...)` call, not a
             # field access at all. `_scan_stmt_member_candidates` walks

@@ -708,7 +708,7 @@ def _erased_note_param_instance(gen, pname, ptype) -> None:
         _m[_as_str(pname).lstrip('*')] = _encl.lstrip('_')
         return
     for a in args:
-        if not gimple_exprtypes._is_concrete_type_arg(a):
+        if not gimple_exprtypes._is_concrete_type_arg(a, gen.struct_field_types):
             return
     try:
         cname = gen._ensure_generic_struct(base, args)
