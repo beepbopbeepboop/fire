@@ -31914,7 +31914,10 @@ def gen_module_impl(self, stmts: list):
                     if _cp_argn in _cp_dfl:
                         continue                # respect default-value inference
                     _cp_slot = _as_str(_cpc.func.name) + '::' + _as_str(_cp_pnames[_cp_i])
-                    _cp_st = self._ctor_lit_param_types.get(_cp_slot, '')
+                    # `_as_str`: the dict's value reads back as a word here, and a
+                    # word sliced (`_cp_st[:-2]` below) kept its ` *`, so no
+                    # forwarding caller's parameter was ever typed self-built.
+                    _cp_st = _as_str(self._ctor_lit_param_types.get(_cp_slot, ''))
                     if not (gimple_ctypes.TypeLattice.ends_in_star(_cp_st) and _cp_st[:-2] in self.struct_field_types):
                         continue
                     _cp_cur = _ipt_get(self, _cpn, _cp_argn)
