@@ -4575,6 +4575,13 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             t = gen._new_val('char *', gen._intern_string(
                 gimple_ctypes._c_escape(sys.platform)))
             return 'char *', t
+        if _canon == 'sys' and node.member == 'byteorder':
+            # The same host constant, for the same reason: without a value
+            # case the self-hosted compiler's own `comptime.host_const_value`
+            # read raised and declined, so a module-level
+            # `if sys.byteorder == 'little':` folded only under CPython.
+            t = gen._new_val('char *', gen._intern_string(sys.byteorder))
+            return 'char *', t
         if _canon == 'sys' and node.member == 'builtin_module_names':
             # The VALUE read of a host constant that already folds in a
             # condition (`comptime.HOST_CONST_SYS_MEMBERS`). There was no case
