@@ -968,9 +968,9 @@ int main(void) {
      * companion's entry reads as the null word, as before). */
     if (!mojo_dict_contains(d, "warnings")) return 2;
     if (mojo_dict_get_int(d, "warnings") != 0) return 3;
-    mojo_register_module_object("fake_mod", get_answer, set_answer);
+    mojo_register_module_object("fake_mod", 0, get_answer, set_answer);
     /* Idempotent: the toplevel ctor and the load-time ctor both call it. */
-    mojo_register_module_object("fake_mod", get_answer, set_answer);
+    mojo_register_module_object("fake_mod", 0, get_answer, set_answer);
     int64_t h = mojo_dict_get_int(d, "fake_mod");
     if (!h) return 4;
     if (!mojo_is_module_object(h)) return 5;
@@ -983,6 +983,18 @@ int main(void) {
     int64_t out = -1;
     if (_mojo_moduleobj_getattr((void *)(intptr_t)h, "nope", &out)) return 11;
     if (_mojo_moduleobj_setattr((void *)(intptr_t)h, "nope", 1)) return 12;
+    /* A registration with no source file keeps the unqualified repr shape
+     * (str() == repr() for a module handle, as in CPython). */
+    { char *r = mojo_cstr_or_int_str(h);
+      if (!r || strcmp(r, "<module 'fake_mod'>") != 0) return 13; }
+    /* A registration that names a source file spells CPython's
+     * ` from '<source path>'` qualifier from it -- the compiled runtime's
+     * answer to the module-repr remainder of the self-host gap list. */
+    mojo_register_module_object("fake_mod2", "/src/fake_mod2.py", get_answer, set_answer);
+    int64_t h2 = mojo_dict_get_int(d, "fake_mod2");
+    if (!h2) return 14;
+    { char *r = mojo_cstr_or_int_str(h2);
+      if (!r || strcmp(r, "<module 'fake_mod2' from '/src/fake_mod2.py'>") != 0) return 15; }
     printf("module-object registry ok\n");
     return 0;
 }

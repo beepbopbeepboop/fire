@@ -2824,10 +2824,10 @@ def _merge_forget_disagreeing_elem(gen, result: str, lval: str, rval: str) -> No
     `x or []` compared against `['Enum']` became
     `mojo_list_eq(a, b, MOJO_EQ_INT, MOJO_EQ_STR)`, whose per-slot arm
     answers `ea != eb` for EVERY slot, so the comparison was False for
-    every list no matter what it held (item 6 of
-    bugs/mid/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md — the
-    self-built compiler's own `list(sd.bases or []) != ['Enum']` rejected
-    every enum, which is why that source compares element by element).
+    every list no matter what it held (item 6 of the self-host gap list,
+    deleted with its fixes — the self-built compiler's own
+    `list(sd.bases or []) != ['Enum']` rejected every enum, which is why
+    that source compares element by element).
 
     The join of two disagreeing — or one-sided — element records is
     "unknown": the merge temp's entries are dropped so consumers read the
@@ -6535,7 +6535,7 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
         # `carry_value_info` carried it in from whichever branch stored
         # first, and an empty-list `int64_t` storage default on the `[]`
         # edge made `x or []` compare as an int-element list forever
-        # (item 6 of bugs/mid/CODEGEN_selfhost_workarounds_hide_compiler_gaps).
+        # (item 6 of the self-host gap list, deleted with its fixes).
         _merge_forget_disagreeing_elem(gen, result, lval, rval)
         return res_type, result
 

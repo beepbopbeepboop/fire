@@ -3638,9 +3638,9 @@ def monomorphic_func_value_bindings(module_stmts) -> dict:
     value can carry that callee's return facts. (Nested dicts, not tuple
     keys: a tuple key hashes by heap address once self-hosted.)
 
-    The indirect-call remainder of CODEGEN_selfhost_workarounds_hide_compiler_gaps
-    (item 5): a call through a function VALUE had no callee name to consult,
-    so its result kept the unknown-kind answer (`_word_mark_dyn`) and the
+    The indirect-call remainder of the self-host gap list (item 5, deleted
+    with its fixes): a call through a function VALUE had no callee name to
+    consult, so its result kept the unknown-kind answer (`_word_mark_dyn`) and the
     `is None` question fell to the word compare — an integer 0 read as None
     (`show(pick, 0)` printed the None branch where CPython prints the value).
     Two shapes recover the name, and both are the same statement about a

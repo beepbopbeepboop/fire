@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression: `shutil.rmtree` must not compile to an undefined extern.
 
-Item 9 of CODEGEN_selfhost_workarounds_hide_compiler_gaps: `shutil` is a
+Item 9 of the self-host gap list, deleted with its fixes: `shutil` is a
 dylib-only member whose surgical shim (`runtime/dylib_members/shutil.py`)
 provides only `get_terminal_size`, so `rmtree` is absent from the resolved
 module source. Before the fix the compiler treated `rmtree` as a plain

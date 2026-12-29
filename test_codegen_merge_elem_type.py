@@ -3,7 +3,7 @@
 element type: the temp holds whichever branch was selected, so the element
 type is a fact only when both branches agree.
 
-Item 6 of bugs/mid/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md.
+Item 6 of the self-host gap list, deleted with its fixes.
 `list(x) == ['Enum']` on an untyped x was always False in compiled code. The
 naive untyped-param shape passed; the real trigger is the MERGE: each merge
 edge stores its branch through `_safe_coerce_emit`/`_copy`, and

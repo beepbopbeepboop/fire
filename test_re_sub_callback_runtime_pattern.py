@@ -2,7 +2,7 @@
 """Regression: re.sub with a CALLBACK and a RUNTIME-KNOWN pattern must use
 the full regex engine, not the POSIX fallback.
 
-Item 8 of CODEGEN_selfhost_workarounds_hide_compiler_gaps: before the
+Item 8 of the self-host gap list, deleted with its fixes: before the
 item-1 fix the callback form went through the POSIX `mojo_re_sub_fn` when
 the pattern was not a compile-time constant, so `\b` and lookarounds were
 silently mishandled (POSIX ERE has no word-boundary / lookaround syntax).

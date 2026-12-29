@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression: an INDIRECT call (function VALUE) carries the bound callee's
-return facts — the item-5 remainder of
-bugs/mid/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md.
+return facts — the item-5 remainder of the self-host gap list, deleted with
+its fixes.
 
 A call through a function value (`show(fn, arg)` with `fn(arg)` inside, a
 local `f = pick; f(1)`, a default-bound `def show(fn=pick)`) had no callee

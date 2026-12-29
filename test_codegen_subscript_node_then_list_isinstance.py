@@ -4,7 +4,7 @@ literal: the subscript's element type must resolve during the local-type
 scan, so the two bindings disagree and the name is boxed -- not declared the
 list's C type with the node stored into it.
 
-Item 7 of bugs/mid/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md.
+Item 7 of the self-host gap list, deleted with its fixes.
 `x = nodes[0]` (a `Node`, from a subscript) then `x = [9]` (a list) used to
 declare `x` the `MojoList *`: the subscript fell to the int64_t unknown
 fallback in the declaration inference (the container-elem table is emptied
