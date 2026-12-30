@@ -10712,7 +10712,7 @@ def _list_needle_as_elem_domain(gen, ov: str, arg_node, at, av):
     if (isinstance(arg_node, gimple_ctypes.IdentExpr)
             and gimple_ctypes.TypeLattice.is_int_word_or_voidp(at)
             and ov in gen._elem_types
-            and gimple_ctypes.TypeLattice.is_cstr(_as_str(gen._elem_types[ov]))):
+            and gimple_ctypes.TypeLattice.is_cstr(_elem_name(gen._elem_types[ov]))):
         return 'char *', gen._cast('char *', av)
     return at, av
 

@@ -14199,10 +14199,15 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 _nested_invalid = True
                 gen._nested_elem_types.pop(t, None)
             elif not _nested_invalid:
-                _prev = gen._nested_elem_types.get(t)
-                if _prev is None:
+                # Spellings, not the values: the table holds `Type` objects,
+                # and self-hosted `_as_str` of two different ones compared
+                # their equal header bytes, so `[(s, x.attr), (s, s)]` kept
+                # the first tuple's element type. Membership, because a
+                # compiled `.get()` miss is not None.
+                if t not in gen._nested_elem_types:
                     gen._nested_elem_types[t] = _ev_nested
-                elif not _str_eq(_as_str(_prev), _as_str(_ev_nested)):
+                elif not _str_eq(_elem_name(gen._nested_elem_types[t]),
+                                 _elem_name(_ev_nested)):
                     _nested_invalid = True
                     gen._nested_elem_types.pop(t, None)
             # The per-slot tuple record rides ALONGSIDE the nested element
