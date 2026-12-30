@@ -108,11 +108,10 @@ def check_frame_budget(verbose=False):
       because they hand-write the message.
     * **the smaller budget is the one that decides**, so
       `formal/model.py::CONTAINER_BUDGET` is `min` and not a third number.
-    * **the corpus's `big_blob` row is sized off that same budget** — past the
-      smaller ceiling (so x86-64 refuses it) and inside the larger one (so arm64
-      lowers it), which is precisely the pair the new classifier class names.
-      Checked over generated programs, so a corpus that stopped emitting the
-      row is caught as well as a corpus that resized it wrongly.
+    * **the corpus's `big_blob` row is past x86-64's usual blob region and
+      inside `CONTAINER_BUDGET`**, so x86-64 has to take its larger frame and
+      both machines lower it. Checked over generated programs, so a corpus that
+      stopped emitting the row is caught as well as one that resized it wrongly.
     """
     failures = 0
     import ast
@@ -151,21 +150,21 @@ def check_frame_budget(verbose=False):
             f"finding", verbose)
 
     if F.M.CONTAINER_BUDGET != min(F.M.ARM64_CONTAINER_BUDGET,
-                                   F.M.X86_64_CONTAINER_BUDGET):
+                                   F.M.X86_64_LARGE_CONTAINER_BUDGET):
         failures += _fail(
             "the_smaller_budget_decides",
             f"CONTAINER_BUDGET is {F.M.CONTAINER_BUDGET}, which is not the "
             f"smaller of {F.M.ARM64_CONTAINER_BUDGET} and "
-            f"{F.M.X86_64_CONTAINER_BUDGET}", verbose)
+            f"{F.M.X86_64_LARGE_CONTAINER_BUDGET}", verbose)
 
-    small = F.M.blob_ceiling(F.M.CONTAINER_BUDGET)
-    large = F.M.blob_ceiling(F.M.ARM64_CONTAINER_BUDGET)
+    small = F.M.blob_ceiling(F.M.X86_64_CONTAINER_BUDGET)
+    large = F.M.blob_ceiling(F.M.CONTAINER_BUDGET)
     if small >= large:
         failures += _fail(
             "the_two_ceilings_are_distinguishable",
-            f"the smaller budget's ceiling is {small} and the larger's is "
-            f"{large}, so no literal can be refused by one machine and lowered "
-            f"by the other and the row this measures is unreachable", verbose)
+            f"the usual x86-64 ceiling is {small} and the budget's is "
+            f"{large}, so no literal can need the larger frame and the row this "
+            f"measures is unreachable", verbose)
     seen = 0
     for index in range(GEN_INDEXES):
         src = F.make_program("suite", index, "limits")
@@ -178,8 +177,8 @@ def check_frame_budget(verbose=False):
             if not (small < n <= large):
                 failures += _fail(
                     f"the_corpus_blob_is_the_shape_the_class_names",
-                    f"{n} elements is not past the smaller ceiling ({small}) "
-                    f"and inside the larger one ({large})", verbose)
+                    f"{n} elements is not past x86-64's usual ceiling ({small}) "
+                    f"and inside the budget's ({large})", verbose)
             break
     if not seen:
         failures += _fail(

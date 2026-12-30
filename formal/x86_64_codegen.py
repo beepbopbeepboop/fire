@@ -107,13 +107,9 @@ _STACK_ARG_OFF = 16
 # nested container sits above its parent, as in the arm64 backend) and is
 # capped just below the spill/saved-register area.
 #
-# The VALUE is `formal/model.py::X86_64_CONTAINER_BUDGET`, next to arm64's
-# `ARM64_CONTAINER_BUDGET`. It is 8x smaller and deliberately so: this region
-# has to sit inside the frame this backend's own locals, spill area and
-# receiver frames are laid out against, and raising it is a frame-layout change
-# with a proof obligation on `lib/X86.lean`'s stack-floor and frame-bound
-# lemmas. What the pair buys is `MIN`-of-the-two deciding anything that must
-# hold on both machines — `formal/model.py::CONTAINER_BUDGET`.
+# The VALUE is `formal/model.py::X86_64_CONTAINER_BUDGET`, what a function gets
+# unless its containers need `X86_64_LARGE_CONTAINER_BUDGET`
+# (`X86_64Codegen.compile`).
 _BLOB_BYTES = M.X86_64_CONTAINER_BUDGET
 
 # The local a frame-returning function keeps the CALLER'S block address in.
@@ -693,6 +689,14 @@ def _for_target_refusal(tree):
     return None
 
 
+class FrameBudgetExceeded(CodegenError):
+    """A container that does not fit in the blob region of `function`."""
+
+    def __init__(self, message: str, function: str):
+        super().__init__(message)
+        self.function = function
+
+
 class X86_64Codegen(X8664LastWords):
     """x86-64 code generator over the fire_compiler AST."""
 
@@ -749,6 +753,10 @@ class X86_64Codegen(X8664LastWords):
         — a comptime-parameterized call is emitted as an ordinary call, which
         runs correctly as long as the callee is a real function.
         """
+        self._init_args = {k: v for k, v in locals().items()
+                           if k not in ('self', '__class__')}
+        self._large_frames = frozenset()
+        self._frame_fn = None
         if extern_style not in ("stub", "got"):
             raise CodegenError(
                 f"unknown extern_style {extern_style!r} (expected stub|got)")
@@ -1125,11 +1133,45 @@ class X86_64Codegen(X8664LastWords):
         # `{name: DictExpr}` for the CURRENT function's single-literal locals,
         # set beside `_vkinds` in `_emit_function`.
         self._spread_mappings: dict = {}
+        self._built = dict(self.__dict__)
 
     # ── entry point ──────────────────────────────────────────────────
 
+    def _frame_overflow(self, message: str) -> FrameBudgetExceeded:
+        return FrameBudgetExceeded(message, self._frame_fn)
+
+    def _want_room(self, want: int, avail: int) -> None:
+        """A reservation estimated at `want` elements is about to be cut to
+        what `avail` bytes hold, which traps at run time: take the larger frame
+        instead, if this function does not have it yet."""
+        if want > (avail - 8) // 8 and self._frame_fn not in self._large_frames:
+            raise self._frame_overflow(M.frame_blob_refusal(
+                "a container", 8 + 8 * want, avail))
+
     def compile(self, stmts: list, base_addr: int = 0x100001000,
                 emit_startup: bool = True, structs: list = None) -> tuple:
+        """`_compile_module`, again with a larger blob region for each function
+        whose containers did not fit the usual one. A new start each time: a
+        function that refused half way leaves the generator in the middle of
+        it."""
+        built = self._built
+        overrides = {k: v for k, v in self.__dict__.items()
+                     if k not in built or built[k] is not v}
+        large = set()
+        while True:
+            try:
+                return self._compile_module(stmts, base_addr, emit_startup,
+                                            structs)
+            except FrameBudgetExceeded as e:
+                if e.function is None or e.function in large:
+                    raise
+                large.add(e.function)
+                self.__init__(**self._init_args)
+                self.__dict__.update(overrides)
+                self._large_frames = frozenset(large)
+
+    def _compile_module(self, stmts: list, base_addr: int,
+                        emit_startup: bool, structs: list) -> tuple:
         """Compile a fire_compiler module statement list to x86-64 code.
 
         `structs` is the module's struct declarations (`formal/build.py` calls
@@ -1919,7 +1961,10 @@ class X86_64Codegen(X8664LastWords):
         #                              moves below it, so it cannot reach a
         #                              blob or a spill slot)
         self._top_bytes = 8 * (len(self._var_regs) + len(self._var_spills))
-        self._blob_bytes = M.frame_scratch(f, _BLOB_BYTES)
+        self._frame_fn = f.name
+        self._blob_bytes = M.frame_scratch(
+            f, M.X86_64_LARGE_CONTAINER_BUDGET if f.name in self._large_frames
+            else _BLOB_BYTES)
         self._blob_base = -(self._top_bytes + self._blob_bytes)
         self._blob_cap = -self._top_bytes
         # Receiver frames occupy the BOTTOM of the blob region and the blob
@@ -2028,7 +2073,7 @@ class X86_64Codegen(X8664LastWords):
         # shared accessors because this backend states the budget as a SIZE and
         # the region's top as a negative frame OFFSET (see `_blob_available`).
         if self._blob_used() > self._blob_available():
-            raise CodegenError(M.frame_blob_refusal(
+            raise self._frame_overflow(M.frame_blob_refusal(
                 "a container handed back by a call",
                 self._blob_used(), self._blob_available()))
         self._frame_bytes = _align16(self._top_bytes + self._blob_bytes
@@ -4938,7 +4983,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         nested container lands above its parent rather than inside the region
         the parent is still filling."""
         if nbytes > self._blob_available() - self._blob_used():
-            raise CodegenError(M.frame_blob_refusal(
+            raise self._frame_overflow(M.frame_blob_refusal(
                 what, nbytes, self._blob_available() - self._blob_used()))
         offset = self._list_cursor
         self._list_cursor += nbytes
@@ -10079,8 +10124,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         want = self._blob_site_growth(legacy, exact, left, right)
         avail = self._blob_available() - self._blob_used()
         if avail < 16:
-            raise CodegenError(M.frame_blob_refusal(
+            raise self._frame_overflow(M.frame_blob_refusal(
                 "a list concatenation", 16, avail))
+        self._want_room(want, avail)
         cap = min(want, (avail - 8) // 8)
 
         self._emit_expr(left)
@@ -10094,8 +10140,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # actually left.
         avail = self._blob_available() - self._blob_used()
         if avail < 16:
-            raise CodegenError(M.frame_blob_refusal(
+            raise self._frame_overflow(M.frame_blob_refusal(
                 "a list concatenation", 16, avail))
+        self._want_room(want, avail)
         cap = min(want, (avail - 8) // 8)
         nbytes = 8 + 8 * cap
         offset = self._reserve_blob(nbytes, "a list concatenation")
@@ -10198,8 +10245,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         want = self._blob_site_growth(legacy, exact, blob)
         avail = self._blob_available() - self._blob_used()
         if avail < 16:
-            raise CodegenError(M.frame_blob_refusal(
+            raise self._frame_overflow(M.frame_blob_refusal(
                 "a list repetition", 16, avail))
+        self._want_room(want, avail)
         cap = max(1, min(want, (avail - 8) // 8))
 
         self._emit_expr(blob)
@@ -10212,8 +10260,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # actually left, exactly as `_emit_list_concat` does.
         avail = self._blob_available() - self._blob_used()
         if avail < 16:
-            raise CodegenError(M.frame_blob_refusal(
+            raise self._frame_overflow(M.frame_blob_refusal(
                 "a list repetition", 16, avail))
+        self._want_room(want, avail)
         cap = max(1, min(want, (avail - 8) // 8))
         offset = self._reserve_blob(8 + 8 * cap, "a list repetition")
 
@@ -10533,7 +10582,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         want = self._blob_site_growth(legacy, exact, left, right)
         avail = self._blob_available() - self._blob_used()
         if avail < 8:
-            raise CodegenError(M.frame_blob_refusal("a set union", 8, avail))
+            raise self._frame_overflow(M.frame_blob_refusal("a set union", 8, avail))
+        self._want_room(want, avail)
         cap = max(1, min(want, (avail - 8) // 8))
         self._emit_expr(left)
         self._push_slot(Reg.RAX)                              # left
@@ -10545,7 +10595,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # actually left, exactly as `_emit_list_concat` does.
         avail = self._blob_available() - self._blob_used()
         if avail < 8:
-            raise CodegenError(M.frame_blob_refusal("a set union", 8, avail))
+            raise self._frame_overflow(M.frame_blob_refusal("a set union", 8, avail))
+        self._want_room(want, avail)
         cap = max(1, min(want, (avail - 8) // 8))
         offset = self._reserve_blob(8 + 8 * cap, "a set union")
         self.asm.emit(encode_mov_r64_rm64(Reg.R8, Reg.RSI, 0))   # nL
@@ -10640,8 +10691,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         want = self._blob_site_growth(legacy, exact, left, right)
         avail = self._blob_available() - self._blob_used()
         if avail < 8:
-            raise CodegenError(
+            raise self._frame_overflow(
                 M.frame_blob_refusal("a set operation", 8, avail))
+        self._want_room(want, avail)
         cap = max(1, min(want, (avail - 8) // 8))
         self._emit_expr(left)
         self._push_slot(Reg.RAX)                              # left
@@ -10651,8 +10703,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT))
         avail = self._blob_available() - self._blob_used()
         if avail < 8:
-            raise CodegenError(
+            raise self._frame_overflow(
                 M.frame_blob_refusal("a set operation", 8, avail))
+        self._want_room(want, avail)
         cap = max(1, min(want, (avail - 8) // 8))
         offset = self._reserve_blob(8 + 8 * cap, "a set operation")
         self.asm.emit(encode_mov_r64_rm64(Reg.R8, Reg.RSI, 0))   # nL
@@ -14902,7 +14955,7 @@ preference.
         cap = self._compr_cap(expr)
         avail = self._blob_available() - self._blob_used()
         if avail < 8:
-            raise CodegenError(M.frame_blob_refusal(
+            raise self._frame_overflow(M.frame_blob_refusal(
                 "a comprehension", 8, avail))
         max_cap = (avail - 8) // elem_size
         cap = max(0, min(cap, max_cap))

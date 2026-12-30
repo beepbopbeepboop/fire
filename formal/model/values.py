@@ -218,25 +218,21 @@ def string_compare_number_refusal(op: str, left_kind, right_kind,
 #: by a budget are three facts about one number, and three copies of it is three
 #: chances to be wrong about which machine refuses what.
 #:
-#: They differ on purpose. arm64's `SUB SP, SP, #_SCRATCH` is one 12-bit-immediate
-#: scaled instruction (`_SCRATCH = 32 << 12`), and x86-64's blob region has to
-#: survive the frame arithmetic its own locals and spill area are laid out
-#: against, so raising it is a frame-layout change with a proof obligation on
-#: `lib/X86.lean`'s stack-floor and frame-bound lemmas — not a constant to edit.
-#: What IS a constant to edit is the ANSWER, and this is it: **the smaller
-#: budget decides anything that must hold on both machines.**
-#:
-#: Concretely: a program this backend calls buildable fits `CONTAINER_BUDGET`,
-#: so a corpus, a fixture or a doc that says "this program builds" is sized from
-#: the smaller of the two, and a `REFUSAL-DIVERGES` whose refusal is this one is
-#: a fact about the FRAME rather than a capability difference between the
-#: backends (`tools/formal_fuzz.py::_is_frame_budget_refusal` is what tells the
-#: two apart in a tally).
+#: arm64 gives every function `ARM64_CONTAINER_BUDGET` of scratch. x86-64 gives
+#: `X86_64_CONTAINER_BUDGET`, so that a recursion goes deep, and gives a
+#: function whose containers do not fit that
+#: `X86_64_LARGE_CONTAINER_BUDGET` instead (`X86_64Codegen.compile`). What holds
+#: on both machines is therefore `CONTAINER_BUDGET`, and a corpus, a fixture or
+#: a doc that says "this program builds" is sized from it.
 ARM64_CONTAINER_BUDGET = 131072          # 128 KiB, the frame scratch
 X86_64_CONTAINER_BUDGET = 16384          # 16 KiB, the blob region
+#: What x86-64 gives the blob region of a function whose containers do not fit
+#: in `X86_64_CONTAINER_BUDGET`, and of that function only: every other frame
+#: stays small, so a recursion keeps its depth.
+X86_64_LARGE_CONTAINER_BUDGET = ARM64_CONTAINER_BUDGET
 
 #: The budget that decides, for anything that has to hold on BOTH machines.
-CONTAINER_BUDGET = min(ARM64_CONTAINER_BUDGET, X86_64_CONTAINER_BUDGET)
+CONTAINER_BUDGET = min(ARM64_CONTAINER_BUDGET, X86_64_LARGE_CONTAINER_BUDGET)
 
 #: How `formal/python_objects.py` names what it writes, and the bytes its frames
 #: hold besides a word for each variable.
@@ -278,7 +274,8 @@ def frame_budget_phrase() -> str:
     are on, and writing the two numbers twice is how they stop agreeing.
     """
     return (f"arm64's frame scratch is {ARM64_CONTAINER_BUDGET} bytes and "
-            f"x86-64's blob region is {X86_64_CONTAINER_BUDGET}, so "
+            f"x86-64's blob region is {X86_64_CONTAINER_BUDGET} bytes, grown to "
+            f"{X86_64_LARGE_CONTAINER_BUDGET} for a function that needs more, so "
             f"{CONTAINER_BUDGET} is the budget a program has to fit to build on "
             f"both")
 
