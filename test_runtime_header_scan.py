@@ -839,21 +839,7 @@ def test_every_declaration_is_seen():
     # are box-shaped by the live rule (the `MojoDict *` receiver crosses as a
     # box), so box 644 -> 650 and total 1306 -> 1312, the word figure unmoved;
     # `--fix` wrote every quoted figure from the live scan.
-    # 1210 -> 1222 (2026-12-29, the known/mixed-domain no-default pop miss fix,
-    # doc deleted with it):
-    # TWELVE names — the no-default pop of a TYPED value domain (its miss
-    # raises the real catchable KeyError CPython's no-default pop raises, its
-    # hit answers the SAME raw slot word the defaulted spelling answers), over
-    # the three value domains (`_int`/`_str`/`_double`) and the three key
-    # domains (str / `_bytes_` / `_none_key_`), plus the three word-key twins:
-    # `mojo_dict_pop_int_raise` / `_str_raise` / `_double_raise`, the
-    # `mojo_dict_pop_bytes_*_raise` trio, the `mojo_dict_pop_none_key_*_raise`
-    # trio, and `mojo_dict_pop_int_raise_kw` / `_str_raise_kw` /
-    # `_double_raise_kw`. All twelve are box-shaped by the live rule (the
-    # `MojoDict *` receiver crosses as a box), so box 667 -> 679 and total
-    # 1331 -> 1343, the word figure unmoved; `--fix` wrote every quoted figure
-    # from the live scan.
-    for header, want in (('fire_runtime.h', 1222),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1210),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
     # `MojoList *` parameter), the box-shaped sibling of the int/str/double

@@ -38,7 +38,6 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_names
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import (_CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG)
 from mojo.middle.calls_shared import _variadic_param_shape, _RUNTIME_CALLABLE_VALUES
 import mojo.ir.build as build
 from mojo.middle.types import _FOREIGN_CALLABLES
@@ -981,9 +980,9 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         ctype = gen._param_ctype(pn, pt, fn, self_struct=struct_name)
         # For foreign callable defaults used in generators, pass as word
         try:
-            _fc_tbl = _FOREIGN_CALLABLES or {}
-            if _fc_tbl and ctype in (_CPP_CALLABLE_CTYPE,
-                                     _CPP_CALLABLE_CTYPE_1ARG):
+            _fc_tbl = getattr(gimple_ctypes, '_FOREIGN_CALLABLES', {}) or {}
+            if _fc_tbl and ctype in (getattr(gimple_ctypes, '_CPP_CALLABLE_CTYPE', None),
+                                     getattr(gimple_ctypes, '_CPP_CALLABLE_CTYPE_1ARG', None)):
                 # Check if it's a known foreign callable
                 _pdflt = (getattr(fn, 'param_defaults', None) or {}).get(pn.lstrip('*'))
                 if _pdflt is not None:
@@ -997,7 +996,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
                                 _a0 = _pdflt.obj.args[0]
                                 if isinstance(_a0, StringLiteral):
                                     _qname = f"{getattr(_a0, 'value', '')}.{_pdflt.member}"
-                    if _qname in _fc_tbl or ctype in (_CPP_CALLABLE_CTYPE,):
+                    if _qname in _fc_tbl or ctype in (getattr(gimple_ctypes, '_CPP_CALLABLE_CTYPE', None),):
                         ctype = 'int64_t'
         except Exception:
             pass
@@ -2826,8 +2825,8 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             c_param_list = [(ct if not gimple_ctypes.TypeLattice.is_c_int(ct) else 'int64_t') for _, ct in params_C]
             callable_ct = gimple_ctypes.callable_ctype(c_param_list, c_ret_n if not gimple_ctypes.TypeLattice.is_void(c_ret_n) else 'int64_t')
         except Exception:
-            callable_ct = (_CPP_CALLABLE_CTYPE_1ARG if params_C
-                           else _CPP_CALLABLE_CTYPE)
+            callable_ct = (gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG if params_C
+                           else gimple_ctypes._CPP_CALLABLE_CTYPE)
         csym = f"{base}_h_{gimple_ctypes._safe_name(F.name)}"
         tramp = f"{csym}_tramp"
         sig_F = ', '.join(

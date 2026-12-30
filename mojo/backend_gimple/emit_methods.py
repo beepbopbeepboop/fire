@@ -3475,7 +3475,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                     _callee = getattr(_node, 'value', None)
                 _base = None
                 _targs = []
-                if isinstance(_callee, gimple_ctypes.SubscriptExpr):
+                if isinstance(_callee, getattr(gimple_ctypes, 'SubscriptExpr', ())):
                     _bv = getattr(_callee, 'obj', None)
                     if _bv is None:
                         _bv = getattr(_callee, 'value', None)
@@ -3486,7 +3486,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                         _sl = getattr(_callee, 'slice', None)
                     if isinstance(_sl, (list, tuple)):
                         _targs = list(_sl)
-                    elif isinstance(_sl, gimple_ctypes.TupleExpr):
+                    elif isinstance(_sl, getattr(gimple_ctypes, 'TupleExpr', ())):
                         _targs = list(getattr(_sl, 'elements', []) or [])
                     elif _sl is not None:
                         _targs = [_sl]
@@ -3498,9 +3498,9 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                 for _ta in _targs:
                     if isinstance(_ta, gimple_ctypes.IdentExpr):
                         _names.append(_as_str(_ta.name))
-                    elif isinstance(_ta, gimple_ctypes.StringLiteral):
+                    elif isinstance(_ta, getattr(gimple_ctypes, 'StringLiteral', ())):
                         _names.append(_as_str(getattr(_ta, 'value', '')))
-                    elif isinstance(_ta, gimple_ctypes.MemberExpr):
+                    elif isinstance(_ta, getattr(gimple_ctypes, 'MemberExpr', ())):
                         _names.append(_as_str(getattr(_ta, 'member', '')))
                     else:
                         _nm = _as_str(getattr(_ta, 'name', None) or '')
@@ -9698,9 +9698,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     # Three shapes reach here, one implementation on purpose:
     # * a MIXED dict (`{"x": 1, "z": ""}`): its value kind exists only at run
     #   time, so a typed reader is wrong for half the slots by construction.
-    #   With no default the boxed word is the answer, in its RAISING spelling
-    #   (`pop_boxed_raise`: the hit is the same boxed word `pop_boxed` answers,
-    #   the miss raises instead of answering 0); with one, the tagged word.
+    #   With no default the boxed word is the answer (`pop_boxed`, the twin of
+    #   `mojo_dict_get_boxed`); with one, the tagged word.
     # * a default in a DIFFERENT value domain from the slot (`{"a": 1}` with a
     #   `"default"` string). This used to be refused; the refusal was honest,
     #   but the tagged word answers both halves correctly and `.get` already
@@ -9755,18 +9754,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         return 'int64_t', _pr
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
             and val_mixed and not _dflt_given):
-        # A MIXED dict's no-default pop takes the RAISING boxed spelling: the
-        # hit is the slot's own boxed word -- the same word `mojo_dict_pop_boxed`
-        # answers, so nothing a hit sees changes -- and the miss raises the real
-        # catchable KeyError where the non-raising spelling answered 0, the
-        # domain's absent value (the mixed-domain half of the no-default miss
-        # bug, doc deleted with the fix). A bytes key keeps the typed arm below
-        # (as `.get` does for the same shape); its no-default pop takes that
-        # arm's raising spelling instead.
         _pb = gen._call_expr(
-            'int64_t',
-            'mojo_dict_pop_none_key_boxed_raise' if _none_key
-            else 'mojo_dict_pop_boxed_raise',
+            'int64_t', 'mojo_dict_pop_none_key_boxed' if _none_key else 'mojo_dict_pop_boxed',
             [('MojoDict *', ov)] + _key_args)
         gen._word_mark_boxed(_pb)
         gen._word_mark_tagged(_pb)
@@ -9844,58 +9833,13 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
             f"values are {val_type}: this runtime has no way to answer that "
             f"default for an absent key (only a scalar, str, bytes or list "
             f"default can be returned by kind)")
-    if not _dflt_given:
-        # The KNOWN-domain no-default pop (this bug's known-domain half, doc
-        # deleted with the fix): CPython's pop without a default is an ERROR on
-        # a miss, and the typed arm below pads the domain's own absent value in
-        # as the default (0 / NULL / 0.0), so a miss answered a plausible value
-        # with exit 0 where CPython raised KeyError (a `try`/`except KeyError`,
-        # or the exit status alone, saw the silent zero). The raise spelling
-        # answers the HIT by the SAME raw slot word the defaulted spelling
-        # answers -- no boxed shape, nothing a program that always hits sees
-        # changes -- and the miss raises the real catchable KeyError the
-        # subscript and `del` families raise. `val_known` is implied: the
-        # unknown-domain branch took every no-default pop of a dict whose value
-        # type nobody observed (and a spread default implies a default), and a
-        # mixed dict took the boxed raise branch above. The marking is the
-        # defaulted arm's own (`_mark_int_dict_read`), so the hit's downstream
-        # reading is unchanged.
-        _rrt = _DICT_POP_RT.get(val_type)
-        _rsfx = _rrt[0] if _rrt else 'int'
-        _rb = ('mojo_dict_pop_none_key' if _none_key
-               else 'mojo_dict_pop_bytes' if key_is_bytes
-               else 'mojo_dict_pop')
-        _rr = gen._call_expr(
-            _rrt[1] if _rrt else 'int64_t', f'{_rb}_{_rsfx}_raise',
-            [('MojoDict *', ov)] + _key_args)
-        if _rrt is None:
-            # Not one of the three scalar value domains: a container or a struct
-            # pointer. Pop the raw WORD and cast it back -- the same shape the
-            # defaulted arm below uses for those (its comment is the reason) --
-            # with the miss raising instead of answering the padded zero.
-            t = gen._cast(val_type, _rr)
-            _nd = gen._dict_nested_val_types.get(ov)
-            if _nd:
-                if gimple_ctypes.TypeLattice.is_dict(val_type):
-                    gen._dict_val_types[t] = _nd
-                else:
-                    _elem_put(gen, t, _nd)
-            return val_type, t
-        _mark_int_dict_read(gen, ov, val_type, _rr)
-        return val_type, _rr
     _sfx = '_bytes' if key_is_bytes else ''
     # The helper family: `mojo_dict_pop_<kind>` (str keys), `_bytes_<kind>`
     # (bytes keys) or `_none_key_<kind>` (the None key, which takes no key).
     _pop_base = 'mojo_dict_pop_none_key' if _none_key else f'mojo_dict_pop{_sfx}'
-    # This arm answers a SUPPLIED default (a `None` default included -- its
-    # domain zero stands in until the tagged branch boxes it). The NO-default
-    # pop no longer comes here: the branch above routes it to the raising
-    # spelling, because CPython's no-default pop is an error on a miss, not
-    # the domain's absent value. (The claim that used to sit here -- "this
-    # model has no such error" -- was stale: the runtime has carried the
-    # catchable KeyError all along, and padding the domain's zero in was the
-    # bug this fix removed. The `not _dflt_given` disjunct below stays as a
-    # defensive fallback only.)
+    # The no-default spelling raises KeyError in CPython; this model has no
+    # such error and every mojo_dict_get_* already answers a miss with the
+    # absent box, so it passes the same domain-specific zero.
     # Materialised as a typed GIMPLE value, not the text `NULL` / `0.0`: the
     # macro `NULL` is not a legal GIMPLE call argument ("invalid argument to
     # gimple call"), which is what `os.environ.pop(k, None)` in mojo/middle/
@@ -10768,7 +10712,7 @@ def _list_needle_as_elem_domain(gen, ov: str, arg_node, at, av):
     if (isinstance(arg_node, gimple_ctypes.IdentExpr)
             and gimple_ctypes.TypeLattice.is_int_word_or_voidp(at)
             and ov in gen._elem_types
-            and gimple_ctypes.TypeLattice.is_cstr(gen._elem_types[ov])):
+            and gimple_ctypes.TypeLattice.is_cstr(_as_str(gen._elem_types[ov]))):
         return 'char *', gen._cast('char *', av)
     return at, av
 

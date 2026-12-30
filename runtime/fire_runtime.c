@@ -1060,39 +1060,17 @@ char *_mojo_exc_msg = NULL;
 void mojo_exc_msg_set(char *msg) { _mojo_exc_msg = (char *)msg; }
 char *mojo_exc_msg_get(void) { return _mojo_exc_msg ? _mojo_exc_msg : ""; }
 
-#define MOJO_EXC_TEXT_MAGIC 0x4d4a455854455854LL  /* "MJEXTEXT" */
-/* `inst` is the field-bearing instance a block was bound from (mojo_exc_obj_or_msg), else NULL. */
-typedef struct { int64_t magic; int64_t type; MojoList *args; void *inst; } _MojoExcTextHdr;
-/* The membership check for exception-text blocks lives with the other pointer
- * registries, after _PtrReg; these forward declarations let the constructors
- * and readers above it share the one check. */
-static void _mojo_exc_text_register(char *text);
-static void _mojo_exc_text_unregister(char *text);
-static _MojoExcTextHdr *_mojo_exc_text_hdr(int64_t w);
-
 /* Exception object slot (for typed exceptions) */
 void *_mojo_exc_obj = NULL;
-/* Raising a bound text block restores the instance it stands for, so a typed handler reads fields. */
-void mojo_exc_obj_set(void *obj) {
-    _MojoExcTextHdr *h = _mojo_exc_text_hdr((int64_t)(uintptr_t)obj);
-    _mojo_exc_obj = h && h->inst ? h->inst : obj;
-}
+void mojo_exc_obj_set(void *obj) { _mojo_exc_obj = obj; }
 void *mojo_exc_obj_get(void) { return _mojo_exc_obj; }
 /* What `except Exception as e` binds as its text. An exception class with
  * fields is raised as the instance (a typed handler reads it); read as a
- * string that is its raw header bytes, so the text is the recorded message, in an
- * exception-text block: `e` stored and raised later (`errs.append(e)` ...
- * `raise errs[0]`) then still names its class, where a bare message re-raised
- * whatever exception had been raised last. */
+ * string that is its raw header bytes, so the text is the recorded message. */
 void *mojo_exc_obj_or_msg(void) {
-    if (!_mojo_exc_obj || !mojo_is_struct_instance((int64_t)(intptr_t)_mojo_exc_obj))
-        return _mojo_exc_obj;
-    MojoList *args = mojo_list_new();
-    char *msg = mojo_exc_msg_get();
-    if (*msg) mojo_list_append_str(args, mojo_str_dup_registered(msg));
-    char *text = mojo_exc_text_new(mojo_exc_type_get(), msg, args);
-    _mojo_exc_text_hdr((int64_t)(uintptr_t)text)->inst = _mojo_exc_obj;
-    return text;
+    if (_mojo_exc_obj && mojo_is_struct_instance((int64_t)(intptr_t)_mojo_exc_obj))
+        return mojo_exc_msg_get();
+    return _mojo_exc_obj;
 }
 
 /* The type tag of an exception raised WITHOUT a message (`raise StopIteration`,
@@ -1133,6 +1111,14 @@ MojoExc *mojo_exc_new(int64_t type, char *msg, MojoList *args) {
  * text, so `e.args` is recoverable from the same pointer and no consumer has to
  * know there is anything more than a string. (Binding the bare `MojoExc *`
  * instead made every `str(e)` print the struct's first bytes.) */
+#define MOJO_EXC_TEXT_MAGIC 0x4d4a455854455854LL  /* "MJEXTEXT" */
+typedef struct { int64_t magic; int64_t type; MojoList *args; } _MojoExcTextHdr;
+/* The membership check for exception-text blocks lives with the other pointer
+ * registries, after _PtrReg; these forward declarations let the constructors
+ * and readers above it share the one check. */
+static void _mojo_exc_text_register(char *text);
+static void _mojo_exc_text_unregister(char *text);
+static _MojoExcTextHdr *_mojo_exc_text_hdr(int64_t w);
 
 char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     size_t n = msg ? strlen(msg) : 0;
@@ -1142,7 +1128,6 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     h->magic = MOJO_EXC_TEXT_MAGIC;
     h->type = type;
     h->args = args;
-    h->inst = NULL;
     /* `BaseException.args` is a tuple in CPython, so the stored list carries the
      * tuple marker: `print(e.args)` spells it `('msg',)`, and a mutating call on
      * it is refused like any tuple's. The raise site has finished appending. */
@@ -3182,8 +3167,21 @@ void mojo_list_inherit_kinds(MojoList *dst, MojoList *src)
     /* An all-int source has no row (see the row invariant), and `set_kinds`
      * with no description clears dst's, so dst describes its slots as src
      * does either way. */
-    mojo_list_set_kinds(dst, mojo_list_get_kinds(src));
     _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
+    if (sr && sr->kinds && sr->owned != 0) {
+        /* `src` frees its own buffer when it dies or grows, so `dst` takes a
+         * copy: sharing the pointer left `sorted(list(d))` reading freed
+         * memory once the temporary was released. Only a pooled string
+         * (owned == 0) may be shared. */
+        char *copy = strdup(sr->kinds);
+        mojo_list_set_kinds(dst, copy);
+        _KindRow *dr = _kinds_row((uint64_t)(uintptr_t)dst);
+        if (dr && dr->kinds == copy) dr->owned = 1;
+        else free(copy);
+    } else {
+        mojo_list_set_kinds(dst, mojo_list_get_kinds(src));
+    }
+    sr = _kinds_row((uint64_t)(uintptr_t)src);
     if (sr && sr->repr_fn) mojo_list_set_elem_repr(dst, (void *)sr->repr_fn);
     /* A source that describes its slots (a kinds row or an element repr) must
      * not leave the destination's repr standing in for them. That repr came
@@ -4249,8 +4247,9 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
         *(int64_t *)nb = ncap;
         buf = nb + 8;
         const char *old = (!fresh && r->kinds) ? r->kinds : NULL;
+        int64_t old_len = old ? (int64_t)strlen(old) : 0;
         for (int64_t i = 0; i < n; i++)
-            buf[i] = (old && old[i]) ? old[i]
+            buf[i] = i < old_len ? old[i]
                                      : _slot_kind_derive(l->data[i], prior);
         if (!fresh && r->kinds && r->owned != 0) free(r->kinds);
     }
@@ -16319,11 +16318,6 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
          * (`mojo_box_word` keeps it): a container of ids holds the BOX word,
          * so ask for that first and only then for the value inside. */
         if (nbx->kind == 'i') {
-            /* A dict keyed by ids holds the token itself (`_kw_kind`). */
-            if ((mojo_is_registered_dict(container)
-                 || _dictsub_is_subclass_word(container))
-                && mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle))
-                return 1;
             if (mojo_is_registered_list(container)
                 && mojo_list_contains_int((MojoList *)(intptr_t)container, needle))
                 return 1;
@@ -23777,11 +23771,9 @@ MojoList *mojo_dict_popitem(MojoDict *d) {
  * dict). `dflt` is Python's `d.pop(k, default)` second argument: without it
  * the codegen had no way to express a default at all and every miss answered
  * 0, which is a real value in this model — see bugs/
- * CODEGEN_dict_pop_default_ignored_on_a_miss.md. `d.pop(k)` with NO default
- * no longer comes through here at all: the codegen routes it to the raising
- * spellings below (`_dict_pop_raise_k` and the `_boxed_raise` family), because
- * CPython's no-default pop is an error on a miss, not the domain's absent
- * value. */
+ * CODEGEN_dict_pop_default_ignored_on_a_miss.md. `d.pop(k)` with no default
+ * passes the domain's own absent value (0 / NULL / 0.0), which is the
+ * absent-box convention every mojo_dict_get_* already uses. */
 static int64_t _dict_pop_k(MojoDict *d, char *key, int64_t keykind, int64_t dflt) {
     if (!d) return dflt;
     if (d->frozen)
@@ -23847,14 +23839,10 @@ double mojo_dict_pop_double(MojoDict *d, char *key, double dflt) {
  *   word, which is why this is tagged rather than typed: the readers
  *   (`print`/`str`, `is None`, arithmetic) dispatch on the tag, exactly as they
  *   already do for `.get` on the same dict.
- * * `mojo_dict_pop_boxed` is the NON-raising no-default spelling: the slot's
- *   boxed word on a hit (the same one `mojo_dict_get_boxed` answers) and 0 on
- *   a miss -- the absent convention every `mojo_dict_pop_*` already uses.
- *   Codegen's no-default pops no longer use it: CPython's no-default pop is an
- *   ERROR on a miss, and the raising twin below (`mojo_dict_pop_boxed_raise`)
- *   is what the unknown- and mixed-domain branches emit. (The claim that used
- *   to sit here -- "this model has no such error" -- was stale: the runtime
- *   has carried the catchable KeyError all along.)
+ * * `mojo_dict_pop_boxed` is the no-default spelling: the slot's boxed word on a
+ *   hit (the same one `mojo_dict_get_boxed` answers) and 0 on a miss — the
+ *   absent convention every `mojo_dict_pop_*` already uses (CPython would raise
+ *   KeyError here; this model has no such error — see `_ldm_pop`'s comment).
  *
  * Both spellings read the slot BEFORE removing it: `_dict_remove_slot` rebuilds
  * the probe chain (see `_dict_pop_k`), so a tag read afterwards would be reading
@@ -23979,106 +23967,6 @@ int64_t mojo_dict_pop_bytes_boxed_raise(MojoDict *d, MojoBytes *key) {
  * the None one, not the probe's empty text repr. */
 int64_t mojo_dict_pop_none_key_boxed_raise(MojoDict *d) {
     return _dict_pop_boxed_raise_k(d, "", 3 /* None key */);
-}
-
-/* The no-default `.pop` of a TYPED value domain: CPython's pop without a
- * default is an ERROR on a miss, not the domain's absent value. The typed
- * spellings above answer their `dflt` on a miss, and the codegen used to pad
- * the domain's own absent value in as that default (0 / NULL / 0.0), so a miss
- * answered a plausible value with exit 0 where CPython raised (the known- and
- * mixed-domain half of the no-default pop miss bug, doc deleted with the
- * fix).
- *
- * The hit is the SAME raw slot word the defaulted spelling answers -- no boxed
- * shape, nothing a program that always hits sees changes -- and only the miss
- * differs: it raises the real catchable KeyError the subscript and `del`
- * families raise, in `_dict_del_k`'s frozen/absent order. The key-domain raise
- * spelling matches the probe's domain: the None key (keykind 3) raises
- * `KeyError: None`, the bytes key raises CPython's `KeyError: b'z'` (the
- * `_dict_pop_bytes_raise_raw` below). */
-static int64_t _dict_pop_raise_k(MojoDict *d, char *key, int64_t keykind) {
-    if (!d) {
-        if (keykind == 3) mojo_raise_key_error_none();
-        else _raise_key_error_text(key);
-        return 0;
-    }
-    if (d->frozen)
-        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_k(d, key, keykind);
-    if (!sl) {
-        if (keykind == 3) mojo_raise_key_error_none();
-        else _raise_key_error_text(key);
-        return 0;
-    }
-    int64_t val = sl->val;
-    _dict_remove_slot(d, sl);
-    return val;
-}
-
-/* The bytes-key spelling of the same raise: a bytes key lives in its own key
- * domain (`_dict_lookup_bytes`), and its miss raises CPython's `KeyError: b'z'`
- * (`_raise_key_error_bytes`), which the str-key text raise has no answer for.
- * Same raw slot word, same removal, same frozen order. */
-static int64_t _dict_pop_bytes_raise_raw(MojoDict *d, MojoBytes *key) {
-    if (!d) { _raise_key_error_bytes(key); return 0; }
-    if (d->frozen)
-        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_bytes(d, key);
-    if (!sl) { _raise_key_error_bytes(key); return 0; }
-    int64_t val = sl->val;
-    _dict_remove_slot(d, sl);
-    return val;
-}
-
-/* The typed no-default pop family: three value domains over each of the three
- * key domains. The hit answers the raw slot word the defaulted spelling above
- * answers -- an int as-is, a char* straight through, a double through memcpy
- * (never a pointer/int punning cast) -- and the miss raises. A container- or
- * struct-valued dict rides the `_int` spelling (its slot is one raw int64_t
- * either way); the codegen casts the word back. */
-int64_t mojo_dict_pop_int_raise(MojoDict *d, char *key) {
-    return _dict_pop_raise_k(d, key, 0 /* str key */);
-}
-
-char *mojo_dict_pop_str_raise(MojoDict *d, char *key) {
-    return (char *)(uintptr_t)_dict_pop_raise_k(d, key, 0 /* str key */);
-}
-
-double mojo_dict_pop_double_raise(MojoDict *d, char *key) {
-    int64_t bits = _dict_pop_raise_k(d, key, 0 /* str key */);
-    double v;
-    memcpy(&v, &bits, sizeof(v));
-    return v;
-}
-
-int64_t mojo_dict_pop_bytes_int_raise(MojoDict *d, MojoBytes *key) {
-    return _dict_pop_bytes_raise_raw(d, key);
-}
-
-char *mojo_dict_pop_bytes_str_raise(MojoDict *d, MojoBytes *key) {
-    return (char *)(uintptr_t)_dict_pop_bytes_raise_raw(d, key);
-}
-
-double mojo_dict_pop_bytes_double_raise(MojoDict *d, MojoBytes *key) {
-    int64_t bits = _dict_pop_bytes_raise_raw(d, key);
-    double v;
-    memcpy(&v, &bits, sizeof(v));
-    return v;
-}
-
-int64_t mojo_dict_pop_none_key_int_raise(MojoDict *d) {
-    return _dict_pop_raise_k(d, "", 3 /* None key */);
-}
-
-char *mojo_dict_pop_none_key_str_raise(MojoDict *d) {
-    return (char *)(uintptr_t)_dict_pop_raise_k(d, "", 3 /* None key */);
-}
-
-double mojo_dict_pop_none_key_double_raise(MojoDict *d) {
-    int64_t bits = _dict_pop_raise_k(d, "", 3 /* None key */);
-    double v;
-    memcpy(&v, &bits, sizeof(v));
-    return v;
 }
 
 /* `del d[k]` in the str-key domain. The deletion is CPython's item deletion,
@@ -25372,7 +25260,7 @@ void mojo_list_reverse(MojoList *l) {
         int64_t n = l->len;
         char *rk = (char *)malloc((size_t)n + 1);
         if (rk) {
-            for (int64_t i = 0; i < n; i++) rk[i] = k[n - 1 - i];
+            for (int64_t i = 0; i < n; i++) rk[i] = mojo_list_slot_kind(l, n - 1 - i);
             rk[n] = '\0';
             mojo_list_set_kinds(l, rk);
         }
@@ -28373,46 +28261,6 @@ int64_t mojo_dict_pop_boxed_raise_kw(MojoDict *d, int64_t kw)
     return word;
 }
 
-/* The raising TYPED pop's `_kw` twin: the same three-arm `_kw_kind` dispatch as
- * every other twin, with the RAW slot word as the answer (the typed convention
- * -- no box, the same word `mojo_dict_pop_int_kw` answers on a hit) and the
- * miss raising. The INT arm inlines the lookup and removal because
- * `_dict_lookup_ik` is the integer probe and the str-key spelling's raise has
- * no answer for a raw int word; its miss reports the decimal, CPython's own
- * spelling for `{}.pop(5)`. The str/double arms delegate to this one the way
- * the defaulted twins delegate to `mojo_dict_pop_int_kw` -- the miss-raise
- * leaves no `dflt` for a re-probe to confuse, which is the only reason
- * `mojo_dict_pop_double_kw` could not. */
-int64_t mojo_dict_pop_int_raise_kw(MojoDict *d, int64_t kw) {
-    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
-    if (k == _KW_STR) { return mojo_dict_pop_int_raise(d, (char *)(intptr_t)kw); }
-    if (k == _KW_CONT) {
-        int64_t v = mojo_dict_pop_int_raise(d, ck);
-        mojo_dict_key_free(ck);
-        return v;
-    }
-    if (k == _KW_BYTES) { return mojo_dict_pop_bytes_int_raise(d, (MojoBytes *)(intptr_t)kw); }
-    if (!d) { mojo_raise_key_error_int(iw); return 0; }
-    if (d->frozen)
-        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) { mojo_raise_key_error_int(iw); return 0; }
-    int64_t val = sl->val;
-    _dict_remove_slot(d, sl);
-    return val;
-}
-
-char *mojo_dict_pop_str_raise_kw(MojoDict *d, int64_t kw) {
-    return (char *)(uintptr_t)mojo_dict_pop_int_raise_kw(d, kw);
-}
-
-double mojo_dict_pop_double_raise_kw(MojoDict *d, int64_t kw) {
-    int64_t bits = mojo_dict_pop_int_raise_kw(d, kw);
-    double v;
-    memcpy(&v, &bits, sizeof(v));
-    return v;
-}
-
 /* The word-key twins of the two defaulted getters above: the same three key kinds as
  * every `_kw` read (a str key, a content key, an integer word). */
 int64_t mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt)
@@ -29645,7 +29493,7 @@ MojoList *mojo_list_reversed(MojoList *l) {
     if (k) {
         int64_t n = mojo_list_len(l);
         char *rk = (char *)malloc((size_t)n + 1);
-        for (int64_t i = 0; i < n; i++) rk[i] = k[n - 1 - i];
+        for (int64_t i = 0; i < n; i++) rk[i] = mojo_list_slot_kind(l, n - 1 - i);
         rk[n] = '\0';
         mojo_list_set_kinds(l, rk);
     }

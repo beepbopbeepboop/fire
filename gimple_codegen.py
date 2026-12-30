@@ -204,23 +204,6 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_dict_pop_bytes_boxed_raise': 'int64_t',
     'mojo_dict_pop_none_key_boxed_raise': 'int64_t',
     'mojo_dict_pop_boxed_raise_kw': 'int64_t',
-    # The no-default pop of a TYPED value domain (the known/mixed-domain half
-    # of the no-default miss bug, doc deleted with the fix): the hit answers
-    # the raw slot word the defaulted spelling answers, the miss raises the
-    # catchable KeyError. Three value domains over each key domain, plus the
-    # word-key twins of the str-key spellings.
-    'mojo_dict_pop_int_raise': 'int64_t',
-    'mojo_dict_pop_str_raise': 'char *',
-    'mojo_dict_pop_double_raise': 'double',
-    'mojo_dict_pop_bytes_int_raise': 'int64_t',
-    'mojo_dict_pop_bytes_str_raise': 'char *',
-    'mojo_dict_pop_bytes_double_raise': 'double',
-    'mojo_dict_pop_none_key_int_raise': 'int64_t',
-    'mojo_dict_pop_none_key_str_raise': 'char *',
-    'mojo_dict_pop_none_key_double_raise': 'double',
-    'mojo_dict_pop_int_raise_kw': 'int64_t',
-    'mojo_dict_pop_str_raise_kw': 'char *',
-    'mojo_dict_pop_double_raise_kw': 'double',
     'mojo_dict_setdefault_boxed': 'int64_t',
     'mojo_dict_setdefault_boxed_kw': 'int64_t',
     'mojo_dict_set_bytes_int':    'void',
@@ -5026,21 +5009,6 @@ class GimpleGen:
         'mojo_dict_pop_bytes_boxed_raise': ('int64_t', ['MojoDict *', 'MojoBytes *']),
         'mojo_dict_pop_none_key_boxed_raise': ('int64_t', ['MojoDict *']),
         'mojo_dict_pop_boxed_raise_kw': ('int64_t', ['MojoDict *', 'int64_t']),
-        # The no-default pop of a TYPED value domain (the known/mixed-domain
-        # half of the no-default miss bug, doc deleted with the fix): the hit
-        # answers the raw slot word, the miss raises the catchable KeyError.
-        'mojo_dict_pop_int_raise': ('int64_t', ['MojoDict *', 'char *']),
-        'mojo_dict_pop_str_raise': ('char *', ['MojoDict *', 'char *']),
-        'mojo_dict_pop_double_raise': ('double', ['MojoDict *', 'char *']),
-        'mojo_dict_pop_bytes_int_raise': ('int64_t', ['MojoDict *', 'MojoBytes *']),
-        'mojo_dict_pop_bytes_str_raise': ('char *', ['MojoDict *', 'MojoBytes *']),
-        'mojo_dict_pop_bytes_double_raise': ('double', ['MojoDict *', 'MojoBytes *']),
-        'mojo_dict_pop_none_key_int_raise': ('int64_t', ['MojoDict *']),
-        'mojo_dict_pop_none_key_str_raise': ('char *', ['MojoDict *']),
-        'mojo_dict_pop_none_key_double_raise': ('double', ['MojoDict *']),
-        'mojo_dict_pop_int_raise_kw': ('int64_t', ['MojoDict *', 'int64_t']),
-        'mojo_dict_pop_str_raise_kw': ('char *', ['MojoDict *', 'int64_t']),
-        'mojo_dict_pop_double_raise_kw': ('double', ['MojoDict *', 'int64_t']),
         'mojo_dict_setdefault_boxed': ('int64_t', ['MojoDict *', 'char *', 'int64_t']),
         'mojo_dict_setdefault_boxed_kw': ('int64_t', ['MojoDict *', 'int64_t', 'int64_t']),
         'mojo_dict_setdefault_none_kw': ('int64_t', ['MojoDict *', 'int64_t']),
@@ -7882,9 +7850,7 @@ def _check_ownership(stmts: list, filename: str) -> None:
     if not diags:
         return
     label = filename or '<source>'
-    # Read the fields, not `{d}`: a diagnostic is an untyped word here, and the compiled
-    # f-string does not reach `Diagnostic.__str__` through one (it printed the object's repr).
-    lines = [f"{label}:{d.line}:{d.col}: {d.message}" for d in diags]
+    lines = [f"{label}:{d}" for d in diags]
     raise SyntaxError(
         "ownership violation" + ("s" if len(diags) > 1 else "") + ":\n"
         + "\n".join(lines)

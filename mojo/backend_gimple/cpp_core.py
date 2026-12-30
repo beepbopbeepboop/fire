@@ -38,9 +38,8 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import target_slots, _ast_field_names
+from fire_compiler import target_slots
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import (_CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FOREIGN_CALLABLES, _FOREIGN_CALLABLE_ITER_ELEM, _get_qualified_name)
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.coro as coro_mod
@@ -443,12 +442,12 @@ _CPP_WORD_LAMBDA_WRAP_SHAPES = (
     #  trampoline call arguments, vararg kind or None for a bound-method
     #  wrap). The runtime's `_mojo_vararg_invoke` kinds: 0 = `*args` only,
     #  1 = `*args` + `**kwargs`, 2 = `**kwargs` only (fire_runtime.c).
-    (_CPP_CALLABLE_CTYPE_STARARGS, 'MojoList *_a', '_a', 0),
-    (_CPP_CALLABLE_CTYPE_KWARGS, 'MojoDict *_k', '_k', 2),
-    (_CPP_CALLABLE_CTYPE_STAR_KW,
+    (gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS, 'MojoList *_a', '_a', 0),
+    (gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS, 'MojoDict *_k', '_k', 2),
+    (gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW,
      'MojoList *_a, MojoDict *_k', '_a, _k', 1),
-    (_CPP_CALLABLE_CTYPE, '', '', None),
-    (_CPP_CALLABLE_CTYPE_1ARG, 'int64_t _a0', '_a0', None),
+    (gimple_ctypes._CPP_CALLABLE_CTYPE, '', '', None),
+    (gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG, 'int64_t _a0', '_a0', None),
 )
 
 
@@ -930,9 +929,9 @@ def _cpp_try_unpack_call(gen, e):
         if decl is None:
             decl = {}
         ctype = decl.get(fname)
-        if ctype in (_CPP_CALLABLE_CTYPE_STARARGS,
-                     _CPP_CALLABLE_CTYPE_KWARGS,
-                     _CPP_CALLABLE_CTYPE_STAR_KW):
+        if ctype in (gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS,
+                     gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS,
+                     gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW):
             pass  # declared variadic-family local — handled below
         else:
             # Parameter-callee extension (the parameter-callee axis,
@@ -983,9 +982,9 @@ def _cpp_try_unpack_call(gen, e):
         return None
     if star is None and kwarg is None:
         return None  # no spread at all: the non-spread packing branch
-    if ctype == _CPP_CALLABLE_CTYPE_KWARGS and star is not None:
+    if ctype == gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS and star is not None:
         return None  # CPython: positional args through a kwargs-only lambda
-    if ctype == _CPP_CALLABLE_CTYPE_STARARGS and kwarg is not None:
+    if ctype == gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS and kwarg is not None:
         return None  # CPython: keyword args through a starargs-only lambda
     if star is not None:
         if not (isinstance(star, gimple_ctypes.IdentExpr)
@@ -1009,14 +1008,14 @@ def _cpp_try_unpack_call(gen, e):
         return None  # ditto for the dict half
     cpp_fname = gen._cpp_kw_param_renames.get(fname, fname)
     args = []
-    if ctype in (_CPP_CALLABLE_CTYPE_STARARGS,
-                 _CPP_CALLABLE_CTYPE_STAR_KW):
+    if ctype in (gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS,
+                 gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW):
         if star is not None:
             args.append(f"mojo_list_copy({gen._cpp_expr(star)})")
         else:
             args.append("mojo_list_new ()")
-    if ctype in (_CPP_CALLABLE_CTYPE_KWARGS,
-                 _CPP_CALLABLE_CTYPE_STAR_KW):
+    if ctype in (gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS,
+                 gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW):
         if kwarg is not None:
             args.append(f"mojo_dict_copy({gen._cpp_expr(kwarg)})")
         else:
@@ -4288,13 +4287,23 @@ def _cpp_rename_ident_container(v, old: str, new: str):
 def _cpp_field_names(node) -> list:
     """The dataclass field names of `node`'s type, in declaration order.
 
-    The AST-rewrite walks' replacement for `dataclasses.fields(type(node))` inside this module. It
-    answers through `fire_compiler._ast_field_names`: reading `type(node).__dataclass_fields__`
-    compiled yields an EMPTY mapping for an AST node, so every rewrite walk here saw no fields in
-    the self-built compiler and silently changed nothing (a comprehension's loop variable kept its
-    source name, which no local declares).
+    This is the AST-rewrite walks' replacement for
+    `dataclasses.fields(type(node))` inside this module. The compiler's own
+    source is part of `bootstrap-stage1-transitive`'s closure, and CPython's
+    `dataclasses` is a module the GIMPLE path cannot lower: a
+    `from dataclasses import fields as _dc_fields` alias became a weak
+    unavailable-in-compiled-mode stub (`_dc_fields`) returning 0, so every
+    rewrite walk here saw an EMPTY field list in the self-hosted compiler —
+    silently skipping the field it was supposed to copy (and leaving that
+    stub in the dumped `.ci`, which the closure job counts).
+
+    `__dataclass_fields__` is the ordered mapping `dataclasses.fields` reads,
+    and these callers' own guards already use it. Every node class here is a
+    `fire_compiler` dataclass whose mapping is exactly `fields()`'s projection
+    — none declares a `ClassVar`/`InitVar` pseudo-field, the only entries
+    `fields()` filters out — so the two answer identically.
     """
-    return _ast_field_names(node)
+    return list(getattr(type(node), "__dataclass_fields__", {}) or {})
 
 
 def _cpp_rename_ident(node, old: str, new: str):
@@ -4314,7 +4323,7 @@ def _cpp_rename_ident(node, old: str, new: str):
                 if node.name == old else node)
     if getattr(type(node), "__dataclass_fields__", None) is not None and not isinstance(node, type):
         changes = {}
-        for fname in _cpp_field_names(node):
+        for fname in getattr(type(node), "__dataclass_fields__", {}):
             if fname in ("line", "col"):
                 continue
             v = getattr(node, fname)
@@ -4322,7 +4331,9 @@ def _cpp_rename_ident(node, old: str, new: str):
             if nv is not v:
                 changes[fname] = nv
         if changes:
-            return _cpp_copy_keep_attrs(node, changes)
+            kwargs = {f: changes.get(f, getattr(node, f))
+                      for f in _cpp_field_names(node)}
+            return type(node)(**kwargs)
         return node
     return node
 
@@ -4747,7 +4758,7 @@ def _cpx_member_expr(gen, e) -> Ex:
             # `getpos = data.tell` must stay callable).
             if e.member in gen._struct_property_names.get(struct_name, ()):
                 return _cpp_call_ex(_sym, [_cpp_self_receiver_ex(gen, struct_name)])
-            return _paren_ex(_cpp_cast_ex(_CPP_CALLABLE_CTYPE,
+            return _paren_ex(_cpp_cast_ex(gimple_ctypes._CPP_CALLABLE_CTYPE,
                                           _paren_ex(_cpp_int64_thunk(_sym, [_cpp_self_receiver_ex(gen, struct_name)]))))
         _self_fields = gen.struct_field_types.get(struct_name, {})
         # Receiver expression for the field reads below. A generator
@@ -4990,7 +5001,7 @@ def _cpx_member_expr(gen, e) -> Ex:
                 # the getter's result), it never yields a callable.
                 if e.member in gen._struct_property_names.get(_ptr_struct, ()):
                     return _cpp_call_ex(_sym, [obj_expr])
-                return _paren_ex(_cpp_cast_ex(_CPP_CALLABLE_CTYPE,
+                return _paren_ex(_cpp_cast_ex(gimple_ctypes._CPP_CALLABLE_CTYPE,
                                               _paren_ex(_cpp_int64_thunk(_sym, [obj_expr]))))
             return _field_ex(ex_text(obj_expr), gimple_ctypes._safe_field(e.member), True)
     # A match DATA attribute (`mo.lastgroup`, `mo.lastindex`, `mo.pos`,
@@ -5113,7 +5124,7 @@ def _cpx_lambda_expr(gen, e: LambdaExpr) -> Ex:
             "lambda, a single plain-parameter lambda, e.g. "
             "`lambda: None` / `lambda x: x`, or a bare `*args` / "
             "`**kwargs` / `*args, **kwargs`)")
-    if _lam_ctype == _CPP_CALLABLE_CTYPE_1ARG:
+    if _lam_ctype == gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG:
         _pname = e.params[0][0]
         _hint = gen._cpp_pending_lambda_param_ctype
         gen._cpp_pending_lambda_param_ctype = None
@@ -5148,8 +5159,8 @@ def _cpx_lambda_expr(gen, e: LambdaExpr) -> Ex:
         _lam1.text = 'int64_t'
         _lam1.body = [_cpp_opaque(_cast),
                       _cpp_instr('return', _cpp_cast_ex('int64_t', _paren_ex(ex_text(_body))))]
-        return _paren_ex(_cpp_cast_ex(_CPP_CALLABLE_CTYPE_1ARG, _paren_ex(_lam1)))
-    if _lam_ctype != _CPP_CALLABLE_CTYPE:
+        return _paren_ex(_cpp_cast_ex(gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG, _paren_ex(_lam1)))
+    if _lam_ctype != gimple_ctypes._CPP_CALLABLE_CTYPE:
         # The `*args`/`**kwargs` family: each `*`/`**` parameter
         # becomes a real C++ parameter of its container ctype under
         # the STRIPPED name — the parser records `*a`/`**k` with the
@@ -5196,7 +5207,7 @@ def _cpx_lambda_expr(gen, e: LambdaExpr) -> Ex:
     _lam3 = Ex('closure')
     _lam3.text = 'int64_t'
     _lam3.body = [_cpp_instr('return', _cpp_cast_ex('int64_t', _paren_ex(ex_text(_body))))]
-    return _paren_ex(_cpp_cast_ex(_CPP_CALLABLE_CTYPE, _paren_ex(_lam3)))
+    return _paren_ex(_cpp_cast_ex(gimple_ctypes._CPP_CALLABLE_CTYPE, _paren_ex(_lam3)))
 
 
 def _paren_ex(a: Ex) -> Ex:
@@ -7754,11 +7765,11 @@ def _cpx_call_ident(gen, e) -> Ex:
             if (isinstance(_func_arg, gimple_ctypes.IdentExpr)
                     and gen._cpp_declared is not None):
                 _func_ctype = gen._cpp_declared.get(_func_arg.name)
-            if _func_ctype in (_CPP_CALLABLE_CTYPE,
-                                _CPP_CALLABLE_CTYPE_1ARG,
-                                _CPP_CALLABLE_CTYPE_STARARGS,
-                                _CPP_CALLABLE_CTYPE_KWARGS,
-                                _CPP_CALLABLE_CTYPE_STAR_KW):
+            if _func_ctype in (gimple_ctypes._CPP_CALLABLE_CTYPE,
+                                gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG,
+                                gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS,
+                                gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS,
+                                gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW):
                 _cond = gimple_ctypes.TernaryExpr(
                     condition=_func_arg, then_val=_call_truthy,
                     else_val=_truthy(_elem), line=e.line, col=e.col)
@@ -7912,7 +7923,7 @@ def _cpx_call_ident(gen, e) -> Ex:
         # key parameter" refinement).
         if isinstance(_key_node, gimple_ctypes.LambdaExpr) \
                 and gimple_ctypes._cpp_lambda_ctype(_key_node) is not \
-                _CPP_CALLABLE_CTYPE_1ARG:
+                gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG:
             # A `key=` LITERAL lambda must be the 1-arg shape: the
             # comparator below is stored in a
             # `_CPP_CALLABLE_CTYPE_1ARG`-typed local and invoked
@@ -7943,7 +7954,7 @@ def _cpx_call_ident(gen, e) -> Ex:
             _cpp_instr('decl', "std::vector<int64_t> _mg_v(_mg_n)"),
             _cpp_opaque("for (int64_t _mg_i = 0; _mg_i < _mg_n; _mg_i++) "
                         "_mg_v[_mg_i] = mojo_list_get_int(_mg_in, _mg_i);"),
-            _cpp_instr('decl', f"{_CPP_CALLABLE_CTYPE_1ARG} _mg_key = {_key_val}"),
+            _cpp_instr('decl', f"{gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG} _mg_key = {_key_val}"),
             _cpp_instr('expr', _cpp_call_ex('std::stable_sort', [
                 '_mg_v.begin()', '_mg_v.end()', _sort_cmp])),
             _cpp_instr('decl', "MojoList *_mg_out = mojo_list_new()"),
@@ -8227,13 +8238,13 @@ def _cpx_call_ident(gen, e) -> Ex:
     if gen._cpp_declared is not None:
         _dcall = gen._cpp_declared.get(fname)
         _variadic_callable = (
-            _CPP_CALLABLE_CTYPE_STARARGS,
-            _CPP_CALLABLE_CTYPE_KWARGS,
-            _CPP_CALLABLE_CTYPE_STAR_KW)
+            gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS,
+            gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS,
+            gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW)
         if _dcall not in _variadic_callable and (
                 (_dcall in (
-                    _CPP_CALLABLE_CTYPE,
-                    _CPP_CALLABLE_CTYPE_1ARG))
+                    gimple_ctypes._CPP_CALLABLE_CTYPE,
+                    gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG))
                 or _cpp_is_callable_ctype(_dcall)):
             cpp_fname = gen._cpp_kw_param_renames.get(fname, fname)
             return _cpp_call_ex(cpp_fname, args)
@@ -8283,15 +8294,15 @@ def _cpx_call_ident(gen, e) -> Ex:
     # pattern of the sorted()/struct-constructor cases above).
     _call_local_ctype = (gen._cpp_declared.get(fname)
                          if gen._cpp_declared is not None else None)
-    if _call_local_ctype in (_CPP_CALLABLE_CTYPE_STARARGS,
-                             _CPP_CALLABLE_CTYPE_KWARGS,
-                             _CPP_CALLABLE_CTYPE_STAR_KW):
+    if _call_local_ctype in (gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS,
+                             gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS,
+                             gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW):
         _pack_wants_list = _call_local_ctype in (
-            _CPP_CALLABLE_CTYPE_STARARGS,
-            _CPP_CALLABLE_CTYPE_STAR_KW)
+            gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS,
+            gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW)
         _pack_wants_dict = _call_local_ctype in (
-            _CPP_CALLABLE_CTYPE_KWARGS,
-            _CPP_CALLABLE_CTYPE_STAR_KW)
+            gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS,
+            gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW)
         if e.args and not _pack_wants_list:
             raise gimple_exprtypes._UnsupportedGeneratorShape(
                 "a call with positional arguments is not supported "
@@ -11159,19 +11170,19 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         # container, not the raw arguments, so let the expression path
         # handle their packing rather than passing args directly here.
         _variadic_callable_stmt = (
-            _CPP_CALLABLE_CTYPE_STARARGS,
-            _CPP_CALLABLE_CTYPE_KWARGS,
-            _CPP_CALLABLE_CTYPE_STAR_KW)
+            gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS,
+            gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS,
+            gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW)
         if _cpp_is_callable_ctype(dct) and dct not in (
-                _CPP_CALLABLE_CTYPE,
-                _CPP_CALLABLE_CTYPE_1ARG) and dct not in _variadic_callable_stmt:
+                gimple_ctypes._CPP_CALLABLE_CTYPE,
+                gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG) and dct not in _variadic_callable_stmt:
             cpp_fname = gen._cpp_kw_param_renames.get(fname, fname)
             args_list = [gen._cpp_expr(a) for a in s.value.args]
             return [_cpp_call_line(indent, cpp_fname, args_list)]
         is_callable = False
         if gimple_ctypes.TypeLattice.is_word(dct):
             is_callable = True
-        elif dct in (_CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG):
+        elif dct in (gimple_ctypes._CPP_CALLABLE_CTYPE, gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG):
             is_callable = True
         elif _cpp_is_callable_ctype(dct):  # other callable types
             is_callable = True  # try to handle
@@ -11999,9 +12010,9 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             # keeps the zero-arg shape it is modeled as.
             if isinstance(s.value, gimple_ctypes.LambdaExpr):
                 ctype = (gimple_ctypes._cpp_lambda_ctype(s.value)
-                         or _CPP_CALLABLE_CTYPE)
+                         or gimple_ctypes._CPP_CALLABLE_CTYPE)
             else:
-                ctype = _CPP_CALLABLE_CTYPE
+                ctype = gimple_ctypes._CPP_CALLABLE_CTYPE
         elif (isinstance(s.value, gimple_ctypes.CallExpr)
                 and isinstance(s.value.func, gimple_ctypes.IdentExpr)
                 and s.value.func.name not in declared
@@ -12265,8 +12276,8 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     # can dispatch to it from anywhere.
     if (gimple_ctypes.TypeLattice.is_word(declared.get(name))
             and isinstance(s.value, gimple_ctypes.LambdaExpr)
-            and val.startswith('((' + _CPP_CALLABLE_CTYPE_STAR_KW + ')')):
-        _sf = _CPP_CALLABLE_CTYPE_STAR_KW
+            and val.startswith('((' + gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW + ')')):
+        _sf = gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW
         _vf = Ex('closure')
         _vf.capture = ''
         _vf.name = 'void *_self, MojoList *_a, MojoDict *_k'
@@ -13011,13 +13022,17 @@ def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Inst
 
 
 def _cpp_copy_keep_attrs(node, changes: dict):
-    """A shallow copy of `node` with the fields in `changes` replaced; attributes outside the
-    dataclass fields travel with the copy. `copy.copy` + `setattr` rather than
-    `type(node)(**kwargs)`: compiled, the latter is not a constructor call."""
-    new = copy.copy(node)
-    for f in _cpp_field_names(node):
-        if f in changes:
-            setattr(new, f, changes[f])
+    """Copy node with changes, carrying over attributes outside dataclass fields."""
+    field_names = _cpp_field_names(node)
+    kwargs = {f: changes.get(f, getattr(node, f)) for f in field_names}
+    new = type(node)(**kwargs)
+    names = set(field_names)
+    for k in getattr(node, "__dict__", {}):
+        if k not in names:
+            try:
+                setattr(new, k, getattr(node, k))
+            except Exception:
+                new.__dict__[k] = getattr(node, k)
     return new
 
 
@@ -13308,7 +13323,7 @@ def _cpp_lower_posix_idioms(gen, node, handles=None):
     return new
 
 
-def _cpp_drain_generator_args(gen, fn: gimple_ctypes.FunctionDef):
+def _cpp_drain_generator_args(gen, fn):
     """`yield from sorted(G(..), key=..)` / `for x in sorted(G(..))` (also `list` / `tuple`)
     where `G(..)` is a call to another compiled generator: the generator is drained into a
     list first (`acc = []; for x in G(..): acc.append(x)`) and the builtin then runs over the
@@ -14810,8 +14825,10 @@ def _cpf_word_iterable(gen, s: 'ForStmt', declared: dict, indent: str) -> list[I
         if (isinstance(s.iterable, gimple_ctypes.CallExpr)
                 and isinstance(s.iterable.func, gimple_ctypes.IdentExpr)):
             _fcname = s.iterable.func.name
-            _foreign = _FOREIGN_CALLABLES or {}
-            _foreign_iter = _FOREIGN_CALLABLE_ITER_ELEM or {}
+            import mojo.middle.types as _mtypes_mod
+            _foreign = getattr(_mtypes_mod, '_FOREIGN_CALLABLES', {}) or {}
+            _foreign_iter = getattr(_mtypes_mod, '_FOREIGN_CALLABLE_ITER_ELEM', {}) or {}
+            _get_qualified_name = getattr(_mtypes_mod, '_get_qualified_name', None)
             _pd = None
             _pdefaults = getattr(gen, '_func_param_defaults', None) or {}
             if isinstance(_pdefaults, dict):
@@ -14834,7 +14851,7 @@ def _cpf_word_iterable(gen, s: 'ForStmt', declared: dict, indent: str) -> list[I
                 if isinstance(_fnd, dict):
                     _pd = _fnd.get(_fcname)
             _q = None
-            if _pd is not None:
+            if _pd is not None and _get_qualified_name is not None:
                 try:
                     _q = _get_qualified_name(_pd)
                 except Exception:
@@ -14895,7 +14912,13 @@ def _cpf_param_call(gen, s: 'ForStmt', declared: dict, indent: str) -> list[Inst
     if isinstance(_cdecl, str) and _cdecl.startswith('std::function'):
         _fcname = s.iterable.func.name
         _elem_ctype = None
-        _foreign_iter = _FOREIGN_CALLABLE_ITER_ELEM
+        try:
+            import mojo.middle.types as _mtypes_mod
+            _foreign_iter = getattr(_mtypes_mod, '_FOREIGN_CALLABLE_ITER_ELEM', {}) or {}
+            _get_qualified_name = getattr(_mtypes_mod, '_get_qualified_name', None)
+        except Exception:
+            _foreign_iter = {}
+            _get_qualified_name = None
         # Try to resolve foreign callable iterator element type from param default.
         try:
             _pd = None
@@ -14929,7 +14952,7 @@ def _cpf_param_call(gen, s: 'ForStmt', declared: dict, indent: str) -> list[Inst
                                 _pd = _pair[1]; break
                         except Exception:
                             pass
-            if _pd is not None:
+            if _pd is not None and _get_qualified_name is not None:
                 try:
                     _q = _get_qualified_name(_pd)
                     if _q and _q in _foreign_iter:
@@ -15003,7 +15026,7 @@ def _cpf_simple_target_call_iterable(gen, s: 'ForStmt', declared: dict, indent: 
     One arm of `_cpp_for_stmt`, which tests the condition and calls this."""
     _fcname = s.iterable.func.name
     _fc_decl = gen._cpp_declared.get(_fcname) if gen._cpp_declared is not None else None
-    _fc_foreign = _FOREIGN_CALLABLES or {}
+    _fc_foreign = getattr(gimple_ctypes, '_FOREIGN_CALLABLES', {}) or {}
     # Try to identify the callee
     _is_foreign_callable = False
     _foreign_key = None
@@ -15018,11 +15041,11 @@ def _cpf_simple_target_call_iterable(gen, s: 'ForStmt', declared: dict, indent: 
                 break
     # Also if declared as callable type
     if not _is_foreign_callable and _fc_decl in (
-            _CPP_CALLABLE_CTYPE,
-            _CPP_CALLABLE_CTYPE_1ARG,
-            _CPP_CALLABLE_CTYPE_STARARGS,
-            _CPP_CALLABLE_CTYPE_KWARGS,
-            _CPP_CALLABLE_CTYPE_STAR_KW):
+            getattr(gimple_ctypes, '_CPP_CALLABLE_CTYPE', None),
+            getattr(gimple_ctypes, '_CPP_CALLABLE_CTYPE_1ARG', None),
+            getattr(gimple_ctypes, '_CPP_CALLABLE_CTYPE_STARARGS', None),
+            getattr(gimple_ctypes, '_CPP_CALLABLE_CTYPE_KWARGS', None),
+            getattr(gimple_ctypes, '_CPP_CALLABLE_CTYPE_STAR_KW', None)):
         _is_foreign_callable = True
     if _is_foreign_callable:
         # For csv.reader, iterate over rows as MojoList *
@@ -15079,9 +15102,10 @@ def _cpf_call_iterable(gen, s: 'ForStmt', declared: dict, indent: str, target) -
     One arm of `_cpp_for_stmt`, which tests the condition and calls this."""
     _cl_callee = s.iterable.func.name
     try:
-        _foreign = _FOREIGN_CALLABLES or {}
-        _foreign_iter = _FOREIGN_CALLABLE_ITER_ELEM or {}
-        _cpp_callable_ctype = _CPP_CALLABLE_CTYPE
+        import mojo.middle.types as _mtypes_mod
+        _foreign = getattr(_mtypes_mod, '_FOREIGN_CALLABLES', {}) or {}
+        _foreign_iter = getattr(_mtypes_mod, '_FOREIGN_CALLABLE_ITER_ELEM', {}) or {}
+        _cpp_callable_ctype = getattr(_mtypes_mod, '_CPP_CALLABLE_CTYPE', None)
     except Exception:
         _foreign = {}
         _foreign_iter = {}
@@ -15101,6 +15125,11 @@ def _cpf_call_iterable(gen, s: 'ForStmt', declared: dict, indent: str, target) -
     elif _is_callable_local:
         # Look up param default
         try:
+            import mojo.middle.types as _mtypes_mod2
+            _get_qualified_name = getattr(_mtypes_mod2, '_get_qualified_name', None)
+        except Exception:
+            _get_qualified_name = None
+        try:
             _pdefaults = getattr(gen, '_func_param_defaults', None) or {}
             _pd = None
             if isinstance(_pdefaults, dict):
@@ -15118,7 +15147,7 @@ def _cpf_call_iterable(gen, s: 'ForStmt', declared: dict, indent: str, target) -
                                     pass
                         if _pd is not None:
                             break
-            if _pd is not None:
+            if _pd is not None and _get_qualified_name is not None:
                 try:
                     _q = _get_qualified_name(_pd)
                     if _q and _q in _foreign_iter:
@@ -15140,7 +15169,7 @@ def _cpf_call_iterable(gen, s: 'ForStmt', declared: dict, indent: str, target) -
                                     _pd2 = _pair[1]; break
                             except Exception:
                                 pass
-                    if _pd2 is not None:
+                    if _pd2 is not None and _get_qualified_name is not None:
                         try:
                             _q = _get_qualified_name(_pd2)
                             if _q and _q in _foreign_iter:
