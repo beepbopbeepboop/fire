@@ -11,6 +11,8 @@ the C/GIMPLE emission stack — same constraint as `mojo.middle.closures`.
 """
 from __future__ import annotations
 
+import dataclasses
+
 from fire_compiler import (
     AssignStmt, AugAssignStmt, Comprehension, ComptimeForStmt,
     ComptimeIfStmt, DelStmt, ForStmt, FunctionDef, GlobalStmt,
@@ -337,8 +339,6 @@ def _lbn_compr_targets(bound: set, expr) -> None:
         if expr.value is not None:
             _lbn_compr_targets(bound, expr.value)
         return
-    if isinstance(expr, (str, int, float, bool)):
-        return
     # A plain list/tuple container: recurse into each element. Written as a
     # SINGLE flat loop rather than the original list-then-nested-tuple form.
     # The nested `for x in item:` bound `x` to `item`'s element type, and the
@@ -353,12 +353,18 @@ def _lbn_compr_targets(bound: set, expr) -> None:
         for _elt in expr:
             _lbn_compr_targets(bound, _elt)
         return
-    if hasattr(expr, "__dataclass_fields__"):
-        for fname in expr.__dataclass_fields__:
+    # `is_dataclass` + `fields`, the spelling `_walk_ast_into` uses:
+    # `hasattr(expr, "__dataclass_fields__")` answers False for every node in
+    # the self-hosted compiler, so a walrus in a call argument or a bare
+    # comprehension bound nothing there and a class capture of the name lost
+    # its by-reference cell. No scalar early return above it either: an AST
+    # node boxed as int64_t passes `isinstance(node, int)` compiled.
+    if dataclasses.is_dataclass(expr):
+        for f in dataclasses.fields(expr):
+            fname = f.name if hasattr(f, 'type') else f
             if fname in ("line", "col"):
                 continue
-            val = getattr(expr, fname, None)
-            _lbn_compr_targets(bound, val)
+            _lbn_compr_targets(bound, getattr(expr, fname, None))
 
 
 def bound_names_in_order(body, params=None) -> list:
