@@ -2511,7 +2511,16 @@ def _mojo_type(ann: str | type | None) -> str:
         parts = [p.strip() for p in ann.split(' | ')]
         non_none = [p for p in parts if p != 'None']
         if non_none:
-            return _mojo_type(non_none[0])
+            # `str | tuple` holds either a C string or a container: no one
+            # pointer type describes both, and declared `char *` a tuple's
+            # `v[0]` read one character. The boxed word does.
+            bases = [p.split('[', 1)[0].strip() for p in non_none]
+            if 'str' in bases:
+                for base in bases:
+                    if base in ('tuple', 'list', 'dict', 'set'):
+                        return 'int64_t'
+            first = _mojo_type(non_none[0])
+            return first
         return 'int64_t'
     if isinstance(ann, str) and ann.endswith('()') and ('[' not in ann):
         base = ann[:-2].strip()

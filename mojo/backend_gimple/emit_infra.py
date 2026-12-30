@@ -7100,7 +7100,12 @@ def mixed_value_locals(gen) -> set:
                 and _n not in unproven
                 and _n not in (getattr(gen, '_global_var_types', None) or {})):
             mixed.add(_n)
-        elif _ks == {'container', 'scalar'} and _n not in annotated:
+        elif ('container' in _ks and 'scalar' in _ks and _n not in annotated
+                and (len(_ks) == 2
+                     or _n not in (getattr(gen, '_global_var_types', None) or {}))):
+            # `None` as a third kind changes nothing: `k = None; k = 'p'; k =
+            # ('tuple', s)` has no single C type either, and declared `char *`
+            # its `k[0]` read one character of the tuple.
             mixed.add(_n)
         elif (_ks == {'none', 'scalar'} and _n not in annotated
                 and _n not in unproven
