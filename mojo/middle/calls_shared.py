@@ -696,6 +696,16 @@ def _folded_const_default_pair(gen, node, cxx: bool):
     _stmts = getattr(gen, '_current_module_stmts', None)
     if not _stmts:
         return None
+    # A tuple default reads the global: self-built, a folded tuple passed the
+    # `int` test below and its repr was emitted as C. Asked of the assigning
+    # expression, since the folded word cannot be asked.
+    if isinstance(node, IdentExpr):
+        for _st in _stmts:
+            if (isinstance(_st, gimple_ctypes.AssignStmt)
+                    and isinstance(_st.target, IdentExpr)
+                    and _as_str(_st.target.name) == _as_str(node.name)
+                    and isinstance(_st.value, gimple_ctypes.TupleExpr)):
+                return None
     import mojo.middle.comptime as _comptime_eval
     _v = _comptime_eval.eval_const(node, _module_const_table(_stmts))
     # A zero too: self-built, a folded 0 or False reads as None, so neither

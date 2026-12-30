@@ -4414,7 +4414,9 @@ def _cpp_lambda_ctype(lam):
     for _p in params:
         _n = _p[0]
         _d = _p[1]
-        if _d is not None:
+        # `*a`/`**k` cannot have a default, and self-built the slot of one read
+        # as present (CPython's `lambda *_: rows` was refused), so it is not read.
+        if _d is not None and not (isinstance(_n, str) and _n.startswith('*')):
             # Admit default if it's a known foreign callable (robust extraction)
             _qname = _foreign_callable_qualname(_d)
             if _qname is None:
