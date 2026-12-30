@@ -9897,6 +9897,14 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _other_t = rt if _is_none_literal(left_node) else lt
     _other_node = right_node if _is_none_literal(left_node) else left_node
     _ident = op in ('is', 'is not')
+    # An element read from a list of unrecorded kind: the plain word turned
+    # None into 0, only the keep-None twin of the same load can still say None.
+    _keep_word = (getattr(gen, '_untyped_keep_none', None) or {}).get(_as_str(_other))
+    if _keep_word is not None:
+        _ku_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _keep_word)])
+        _kres = gen._new_temp('_Bool')
+        build.assign(gen, f'{_kres}', f'{_ku_none} {"!= 0" if op in ("==", "is") else "== 0"}')
+        return '_Bool', _kres
     # `d[k] is None` / `d[k] == None` where the read is a recorded dict entry:
     # the read's word IS the value — a kind-4 (None) slot answers with the
     # shared None box, every other kind with its own word — so the None test
