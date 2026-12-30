@@ -37,6 +37,7 @@ import os
 import re
 
 import fire_compiler as F
+from formal import template_overloads as TO
 
 #: Attribute a callee node carries when its call could not be given one
 #: overload: the sentence the refusal prints.
@@ -132,9 +133,10 @@ def canonical_statements(path: str) -> list:
         rows = rows_for(path)
         resolver = _Resolver(path, own=rows)
         hit = stmts
-        if rows.names or resolver.imported:
+        if rows.names or resolver.imported or resolver.templated():
             hit = M.copy_nodes(stmts)
             _rename_definitions(hit, rows)
+            _rename_value_templates(hit, resolver)
             resolver.rewrite(hit, hit)
         _CANONICAL[key] = hit
     return hit
@@ -156,6 +158,22 @@ def _rename_definitions(stmts, rows) -> None:
         st.name = name
 
 
+def _rename_value_templates(stmts, resolver) -> None:
+    """Give each value template that shares its name with another template a
+    name of its own: a value specialization is not instantiated, so the image
+    needs one definition per name."""
+    for i, st in enumerate(stmts):
+        if not isinstance(st, F.FunctionDef):
+            continue
+        for n, decl in enumerate(resolver.template_group(st.name)[1]):
+            if decl.value_only() and TO.key(st) == TO.key(decl.fn):
+                st.name = _value_template_name(st.name, n)
+
+
+def _value_template_name(base, index) -> str:
+    return f"{base}__vt{index + 1}"
+
+
 # ── the two rewrites ───────────────────────────────────────────────────────
 
 
@@ -169,9 +187,10 @@ def select_in_module(stmts, path, module_path, refuse=False,
     library is built without (`formal/uncompiled.py`) instead of raising."""
     rows = rows_for(module_path)
     resolver = resolver or _Resolver(module_path, own=rows)
-    if rows.groups or resolver.imported:
+    if rows.groups or resolver.imported or resolver.templated():
         if path == module_path:
             _rename_definitions(stmts, rows)
+            _rename_value_templates(stmts, resolver)
         resolver.rewrite(stmts, stmts, refuse=refuse, leave_out=leave_out)
 
 
@@ -202,7 +221,7 @@ def canonicalize_library(source_paths, statements, prefixes, parse,
     for path in source_paths:
         main = home[(prefixes or {}).get(path, path)]
         rows, resolver = rows_for(main), resolvers[main]
-        if not rows.groups and not resolver.imported:
+        if not (rows.groups or resolver.imported or resolver.templated()):
             continue
         stmts = statements.get(path)
         if stmts is None:
@@ -223,7 +242,8 @@ def rewrite_imported_calls(source_path: str, stmts: list) -> None:
     from formal.arm64_codegen import CodegenError
     from formal.imports import ImportBuildError
     resolver = _Resolver(source_path, own=None)
-    if resolver.imported:
+    if resolver.imported or resolver.templated():
+        _rename_value_templates(stmts, resolver)
         try:
             resolver.rewrite(stmts, stmts, refuse=True)
         except CodegenError as e:
@@ -301,6 +321,9 @@ class _Resolver:
             if sum(1 for s in self.stmts if isinstance(s, F.FunctionDef)
                    and s.name == n) > 1}
         self._returns: dict = {}      # id(call) -> _Type of a selected call
+        self._templates: dict = {}    # spelling -> (path, [Decl, …])
+        self._bracket_names: dict = {}   # enclosing bracket parameters
+        self._modules: dict = {}      # path -> template_overloads.Module
         self._bindings = I.imported_bindings(self.stmts)
         for local, (module, name) in self._bindings.items():
             self._bind(local, module, name)
@@ -316,6 +339,33 @@ class _Resolver:
                 if (name not in self._bindings and name not in self.functions
                         and not name.startswith("_")):
                     self._bind(name, module, name)
+
+    def templated(self) -> bool:
+        """This module or one it imports from declares two templates of one
+        name, so a bracketed call may need telling which it means."""
+        return any(
+            len(self.template_group(name)[1]) > 1
+            for name in [*self.functions, *self._bindings])
+
+    def template_group(self, spelled) -> tuple:
+        """`(path, declarations)` of the templates a callee spelled `spelled`
+        can mean."""
+        from formal import imports as I
+        hit = self._templates.get(spelled)
+        if hit is None:
+            path, name = self.path, spelled
+            if spelled not in self.functions:
+                module, _, name = spelled.rpartition(".")
+                if not module:
+                    module, name = self._bindings.get(spelled, (None, None))
+                else:
+                    module = I.imported_module_bindings(self.stmts).get(module)
+                found = module and self.definer(module, name, self.path)
+                path, name = found if found else (None, name)
+            decls = TO.declarations(I.module_source_text(path), name) \
+                if path else []
+            hit = self._templates[spelled] = (path, decls)
+        return hit
 
     def _resolve(self, module, relative_to=None):
         from formal import imports as I
@@ -643,8 +693,11 @@ class _Resolver:
             generic = not is_concrete(node)
             self._generic += generic
             outer, self._body = self._body, self._body or node
+            names, self._bracket_names = self._bracket_names, {
+                **self._bracket_names, **self._bracket_kinds(node)}
             self._visit(node.body, _Scope(self, node.body, scope,
                                           params=node.params), node)
+            self._bracket_names = names
             self._generic -= generic
             self._body = outer
             return
@@ -667,6 +720,9 @@ class _Resolver:
         bracketed = isinstance(callee, F.SubscriptExpr)
         spelled = _chain(callee.obj if bracketed else callee)
         if not spelled or scope.binds(spelled.split(".", 1)[0]):
+            return
+        if bracketed and len(self.template_group(spelled)[1]) > 1:
+            self._bracketed_template(spelled, call, scope, fn)
             return
         own = (self.own is not None and "." not in spelled
                and spelled in self.own.groups)
@@ -744,6 +800,72 @@ class _Resolver:
             + ". An instantiation is compiled by the template's name, and that "
               f"name's body here is the first one's ({_signature(first)}), so "
               "the call would run a body it did not ask for")
+
+    def _module(self, path):
+        from formal import imports as I
+        hit = self._modules.get(path)
+        if hit is None:
+            hit = self._modules[path] = TO.Module(I.module_statements(path))
+        return hit
+
+    def _bracket_kinds(self, fn) -> dict:
+        """`{name: kind of value or "type"}` for `fn`'s bracket parameters and
+        the literal comptime constants it declares."""
+        from formal import model as M            # lazy — cycle
+        annotations = getattr(fn, "comptime_param_annotations", None) or {}
+        module = self._module(self.path)
+        out = TO.Module(list(M.iter_nodes(fn.body))).constants
+        for n in (getattr(fn, "comptime_params", None) or ()):
+            out[str(n).lstrip("*")] = module.bound_kind(
+                str(annotations.get(n, "")))
+        return out
+
+    def _bracketed_template(self, spelled, call, scope, fn):
+        """`name[…](…)` where `name` has several templates: check it means one,
+        and name that one when a value specialization is what binds it."""
+        from formal import monomorph as MM            # lazy — pulls the middle tier
+        path, decls = self.template_group(spelled)
+        args = MM._bracket_all_args(call.func)
+        module, names = self._module(path), self._bracket_names
+        fitting = set()
+        for i, d in enumerate(decls):
+            pairs = self._bind_arguments(d.fn, call)
+            if pairs is not None and "never" not in [
+                    self._match(arg, _Type(ann, path), scope)
+                    for arg, ann in pairs]:
+                fitting.add(i)
+        chosen, rivals = TO.select(decls, args, module, names, among=fitting)
+        said = (f"{fn.name}: " if fn is not None else "") + (
+            f"`{spelled}[{', '.join(args)}]` ")
+        listed = "; ".join(
+            f"[{', '.join(f'{n}: {b}' for n, b, _v in d.params)}]"
+            + _signature(d.fn)[len(d.fn.name):] for d in decls[:4])
+        why = None
+        unknown = TO.undecided([decls[i] for i in sorted(fitting)], args,
+                               module, names)
+        if unknown:
+            why = (f"could mean any of the overloaded templates ({listed}): "
+                   f"nothing here says whether `{unknown}` is a type or a value")
+        elif chosen is None:
+            why = f"fits none of the overloaded templates of that name ({listed})"
+        elif rivals:
+            why = (f"is ambiguous between overloaded templates ({listed}): "
+                   f"each takes it, and neither is more specific")
+        elif decls[chosen].value_only():
+            callee = call.func.obj
+            if isinstance(callee, F.IdentExpr) and path == self.path:
+                callee.name = _value_template_name(callee.name, chosen)
+            return
+        else:
+            # An instantiation is made from the declaration the brackets alone
+            # select (`monomorph._fn_template_source`).
+            made, _r = TO.select(decls, args, module, names)
+            if made != chosen:
+                why = (f"means an overloaded template its brackets do not tell "
+                       f"apart from another ({listed}), and the instantiation "
+                       f"would be made from the other one")
+        if why is not None and self._refuse and not self._generic:
+            self._refused(said + why)
 
     def _refuse_own(self, base, why, fn):
         """A call this module makes to its own overloads, unresolved. Every

@@ -4675,8 +4675,9 @@ test('formal-small-hosts', [PY, 'test_formal_small_hosts.py'], mem='tiny',
 test('formal-template-overloads', [PY, 'test_formal_template_overloads.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_template_overloads.py', 'formal/monomorph.py',
-            'formal/build.py'] + FORMAL_BUILD_INPUTS,
-     desc='two templates of one name, told apart by the kind of a bracket parameter')
+            'formal/build.py', 'formal/overloads.py',
+            'formal/template_overloads.py'] + FORMAL_BUILD_INPUTS,
+     desc='two templates of one name, told apart by their bracket parameters')
 test('formal-specialization', [PY, 'test_formal_specialization.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_specialization.py', 'formal/arm64_codegen.py',
