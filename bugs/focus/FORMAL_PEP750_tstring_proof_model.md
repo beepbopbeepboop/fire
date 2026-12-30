@@ -31,7 +31,9 @@ The three items below are closed or moved to docs of their own.
    `test_range_loop_in_a_followed_callee_refuses_by_name`.  Needs a per-visit
    exit predicate over the call site's `ret_to`, then a back-edge tail
    generalised to flow order.  `_gen_range_loop` already takes `model_name`.
-3. **`f"n={n}"` has no model value on arm64** (x86-64 generates): the general
-   f-string programme, not a Template one.
+3. **`f"n={n}"` gets no proof on arm64** (x86-64 generates).  Measured
+   2026-12-30: the semantic model is emitted; what refuses is the CFG walk,
+   on a runtime callee that calls back into the image (no return-address map
+   for it).  The general f-string programme, not a Template one.
 
 The ELF runtime container has its own doc.

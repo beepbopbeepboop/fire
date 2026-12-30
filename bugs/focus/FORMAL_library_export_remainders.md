@@ -8,18 +8,19 @@ that has nothing to bind needs no library. Four things are left (numbered from
 
 ## 2. Two templates of one name
 
-`formal/monomorph.py::_fn_template_source` now skips a declaration whose
-bracket parameters cannot take the arguments (`pick[Int]` beside `pick[7]`;
-`test_formal_template_overloads.py`). Left:
+2026-12-30: `formal/template_overloads.py` selects by argument kind, by
+conformance to a declared bound and by preferring a bound to `AnyType`; a value
+template sharing its name is renamed with its calls; a call two declarations
+certainly take, or whose argument nothing says is a type or a value, is refused
+(`test_formal_template_overloads.py`). Left:
 
-- A VALUE specialization of a function is not instantiated: `pick[7](x)` binds
-  by name to the module's last definition. Declared value-template first, it is
-  refused (`build._refuse_value_bracket_on_type_template`) where it ran the
-  wrong body. Next step: rename same-name templates per overload, as concrete
-  overloads are.
-- Two templates the argument KINDS do not separate (two trait bounds, or a
-  non-literal argument) still take the first.
-  `std/algorithm/backend/tile.mojo` needs the constraint read.
+- Conformance is known only for builtin scalars and strings and for structs of
+  the reading module. An imported struct or an unknown trait takes the first
+  declaration, as before. `std/algorithm/backend/tile.mojo` is told apart by
+  arity and list kinds only.
+- A bracket naming a `comptime` constant or an enclosing function's bracket
+  parameter is still instantiated as if it named a type (`pick[m](1)` with one
+  template is refused "`m` has no home"), with or without overloads.
 
 ## 3. What a caller cannot do with a struct an imported function returns
 
@@ -36,14 +37,24 @@ The call itself works (`build._imported_frame_returns`,
   (`test_formal_imports.py` sweep hit `RTLD` collision from `bindings.mojo`), so
   the code change was stashed. The collision problem is real; the fix needs to
   distinguish true same-name collisions from benign cases before landing.
-- **`len(argv())`, `argv()[1]`, `for a in argv()`.** The result is a
-  `Span[StaticString, …]` instantiation. `len` emits a call to its `__len__`,
-  which the library that instantiated it does not export, and the other two are
-  refused as container operations on a frame. The words are right:
-  `argv()._len` is the count and `_data` points at two-word strings.
-  Next step: export the demanded `Span` methods from the module that
-  instantiates them, then lower `x[i]` and `for` through `__getitem__` and
-  `__iter__` when the operand is a frame.
+- **`len(argv())`, `argv()[1]`, `for a in argv()`** (`std.sys.arg`). The words
+  are right (`argv()._len` is the count) and all three are refused. 2026-12-30:
+  a frame-returning call used as a container operand is bound to a temporary
+  first (`build._hoist_frame_container_operands`); before, `argv()[1]` printed
+  `(null)` and `for x in mk()` ran a field's value times.
+  Left: `len` emits `Span_…___len__`, which NO library compiles. `Span` is a
+  prelude name in `arg.mojo`, so the instantiated struct is declared (from the
+  `formal-mono` text the manifest's `returns_frame` names) and its methods are
+  never built; importing `std.collections.span` in the program changes
+  nothing, and `from std.memory import Span` is refused (`dict.mojo: formal
+  dylib has no public functions`). Next step: the library that returns an
+  instantiated struct compiles and exports the methods of it that compile
+  (`uncompiled` for the rest), then `for` lowers through `__iter__`.
+- A generic user struct returned by an imported function (`mk() -> Box[Int]`)
+  is refused at `len(v)` as "dispatched to Box.__len__() by method NAME": the
+  template `Box` is counted beside its instantiation `Box_1_T_3_Int`.
+- `from std.sys import argv` is `formal/hostmods/sys.mojo`'s Python `sys.argv`,
+  an admitted empty list, not `std.sys.arg.argv`.
 
 ## 4. `Slice.write_to`, called
 
@@ -54,6 +65,9 @@ nothing calls is left out together with what it calls
 
     Slice_write_to__existential_Out: `argument self.start` is an `Optional[Int]`
     used where only its payload or a test for `None` is lowered
+
+The program has to annotate the slice (`var s: Slice = slice(1, 5, 2)`);
+unannotated, the call is refused earlier as a template given no type.
 
 The call is `FormatStruct(writer, "Slice").fields(self.start, self.end,
 self.step)`. Next steps, in this order: `optional_cells` passes a cell to a
