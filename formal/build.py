@@ -6064,6 +6064,8 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         moved = (_rewrite_len_on_frame_receivers(functions, holders,
                                           hstruct)
                  + _hoist_eq_chain_middle_calls(functions, structs_by_name)
+                 + _hoist_frame_container_operands(
+                     functions, structs_by_name, imported_frames)
                  + _rewrite_eq_on_frame_receivers(functions, holders,
                                                  hstruct, one_word,
                                                  structs_by_name)
@@ -8978,6 +8980,140 @@ def _call_frame_structs(node, functions_by_name: dict, structs_by_name: dict):
         if st is not None:
             out[id(operand)] = st
     return out
+
+
+def _hoist_frame_container_operands(functions, structs_by_name: dict,
+                                    imported_frames: dict) -> int:
+    """`for x in mk()`, `mk()[i]`, `len(mk())` -> `<tmp> = mk()` then the same
+    operation on `<tmp>`. Count.
+
+    A call that returns a frame is an address, and every container lowering
+    reads offset 0 of an operand it does not know to be one: `argv()[1]`
+    printed `(null)` and `for x in mk()` ran a field's value times. Bound to a
+    name, the operand is a holder like any other, so the frame rules decide it
+    (`__len__` and `__getitem__` are called, anything else is refused).
+
+    A temporary is bound before the statement, so only a call that would have
+    run first in it moves. Anywhere else (a `while` condition, the right of
+    `and`, after another call) the operation is refused.
+    """
+    functions_by_name = {fn.name: fn for fn in functions
+                         if getattr(fn, "name", None)}
+    framed = {st.name for st in (structs_by_name or {}).values()
+              if M.struct_is_framed(st)}
+    count = [0]
+    if not framed:
+        return 0
+
+    def frame_call(expr):
+        if not isinstance(expr, F.CallExpr) \
+                or not isinstance(expr.func, F.IdentExpr):
+            return False
+        st = imported_frames.get(expr.func.name) or M.call_result_frame_struct(
+            expr, functions_by_name, structs_by_name)
+        return st is not None and st.name in framed
+
+    for fn in M.each_function(functions):
+        used = _fn_spelled_names(fn)
+
+        def fresh_name(callee):
+            # Named after the call: a refusal about the temporary says it.
+            name, n = f"{callee}_result", 1
+            while name in used:
+                n += 1
+                name = f"{callee}_result{n}"
+            used.add(name)
+            return name
+
+        def visit(stmt):
+            bindings = []
+            ran = [False]           # a call that stays put has run
+
+            def operand(owner, key, conditional, op):
+                expr = owner[key] if isinstance(owner, list) \
+                    else getattr(owner, key)
+                if not frame_call(expr):
+                    walk(expr, conditional)
+                    return
+                walk_parts(expr, conditional)
+                if conditional or ran[0]:
+                    raise CodegenError(
+                        f"{fn.name}: {op} on the struct "
+                        f"`{expr.func.name}(…)` returns, at a point where the "
+                        f"call cannot be bound to a temporary first (it runs "
+                        f"conditionally, repeatedly, or after another call in "
+                        f"the statement). Bind the result to a local of its "
+                        f"own before this statement")
+                tmp = fresh_name(expr.func.name)
+                bindings.append(F.VarDecl(tmp, None, expr))
+                if isinstance(owner, list):
+                    owner[key] = F.IdentExpr(tmp)
+                else:
+                    setattr(owner, key, F.IdentExpr(tmp))
+
+            def walk_parts(node, conditional):
+                for name in node.__dataclass_fields__:
+                    walk(getattr(node, name), conditional)
+
+            def walk(node, conditional):
+                if isinstance(node, (list, tuple)):
+                    for x in node:
+                        walk(x, conditional)
+                    return
+                if not hasattr(node, "__dataclass_fields__"):
+                    return
+                if isinstance(node, F.CallExpr):
+                    if isinstance(node.func, F.IdentExpr) \
+                            and node.func.name == "len" \
+                            and len(node.args or []) == 1 \
+                            and not node.kwargs:
+                        operand(node.args, 0, conditional, "len()")
+                        return
+                    walk_parts(node, conditional)
+                    ran[0] = True
+                elif isinstance(node, (F.SubscriptExpr, F.SliceExpr)):
+                    operand(node, "obj", conditional, "a subscript")
+                    for name in node.__dataclass_fields__:
+                        if name != "obj":
+                            walk(getattr(node, name), conditional)
+                elif isinstance(node, F.BinaryOp) and node.op in ("and", "or"):
+                    walk(node.left, conditional)
+                    walk(node.right, True)
+                elif isinstance(node, F.BinaryOp) \
+                        and node.op in ("in", "not in"):
+                    walk(node.left, conditional)
+                    operand(node, "right", conditional, "a membership test")
+                elif isinstance(node, F.TernaryExpr):
+                    walk(node.condition, conditional)
+                    walk_parts(node, True)
+                elif isinstance(node, (F.Comprehension, F.LambdaExpr)):
+                    walk_parts(node, True)
+                else:
+                    walk_parts(node, conditional)
+
+            if isinstance(stmt, F.ForStmt):
+                operand(stmt, "iterable", False, "iteration")
+            elif isinstance(stmt, F.WhileStmt):
+                walk(stmt.condition, True)
+            elif isinstance(stmt, F.IfStmt):
+                walk(stmt.condition, False)
+                for pair in stmt.elifs or []:
+                    walk(pair[0], True)
+            else:
+                lists = _STMT_LIST_FIELDS.get(type(stmt).__name__, ())
+                pairs = _STMT_TUPLE_LIST_FIELDS.get(type(stmt).__name__, ())
+                for name in getattr(stmt, "__dataclass_fields__", ()):
+                    if name not in lists and name not in pairs:
+                        walk(getattr(stmt, name), False)
+            if not bindings:
+                return stmt
+            count[0] += len(bindings)
+            return bindings + [stmt]
+
+        body = _rewrite_stmt_lists(getattr(fn, "body", None), visit)
+        if body is not None:
+            fn.body = body
+    return count[0]
 
 
 def _hoist_eq_chain_middle_calls(functions, structs_by_name: dict) -> int:

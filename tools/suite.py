@@ -4678,6 +4678,11 @@ test('formal-template-overloads', [PY, 'test_formal_template_overloads.py'],
             'formal/build.py', 'formal/overloads.py',
             'formal/template_overloads.py'] + FORMAL_BUILD_INPUTS,
      desc='two templates of one name, told apart by their bracket parameters')
+test('formal-frame-call-operands', [PY, 'test_formal_frame_call_operands.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_frame_call_operands.py', 'formal/build.py']
+           + FORMAL_BUILD_INPUTS,
+     desc='a container operation on a call that returns a struct frame')
 test('formal-specialization', [PY, 'test_formal_specialization.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_specialization.py', 'formal/arm64_codegen.py',
@@ -6627,7 +6632,7 @@ BUCKETS = {
                # bodies of test in the tree, so the gap was not marginal.
 'formal-external-call', 'formal-json', 'formal-pathlib',
                 'formal-method-param-field', 'formal-receiver-position',
-                'formal-small-hosts', 'formal-specialization', 'formal-template-overloads',
+                'formal-small-hosts', 'formal-specialization', 'formal-template-overloads', 'formal-frame-call-operands',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-simd-vectors',
                 'formal-kept-blocks',
