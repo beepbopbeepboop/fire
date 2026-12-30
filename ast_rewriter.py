@@ -1399,7 +1399,7 @@ def dataclass_noninit_names(node):
 # merge in `_merge_struct_inheritance` has already folded dataclass bases in
 # (base fields first), and that is the only point where a CROSS-MODULE base's
 # fields are visible, which is why this runs after the merge rather than in
-# the pre-codegen rewrite. `own_method_ids` says which method nodes the class
+# the pre-codegen rewrite. `own_dunders` says which method nodes the class
 # itself declared before the merge, so an inherited `__eq__`/`__hash__` is
 # not mistaken for the user's own.
 
@@ -1523,7 +1523,12 @@ def _dc_unhashable_method(sd_name, line):
                        line=line, col=0)
 
 
-def add_dataclass_eq_methods(struct_defs, own_method_ids):
+def _dunder_key(sd, method_name: str) -> str:
+    """The `own_dunders` key saying class `sd` declares `method_name` itself."""
+    return _as_str(sd.name) + ':' + str(getattr(sd, 'line', 0) or 0) + '.' + method_name
+
+
+def add_dataclass_eq_methods(struct_defs, own_dunders):
     """Give every `@dataclass` in `struct_defs` CPython's synthesized
     `__eq__`/`__hash__`, unless the class itself defines that dunder.
 
@@ -1533,7 +1538,7 @@ def add_dataclass_eq_methods(struct_defs, own_method_ids):
     about to (re)define is dropped first: the merge injects base method
     nodes into `sd.methods`, and leaving both would emit two definitions of
     the same symbol. A class that declares the dunder ITSELF keeps it —
-    `own_method_ids` records the pre-merge node identities for exactly that
+    `own_dunders` holds a `_dunder_key` per pre-merge method for exactly that
     question.
 
     Exact CPython rules: `eq=False` synthesizes nothing; `__hash__` is the
@@ -1552,17 +1557,8 @@ def add_dataclass_eq_methods(struct_defs, own_method_ids):
         sd._dataclass_eq_synth = True
         sd_name = _as_str(sd.name)
         line = getattr(sd, 'line', 0) or 0
-        own_ids = own_method_ids.get(id(sd), ()) if own_method_ids else ()
-        own_eq = False
-        own_hash = False
-        for m in (sd.methods or []):
-            if id(m) not in own_ids:
-                continue
-            mn = _as_str(getattr(m, 'name', ''))
-            if mn == '__eq__':
-                own_eq = True
-            elif mn == '__hash__':
-                own_hash = True
+        own_eq = bool(own_dunders) and _dunder_key(sd, '__eq__') in own_dunders
+        own_hash = bool(own_dunders) and _dunder_key(sd, '__hash__') in own_dunders
         eq = opts.get('eq', True)
         frozen = opts.get('frozen', False)
         unsafe = opts.get('unsafe_hash', False)
@@ -1580,7 +1576,9 @@ def add_dataclass_eq_methods(struct_defs, own_method_ids):
             elif (eq and not frozen) or (unsafe and not eq and not frozen):
                 # CPython 3.11+ `_hash_action`'s `_hash_set_none` rows.
                 unhashable = True
-        # Drop the inherited copies of the dunders this class now defines.
+        # Drop the inherited copies of the dunders this class now defines. A
+        # name is only redefined here when the class has no own method of it,
+        # so every method of that name is an inherited copy.
         if add_eq or add_hash or unhashable:
             redefined = set()
             if add_eq:
@@ -1590,7 +1588,7 @@ def add_dataclass_eq_methods(struct_defs, own_method_ids):
             kept = []
             for m in (sd.methods or []):
                 mn = _as_str(getattr(m, 'name', ''))
-                if mn in redefined and id(m) not in own_ids:
+                if mn in redefined:
                     continue
                 kept.append(m)
             sd.methods = kept

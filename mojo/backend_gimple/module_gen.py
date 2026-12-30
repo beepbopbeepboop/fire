@@ -49,6 +49,7 @@ import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.coro as gimple_gen_coro
 import mojo.middle.float8_dtype as _float8_dtype
+import mojo.middle.comptime as comptime_eval
 
 def _is_rt_fn(fname: str) -> bool:
     """Is `fname` declared by a runtime header (rt_sigs.RT_SIGS)?"""
@@ -25699,9 +25700,16 @@ def _gmp_seed_constant_bindings_from_stmts(self, stmts: list) -> None:
                 # dynamic path instead.
                 if isinstance(_tlv, (list, dict, set)):
                     continue
-                # Nor a zero: self-built, `_eval_const`'s 0 reads as its None
-                # and is never recorded, so the global is read instead.
-                if isinstance(_tlv, int) and _tlv == 0:
+                # Nor a tuple: reads go to the global anyway, and self-built the
+                # recorded tuple was taken for a string and its repr emitted as
+                # C. Asked of the expression, not of the folded value.
+                if isinstance(_tls.value, TupleExpr):
+                    continue
+                # Nor a false value: self-built, `_eval_const`'s 0 reads as its
+                # None and is never recorded, so the global is read instead. The
+                # int tri-state is what both compilers agree on; asking the
+                # boxed value `isinstance(_tlv, int)` misses a self-built False.
+                if self._eval_const_bool_state(_tls.value) == comptime_eval.CONST_FALSE:
                     continue
                 self._comptime_vals[_tl_name] = _tlv
 
@@ -28124,11 +28132,18 @@ def gen_module_impl(self, stmts: list):
     # module it actually came from, which the method-body emission loop uses
     # to attribute `#line` directives to the right FILE.
     _own_method_ids: dict = {}
+    # The same pre-merge fact for the dunders a `@dataclass` would synthesize,
+    # keyed by STRING: self-built, the `id()` sets below missed a class's own
+    # `__eq__`, and a second one was synthesized over it.
+    _own_dunders: dict = {}
     for _omo in all_struct_defs:
         if isinstance(_omo, StructDef):
             _omo = _as_structdef_node(_omo)
             _own_method_ids[id(_omo)] = {
                 id(_as_funcdef_node(_m)) for _m in _omo.methods}
+            for _m in _omo.methods:
+                _odm = _as_funcdef_node(_m)
+                _own_dunders[ast_rewriter._dunder_key(_omo, _as_str(_odm.name))] = True
     # Declaration-time conditional conformance checks (trait conformance parts 1, 3, 4).
     from elaborate import (check_conformance_declarations as _check_conf_decls,
                            check_conditional_rp_origin as _check_rp_origin,
@@ -28201,7 +28216,7 @@ def gen_module_impl(self, stmts: list):
     # every dataclasses `fields` is the merged base-first layout (a base in
     # another module is only visible at this point). See
     # ast_rewriter.add_dataclass_eq_methods for the CPython rules.
-    ast_rewriter.add_dataclass_eq_methods(all_struct_defs, _own_method_ids)
+    ast_rewriter.add_dataclass_eq_methods(all_struct_defs, _own_dunders)
     # Post-merge: read back, per dataclass struct, the merged-layout names
     # CPython's synthesized __init__/__match_args__ does NOT take a
     # positional parameter for. The provenance is recorded in
@@ -32249,7 +32264,7 @@ def gen_module_impl(self, stmts: list):
         if not _generator_fns:
             break
         _registered_this_pass = 0
-        for _gm_id, s in sorted(list(_generator_fns.items()), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
+        for _gm_id, s in sorted(list(_generator_fns.items()), key=lambda _x: _as_str(getattr(_x[1], 'name', ''))):
             if _gm_id in _async_fns:
                 continue
             if _gm_id in _struct_method_ids:
@@ -32314,7 +32329,7 @@ def gen_module_impl(self, stmts: list):
         _generator_fns.pop(id(s), None)
 
     if _async_fns:
-        for _gm_id, s in sorted(list(_async_fns.items()), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
+        for _gm_id, s in sorted(list(_async_fns.items()), key=lambda _x: _as_str(getattr(_x[1], 'name', ''))):
             if _gm_id not in _generator_fns:
                 continue
             if not _async_gen_quick_eligible(s, frozenset(self._async_api.keys())):
@@ -32446,7 +32461,7 @@ def gen_module_impl(self, stmts: list):
         # exprtypes.async_callee_first_order). Name order is the base order
         # the reordering preserves wherever no dependency forces a move.
         for _gm_id, s in async_callee_first_order(
-                sorted(list(_async_fns.items()), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0]))):
+                sorted(list(_async_fns.items()), key=lambda _x: _as_str(getattr(_x[1], 'name', '')))):
             if _gm_id in _generator_fns:
                 continue  # async generator — separate path
             if _gm_id in _nested_in_fn_ids:
@@ -32771,15 +32786,15 @@ def gen_module_impl(self, stmts: list):
         _async_fns.pop(_ac_done, None)
 
     _gen_only_names: list = []
-    for _gm_id, _gm_fn in sorted(_generator_fns.items(), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
+    for _gm_id, _gm_fn in sorted(_generator_fns.items(), key=lambda _x: _as_str(getattr(_x[1], 'name', ''))):
         if _gm_id not in _async_fns:
             _gen_only_names.append(_gm_fn.name)
     _async_only_names: list = []
-    for _gm_id, _gm_fn in sorted(_async_fns.items(), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
+    for _gm_id, _gm_fn in sorted(_async_fns.items(), key=lambda _x: _as_str(getattr(_x[1], 'name', ''))):
         if _gm_id not in _generator_fns:
             _async_only_names.append(_gm_fn.name)
     _async_gen_names: list = []
-    for _gm_id, _gm_fn in sorted(_generator_fns.items(), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
+    for _gm_id, _gm_fn in sorted(_generator_fns.items(), key=lambda _x: _as_str(getattr(_x[1], 'name', ''))):
         if _gm_id in _async_fns:
             _async_gen_names.append(_gm_fn.name)
     _gen_only = sorted(_gen_only_names)
