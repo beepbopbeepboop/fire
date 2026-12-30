@@ -10556,6 +10556,100 @@ def _lift_capture_free_nested_scopes(stmts: list) -> None:
         stmts.extend(lifted)
 
 
+_OPERATOR_GETTERS = ('itemgetter', 'attrgetter', 'methodcaller')
+_KEY_ARG_NAME = '_mojo_keyobj'
+
+
+def _is_key_literal(e) -> bool:
+    if isinstance(e, (N.IntLiteral, N.StringLiteral)):
+        return True
+    return isinstance(e, N.UnaryOp) and e.op == '-' and isinstance(e.operand, N.IntLiteral)
+
+
+def _key_getter_body(getter: str, args: list):
+    """The lambda body that `operator.<getter>(*args)` computes on its one
+    argument, or None for a shape left to the ordinary call."""
+    if not args:
+        return None
+    for a in args:
+        if not _is_key_literal(a):
+            return None
+    if getter == 'methodcaller':
+        head = args[0]
+        if not isinstance(head, N.StringLiteral):
+            return None
+        rest = []
+        for i in range(1, len(args)):
+            rest.append(args[i])
+        return N.CallExpr(func=N.MemberExpr(obj=_c_ident(_KEY_ARG_NAME),
+                                            member=_cm_as_str(head.value)),
+                          args=rest)
+    reads = []
+    for a in args:
+        if getter == 'itemgetter':
+            reads.append(N.SubscriptExpr(obj=_c_ident(_KEY_ARG_NAME), index=a))
+            continue
+        if not isinstance(a, N.StringLiteral):
+            return None
+        read = _c_ident(_KEY_ARG_NAME)
+        for part in _cm_as_str(a.value).split('.'):
+            read = N.MemberExpr(obj=read, member=part)
+        reads.append(read)
+    if len(reads) == 1:
+        return reads[0]
+    return N.TupleExpr(elements=reads)
+
+
+def _desugar_operator_key_getters(stmts: list) -> None:
+    """`key=itemgetter(0)` / `attrgetter('a')` / `methodcaller('m')` as the
+    lambda it denotes. `operator` is not compiled into a binary, so the call
+    was an unavailable-import stub.
+
+    Only a `key=` argument is rewritten: there the result is consumed by the
+    sort or the min/max and never observed. Names are matched only where this
+    module imports them from `operator` and does not define them."""
+    nodes = []
+    for s in stmts:
+        nodes.extend(_walk(s))
+    imported = {}
+    module_aliases = set()
+    for n in nodes:
+        if isinstance(n, N.FromImportStmt) and _cm_as_str(n.module) == 'operator':
+            for i in range(len(n.names)):
+                name, alias = n.names[i]
+                if _cm_as_str(name) in _OPERATOR_GETTERS:
+                    imported[_cm_as_str(alias) or _cm_as_str(name)] = _cm_as_str(name)
+        elif isinstance(n, N.ImportStmt) and _cm_as_str(n.module) == 'operator':
+            module_aliases.add(_cm_as_str(n.alias) or 'operator')
+    if not imported and not module_aliases:
+        return
+    for n in nodes:
+        if isinstance(n, N.FunctionDef) and _cm_as_str(n.name) in imported:
+            del imported[_cm_as_str(n.name)]
+    for n in nodes:
+        if not isinstance(n, N.CallExpr) or not n.kwargs:
+            continue
+        for i in range(len(n.kwargs)):
+            kname, value = n.kwargs[i]
+            if _cm_as_str(kname) != 'key' or not isinstance(value, N.CallExpr) or value.kwargs:
+                continue
+            f = value.func
+            getter = ''
+            if isinstance(f, N.IdentExpr):
+                getter = imported.get(_cm_as_str(f.name), '')
+            elif (isinstance(f, N.MemberExpr) and isinstance(f.obj, N.IdentExpr)
+                    and _cm_as_str(f.obj.name) in module_aliases
+                    and _cm_as_str(f.member) in _OPERATOR_GETTERS):
+                getter = _cm_as_str(f.member)
+            if not getter:
+                continue
+            body = _key_getter_body(getter, value.args)
+            if body is None:
+                continue
+            n.kwargs[i] = ('key', N.LambdaExpr(params=[(_KEY_ARG_NAME, None)], body=body,
+                                               line=value.line, col=value.col))
+
+
 _PROP_GEN_PREFIX = '_mojo_propgen_'
 
 
@@ -10645,6 +10739,7 @@ def lower(stmts: list, closure_stmts: list = (),
     # into per-kind clones (see `_specialize_mixed_generator_callers`).
     stmts = _specialize_mixed_generator_callers(stmts)
     _desugar_attr_tuple_assign(stmts)
+    _desugar_operator_key_getters(stmts)
     _lower_closing_withs(stmts)
     _lower_callable_choices(stmts)
     _lower_escaping_generators(stmts, closure_stmts)

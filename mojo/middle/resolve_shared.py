@@ -1675,11 +1675,20 @@ def _quick_type_raw(gen, node) -> str:
             _ts: list = []
             if _as_str(obj.name) in gen._tuple_slot_types:
                 _ts = gen._tuple_slot_types[_as_str(obj.name)]
-            if _ts and isinstance(node.index, gimple_ctypes.IntLiteral):
+            _tsn = node.index
+            _tsneg = isinstance(_tsn, gimple_ctypes.UnaryOp) and _tsn.op == '-'
+            if _tsneg:
+                _tsn = _tsn.operand
+            if _ts and isinstance(_tsn, gimple_ctypes.IntLiteral):
                 try:
-                    _tsi = int(node.index.value)
+                    _tsi = int(_tsn.value)
                 except Exception:
                     _tsi = None
+                if _tsi is not None and _tsneg:
+                    # `p[-1]` reads the last slot: without this the key of
+                    # `key=lambda p: p[-1]` was typed int64_t and str keys
+                    # were ordered by their address.
+                    _tsi = len(_ts) - _tsi
                 if _tsi is not None and 0 <= _tsi < len(_ts):
                     return _as_str(_ts[_tsi])
             # Presence test then indexed read, never `.get(...)`: an untyped

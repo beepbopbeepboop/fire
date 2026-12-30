@@ -45,6 +45,8 @@ main()
 # returning its handle, so the body gets the ordinary lowering (dict of lists,
 # `sorted(key=...)`).
 PROPERTY_GENERATOR = '''
+from operator import itemgetter
+
 class L(list):
     @property
     def params(self):
@@ -55,7 +57,7 @@ class L(list):
                 params[name] = []
             params[name].append((len(token), token))
         for name, parts in params.items():
-            parts = sorted(parts, key=lambda p: p[0])
+            parts = sorted(parts, key=itemgetter(0))
             yield name, len(parts)
 
 def main():
@@ -69,9 +71,42 @@ def main():
 main()
 '''
 
+# `operator.itemgetter` / `attrgetter` / `methodcaller` as a `key=` argument
+# (`operator` is not compiled into a binary), and a negative tuple index in a
+# key lambda, whose str keys were ordered by address.
+OPERATOR_KEYS = '''
+import operator
+from operator import itemgetter, attrgetter as ag, methodcaller
+
+class P:
+    def __init__(self, n, s):
+        self.n = n
+        self.s = s
+    def up(self):
+        return self.s.upper()
+
+def main():
+    t = [(2, 'b'), (1, 'c'), (3, 'a'), (1, 'a')]
+    print(sorted(t, key=itemgetter(0)))
+    print(sorted(t, key=itemgetter(1, 0)))
+    print(max(t, key=itemgetter(1)), min(t, key=operator.itemgetter(-1)))
+    t.sort(key=itemgetter(1))
+    print(t)
+    ps = [P(2, 'x'), P(1, 'y'), P(1, 'a')]
+    for p in sorted(ps, key=ag('n')):
+        print(p.s)
+    for p in sorted(ps, key=ag('n', 's')):
+        print(p.s)
+    for p in sorted(ps, key=methodcaller('up')):
+        print(p.s)
+
+main()
+'''
+
 PROGRAMS = [
     ('returned-generator', RETURNED_GENERATOR),
     ('property-generator', PROPERTY_GENERATOR),
+    ('operator-keys', OPERATOR_KEYS),
 ]
 
 
