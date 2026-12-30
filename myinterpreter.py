@@ -5667,6 +5667,11 @@ class _MojoLinkedListValue(list):
         super().__init__(items)
         self._type_name = type_name
 
+    def __hash__(self):
+        # Hashes the elements, as `LinkedList.__hash__` does, so equal lists
+        # hash equally (`list` alone is unhashable).
+        return hash(tuple(self))
+
     def __repr__(self):
         inner = ", ".join(repr(x) for x in self)
         if self._type_name:
