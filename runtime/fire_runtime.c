@@ -31840,11 +31840,45 @@ int mojo_pyobject_is_container(int64_t box) {
    seed state). A CUSTOM `HasherType` still cannot be honoured -- that
    needs `Some[Hasher]` monomorphization (decision B's remainder). */
 typedef struct {
+    int64_t magic;
     uint64_t buffer;
     uint64_t pad;
     uint64_t extra_lo;
     uint64_t extra_hi;
 } MojoHasher;
+
+/* Marks a runtime hasher word. A `Some[Hasher]` argument may instead be the
+ * program's own hasher struct, whose first field is its type tag. */
+#define MOJO_HASHER_MAGIC 0x4861736865724d6aLL
+
+typedef struct MojoUserHasher {
+    int64_t type_tag;
+    void (*update_with_simd)(void *, int64_t);
+    void (*update)(void *, void *);
+    struct MojoUserHasher *next;
+} MojoUserHasher;
+
+static MojoUserHasher *mojo_user_hashers;
+
+void mojo_hasher_register(int64_t type_tag, void *update_with_simd, void *update) {
+    MojoUserHasher *u = calloc(1, sizeof *u);
+    if (!u) return;
+    u->type_tag = type_tag;
+    u->update_with_simd = (void (*)(void *, int64_t))update_with_simd;
+    u->update = (void (*)(void *, void *))update;
+    u->next = mojo_user_hashers;
+    mojo_user_hashers = u;
+}
+
+/* The program's hasher struct behind `hasher`, or NULL for the runtime's own. */
+static MojoUserHasher *mojo_user_hasher(int64_t hasher) {
+    int64_t first = *(int64_t *)(intptr_t)hasher;
+    if (first == MOJO_HASHER_MAGIC) return NULL;
+    for (MojoUserHasher *u = mojo_user_hashers; u; u = u->next)
+        if (u->type_tag == first) return u;
+    return NULL;
+}
+
 
 #define MOJO_AHASH_MULTIPLE 6364136223846793005ULL
 
@@ -31858,9 +31892,19 @@ static uint64_t mojo_ahash_rotl(uint64_t x, unsigned r) {
     return (x << r) | (x >> ((64u - r) & 63u));
 }
 
-static void mojo_hasher_update_u64(MojoHasher *hs, uint64_t new_data) {
-    hs->buffer = mojo_ahash_folded_multiply(new_data ^ hs->buffer,
-                                             MOJO_AHASH_MULTIPLE);
+/* One scalar lane into whichever hasher `hasher` is. */
+static void mojo_hasher_lane(int64_t hasher, uint64_t lane) {
+    if (!hasher) return;
+    MojoUserHasher *u = mojo_user_hasher(hasher);
+    if (u) {
+        if (u->update_with_simd)
+            u->update_with_simd((void *)(intptr_t)hasher, (int64_t)lane);
+        return;
+    }
+    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
+    if (hs->magic != MOJO_HASHER_MAGIC) return;
+    hs->buffer = mojo_ahash_folded_multiply(lane ^ hs->buffer,
+                                            MOJO_AHASH_MULTIPLE);
 }
 
 static void mojo_hasher_large_update(MojoHasher *hs, uint64_t lo, uint64_t hi) {
@@ -31871,6 +31915,7 @@ static void mojo_hasher_large_update(MojoHasher *hs, uint64_t lo, uint64_t hi) {
 
 int64_t mojo_hasher_new(void) {
     MojoHasher *hs = (MojoHasher *)malloc(sizeof(MojoHasher));
+    hs->magic = MOJO_HASHER_MAGIC;
     hs->buffer = 0x243F6A8885A308D3ULL;
     hs->pad = 0x13198A2E03707344ULL;
     hs->extra_lo = 0xA4093822299F31D0ULL;
@@ -31879,27 +31924,21 @@ int64_t mojo_hasher_new(void) {
 }
 
 void mojo_hasher_update_int(int64_t hasher, int64_t value) {
-    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
-    if (!hs) return;
-    mojo_hasher_update_u64(hs, (uint64_t)value);
+    mojo_hasher_lane(hasher, (uint64_t)value);
 }
 
 void mojo_hasher_update_double(int64_t hasher, double value) {
-    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
-    if (!hs) return;
     uint64_t bits;
     memcpy(&bits, &value, sizeof(bits));
     if (bits == 0x8000000000000000ULL) bits = 0;
-    mojo_hasher_update_u64(hs, bits);
+    mojo_hasher_lane(hasher, bits);
 }
 
 void mojo_hasher_update_float(int64_t hasher, float value) {
-    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
-    if (!hs) return;
     uint32_t bits;
     memcpy(&bits, &value, sizeof(bits));
     if (bits == 0x80000000u) bits = 0;
-    mojo_hasher_update_u64(hs, (uint64_t)bits);
+    mojo_hasher_lane(hasher, (uint64_t)bits);
 }
 
 static uint64_t mojo_ahash_load64(const char *p) {
@@ -31909,9 +31948,18 @@ static uint64_t mojo_ahash_load64(const char *p) {
 }
 
 void mojo_hasher_update_bytes(int64_t hasher, const char *data) {
-    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
-    if (!hs || !data) return;
+    if (!hasher || !data) return;
     uint64_t length = (uint64_t)strlen(data);
+    MojoUserHasher *u = mojo_user_hasher(hasher);
+    if (u) {
+        /* `update(ImmSpan[Byte, _])`: a span of the string's bytes. */
+        struct { int64_t type_tag; const char *data; int64_t len; } span =
+            {0, data, (int64_t)length};
+        if (u->update) u->update((void *)(intptr_t)hasher, &span);
+        return;
+    }
+    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
+    if (hs->magic != MOJO_HASHER_MAGIC) return;
     hs->buffer = (hs->buffer + length) * MOJO_AHASH_MULTIPLE;
     if (length > 16) {
         mojo_hasher_large_update(hs, mojo_ahash_load64(data + length - 16),
@@ -34616,6 +34664,35 @@ void mojo_fmt_repr_float(char *tname, int64_t v, int64_t writer) {
     int_write(writer, ")");
 }
 
+/* A `Float32` is shown with the fewest digits that read back as the same
+ * `float`, not the digits of its widened double. */
+char *mojo_repr_float32(float f) {
+    char b[32];
+    for (int digits = 1; digits <= 9; digits++) {
+        snprintf(b, sizeof b, "%.*g", digits, (double)f);
+        if (strtof(b, NULL) == f) break;
+    }
+    return mojo_repr_float(strtod(b, NULL));
+}
+
+char *mojo_str_from_uint(uint64_t v) {
+    char b[24];
+    snprintf(b, sizeof b, "%llu", (unsigned long long)v);
+    return strdup(b);
+}
+
+void mojo_fmt_str_float32(char *tname, int64_t v, int64_t writer) {
+    (void)tname;
+    int_write(writer, mojo_repr_float32((float)mojo_fmt_double_arg(v)));
+}
+
+void mojo_fmt_repr_float32(char *tname, int64_t v, int64_t writer) {
+    int_write(writer, tname);
+    int_write(writer, "(");
+    int_write(writer, mojo_repr_float32((float)mojo_fmt_double_arg(v)));
+    int_write(writer, ")");
+}
+
 static void mojo_fmt_write_uint(int64_t v, int64_t writer) {
     char b[24];
     snprintf(b, sizeof b, "%llu", (unsigned long long)v);
@@ -34654,6 +34731,43 @@ void mojo_fmt_unsupported(char *tname, int64_t v, int64_t writer) {
     int_write(writer, "<");
     int_write(writer, tname);
     int_write(writer, ": formatting unavailable in compiled mode>");
+}
+
+typedef struct MojoStrWriter {
+    FILE *f;
+    char *buf;
+    size_t sz;
+    struct MojoStrWriter *next;
+} MojoStrWriter;
+
+/* Writers nest (a `write_to` that fills a String of its own), so the open ones
+ * are a stack searched by stream. */
+static __thread MojoStrWriter *mojo_strwriters;
+
+int64_t mojo_strwriter_open(void) {
+    MojoStrWriter *w = calloc(1, sizeof *w);
+    if (!w) return 0;
+    w->f = open_memstream(&w->buf, &w->sz);
+    if (!w->f) {
+        free(w);
+        return 0;
+    }
+    w->next = mojo_strwriters;
+    mojo_strwriters = w;
+    return (int64_t)(intptr_t)w->f;
+}
+
+char *mojo_strwriter_close(int64_t writer) {
+    for (MojoStrWriter **link = &mojo_strwriters; *link; link = &(*link)->next) {
+        MojoStrWriter *w = *link;
+        if ((int64_t)(intptr_t)w->f != writer) continue;
+        *link = w->next;
+        fclose(w->f);
+        char *text = w->buf ? w->buf : strdup("");
+        free(w);
+        return text;
+    }
+    return strdup("");
 }
 
 /* Render a struct value through its `write_to`/`write_repr_to` method by
