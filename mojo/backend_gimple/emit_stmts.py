@@ -3718,7 +3718,11 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # call sites made `self.children` lose `Node *` and every read
                 # of it an untyped word — the recursive-method walk in
                 # `classes/39` then dispatched every call at run time.
-                _fld_new_el = gen._elem_types[v]
+                # The SPELLING: `_elem_types` holds `Type` objects and
+                # `_field_elem_types` is a str table, whose readers compare
+                # entries (`_known_field_elem_type`); the self-hosted `in`
+                # compares two stored `Type`s as text and found all equal.
+                _fld_new_el = gen._elem_of(v)
                 _fld_old_el = gen._field_elem_types.get(struct_name, {}).get(node.target.member)
                 if not (gimple_ctypes.TypeLattice.is_word(_fld_new_el)
                         and gimple_ctypes.TypeLattice.ends_in_star(_fld_old_el)
