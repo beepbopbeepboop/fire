@@ -13324,7 +13324,10 @@ def _cpp_drain_generator_args(gen, fn: gimple_ctypes.FunctionDef):
                 and e.func.name in ('sorted', 'list', 'tuple') and e.args
                 and gen._cpp_iterable_is_delegatable_generator_call(e.args[0]))
 
-    def drain(call, line):
+    # `call` is annotated: unannotated, the compiled compiler typed it `MojoList *`
+    # (from the `call.args` rebuild below) and `call.args[0]` raised "object is
+    # not subscriptable" (contextlib.py, freeze_modules.py).
+    def drain(call: gimple_ctypes.CallExpr, line):
         counter[0] += 1
         acc = f'__dg_acc{counter[0]}'
         x = f'__dg_x{counter[0]}'
