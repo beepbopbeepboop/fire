@@ -13323,7 +13323,7 @@ def _cpp_lower_posix_idioms(gen, node, handles=None):
     return new
 
 
-def _cpp_drain_generator_args(gen, fn):
+def _cpp_drain_generator_args(gen, fn: gimple_ctypes.FunctionDef):
     """`yield from sorted(G(..), key=..)` / `for x in sorted(G(..))` (also `list` / `tuple`)
     where `G(..)` is a call to another compiled generator: the generator is drained into a
     list first (`acc = []; for x in G(..): acc.append(x)`) and the builtin then runs over the
