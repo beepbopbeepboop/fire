@@ -1193,8 +1193,16 @@ def _param_ctype_at(chosen: dict, index: int):
         return None
     if not isinstance(_cts, (list, tuple)):
         return None
-    if 0 <= index < len(_cts):
-        return _cts[index]
+    # `index` counts `param_names`, which omits the `*args` pack; a
+    # `param_ctypes` row that keeps the pack's `MojoList *` slot is one longer,
+    # so every parameter after the pack sits one place further on. Read
+    # unshifted, `def f(self, a, *args, d=None)` typed `d` as the list.
+    at = index
+    if chosen.get('has_varargs') and len(_cts) == len(chosen.get('param_names') or []) + 1:
+        if index >= chosen['pre_star_count']:
+            at = index + 1
+    if 0 <= at < len(_cts):
+        return _cts[at]
     return None
 
 
@@ -1304,6 +1312,10 @@ def _build_call_args_for_candidate(gen, chosen: dict, args: list, kwargs: list |
         # against `def __init__(self, highlight_day=None, *args,
         # **kwargs)` silently lost `today` and emitted one argument too
         # few ("too few arguments ... expected 4, have 3").
+        for _a in args:
+            if isinstance(_a, UnaryOp) and _as_str(_a.op) in ('*', '**'):
+                return gen._bind_varargs_method_spread(chosen, args, kw,
+                                                       defaults or {})
         out = []
         for _i in range(pre_n):
             if _i < len(args):

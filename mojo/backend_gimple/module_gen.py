@@ -4820,11 +4820,17 @@ def _emit_reflection_dispatch(self, parts):
         # reachability gate withdraws them with `_mojo_dispatch_str`.
         _str_shims = []
         for sn in reflect_emitted:
-            _stsym = self._struct_method_csym(sn, '__str__', '')
+            # The body exists under the struct that DEFINES `__str__`: a
+            # subclass the inheritance merge did not graft it onto has no
+            # `<Sub>___str__` symbol, only the base's (same field prefix).
+            from mojo.backend_gimple.emit_methods import _lmc_defining_struct
+            _std = _lmc_defining_struct(self, sn, '__str__') or sn
+            _stsym = self._struct_method_csym(_std, '__str__', '')
             if gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(_stsym)):
-                _st_owned = bool(self._repr_returns_fresh.get(f"{sn}___str__", False))
+                _st_owned = bool(self._repr_returns_fresh.get(f"{_std}___str__", False))
+                _st_recv = "o" if _std == sn else f"({_std} *)o"
                 _st_tail = ("  if (!o) return strdup(\"None\");\n"
-                            + _repr_shim_tail(f"{_stsym} (o)", _st_owned))
+                            + _repr_shim_tail(f"{_stsym} ({_st_recv})", _st_owned))
             else:
                 _st_tail = f"  return _mojo_repr_{sn} (o);\n"
             _str_shims.append(
@@ -14077,6 +14083,45 @@ def _gmp_adopt_solver_fields(self, all_struct_defs: list) -> None:
 def _copy_text(s: str) -> str:
     """A fresh heap copy of `s` (never the argument itself)."""
     return s + ''
+
+
+def _gmp_inherited_word_fields(self, all_struct_defs: list) -> None:
+    """A field a base holds as a word stays a word in every derived struct.
+
+    One object is read through both: `Message._payload` is None, a str or a
+    list, while the subclass's own `self._payload = []` typed `MIMEPart`'s
+    copy `MojoList *`, and the base's `set_payload` (compiled again for the
+    subclass) could not store bytes into it. Bases are visited first, so a
+    grandchild sees its parent's corrected slot."""
+    node_by_name = {}
+    for _s0 in all_struct_defs:
+        if isinstance(_s0, StructDef):
+            _sd0 = _as_structdef_node(_s0)
+            node_by_name.setdefault(_as_str(_sd0.name), _sd0)
+    done = set()
+
+    def _visit(sn):
+        if sn in done:
+            return
+        done.add(sn)
+        sdef = node_by_name.get(sn)
+        table = self.struct_field_types.get(sn, {})
+        if sdef is None:
+            return
+        for b in (getattr(sdef, 'bases', None) or []):
+            b = _as_str(b)
+            base_table = self.struct_field_types.get(b)
+            if not b or base_table is None:
+                continue
+            _visit(b)
+            for f in list(table.keys()):
+                if (f in base_table and _as_str(base_table[f]) == 'int64_t'
+                        and _as_str(table[f]) in ('MojoList *', 'MojoDict *',
+                                                  'MojoSet *', 'MojoBytes *')):
+                    table[f] = 'int64_t'
+
+    for name in list(node_by_name.keys()):
+        _visit(name)
 
 
 def _gmp_order_struct_fields_base_first(self, all_struct_defs: list) -> None:
@@ -28588,6 +28633,7 @@ def gen_module_impl(self, stmts: list):
     _gmp_register_struct_fields(self, stmts, _xf_own_ctor_params, all_struct_defs, imported_stmts)
     _gmp_order_struct_fields_base_first(self, all_struct_defs)
     _gmp_adopt_solver_fields(self, all_struct_defs)
+    _gmp_inherited_word_fields(self, all_struct_defs)
 
     _struct_by_name = {st.name: st for st in all_struct_defs
                         if isinstance(st, StructDef)

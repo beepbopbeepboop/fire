@@ -6192,6 +6192,25 @@ def tagged_for_target_name(gen, name) -> bool:
     return loops == len(values)
 
 
+def plain_boxed_copy_source(gen, name: str) -> bool:
+    """Whether `name` is a local bound only from field reads and calls: a box
+    it keeps is a dynamic value of the program, not a generator's tagged word
+    whose kinds no container slot can hold."""
+    if name in cur_func_param_set(gen) or tagged_next_bind_name(gen, name) \
+            or tagged_for_target_name(gen, name) or tagged_mixed_name(gen, name):
+        return False
+    values = _local_bindings(gen, name)
+    if not values:
+        return False
+    for v in values:
+        if not isinstance(v, (gimple_ctypes.MemberExpr, gimple_ctypes.CallExpr)):
+            return False
+        if isinstance(v, gimple_ctypes.CallExpr) and isinstance(v.func, gimple_ctypes.IdentExpr) \
+                and _as_str(v.func.name) in ('next', 'iter', '__mojo_coro_yield_i'):
+            return False
+    return True
+
+
 def tagged_recv_name(gen, name) -> bool:
     """True iff every binding of `name` in THIS function is `name = yield`
     (an int-valued `yield` used as a value, `__mojo_coro_yield_i`), so every

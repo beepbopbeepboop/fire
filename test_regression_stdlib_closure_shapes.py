@@ -103,7 +103,70 @@ def main():
 main()
 '''
 
+# `self._add('alt', *args, **kw)` (email.message's `add_attachment` family):
+# the never-taken arm of the spread binder stored a bare `0` into a `char *`
+# temp, which gcc's GIMPLE front end refused.
+SPREAD_MISSING_ARM = '''
+class M:
+    def _add(self, sub, *args, _disp=None, **kw):
+        if _disp:
+            print('disp', _disp)
+        print(sub, len(args))
+    def add_related(self, *args, **kw):
+        self._add('related', *args, _disp='inline', **kw)
+    def add_alt(self, *args, **kw):
+        self._add('alt', *args, **kw)
+
+def main():
+    m = M()
+    m.add_related(1)
+    m.add_alt(2, 3)
+main()
+'''
+
+SPREAD_INTO_VARARGS_METHOD = '''\
+class M:
+    def _add(self, sub, *args, _disp=None, **kw):
+        print(sub, len(args), _disp, len(kw))
+        for a in args:
+            print(' ', a)
+    def add_related(self, *args, **kw):
+        self._add('related', *args, _disp='inline', **kw)
+    def add_alt(self, *args, **kw):
+        self._add('alt', *args, **kw)
+    def two(self, xs, ys):
+        self._add('two', *xs, 'mid', *ys)
+
+def main():
+    m = M()
+    m.add_related(1)
+    m.add_related(1, 2, 3, z=1)
+    m.add_alt(2, 3)
+    m.add_alt('p', q=4, _disp='forwarded')
+    m.two([5], (6, 7))
+main()
+'''
+
+SURPLUS_INTO_PACK_BEFORE_KWARGS = '''\
+class M:
+    def f(self, *args, **kw):
+        print(len(args), args, len(kw))
+    def g(self, *args):
+        print(len(args), args)
+
+def main():
+    m = M()
+    m.g(1)
+    m.f(1)
+    m.f(1, 2)
+    m.f(z=1)
+main()
+'''
+
 PROGRAMS = [
+    ('spread-into-varargs-method', SPREAD_INTO_VARARGS_METHOD),
+    ('surplus-into-pack-before-kwargs', SURPLUS_INTO_PACK_BEFORE_KWARGS),
+    ('spread-missing-arm', SPREAD_MISSING_ARM),
     ('returned-generator', RETURNED_GENERATOR),
     ('property-generator', PROPERTY_GENERATOR),
     ('operator-keys', OPERATOR_KEYS),
@@ -132,8 +195,41 @@ def run_one(name: str, source: str) -> bool:
     return True
 
 
+# Modules of the host CPython stdlib that are compiled alone through gcc.
+# `email.message` needs a box-keeping local copied into a `MojoBytes *` name
+# (`bpayload = payload`), a subclass field that stays the word its base holds
+# (`MIMEPart._payload`), and the spread arm above.
+HOST_MODULES = ['email.message']
+
+GIMPLE_COMPILE = r'''
+import os, subprocess, sys, sysconfig, tempfile
+sys.path.insert(0, sys.argv[1])
+import gimple_codegen
+path = os.path.join(sysconfig.get_paths()['stdlib'], *sys.argv[2].split('.')) + '.py'
+c_code = gimple_codegen.compile_to_gimple(open(path).read(), do_imports=False, filename=path)
+unit = os.path.join(tempfile.mkdtemp(prefix='closure_mod_'), 'unit.c')
+open(unit, 'w').write(c_code)
+import build_config
+r = subprocess.run([build_config.find_gcc(), '-fgimple', '-I', os.path.join(sys.argv[1], 'runtime'),
+                    '-c', '-o', unit + '.o', unit], capture_output=True, text=True)
+print('\\n'.join([l for l in r.stderr.splitlines() if 'error:' in l][:5]))
+sys.exit(r.returncode)
+'''
+
+
+def compile_host_module(name: str) -> bool:
+    built = subprocess.run([sys.executable, '-c', GIMPLE_COMPILE, HERE, name],
+                           capture_output=True, text=True)
+    if built.returncode != 0:
+        print(f'FAIL  {name}: {(built.stdout + built.stderr)[-1500:]}')
+        return False
+    print(f'PASS  {name} compiles through gcc')
+    return True
+
+
 def main() -> int:
     ok = [run_one(name, src) for name, src in PROGRAMS]
+    ok += [compile_host_module(name) for name in HOST_MODULES]
     print(f'{sum(ok)} passed, {len(ok) - sum(ok)} failed')
     return 0 if all(ok) else 1
 
