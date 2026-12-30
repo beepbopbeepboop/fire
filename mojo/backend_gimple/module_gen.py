@@ -181,6 +181,34 @@ _NON_FORWARDING_BUILTINS = frozenset((
     'isinstance', 'issubclass', 'type', 'id', 'hasattr', 'getattr', 'callable',
     'len', 'repr', 'str', 'bool', 'print'))
 
+# A builtin class no struct instance belongs to. A parameter the body tests
+# against one of these also receives that kind of value.
+_NON_STRUCT_CLASSES = ('list', 'tuple', 'dict', 'set', 'str', 'bytes', 'int', 'float', 'bool', 'type')
+
+
+def _gmp_tested_as_non_struct(fn, pname: str) -> bool:
+    """Does `fn` ask `isinstance(pname, <builtin class>)`? Then the parameter is not
+    one struct pointer, whatever the call sites that could be typed pass: a recursive
+    tree walk is called once with a node it constructs and otherwise with words nobody
+    typed, and a struct-typed parameter folds its `isinstance(node, list)` to False."""
+    for n in _walk_ast(fn.body):
+        if not (isinstance(n, CallExpr) and isinstance(n.func, IdentExpr)):
+            continue
+        if _as_str(n.func.name) != 'isinstance' or len(n.args) != 2:
+            continue
+        subject = n.args[0]
+        if not (isinstance(subject, IdentExpr) and _as_str(subject.name) == pname):
+            continue
+        cls = n.args[1]
+        classes: list = [cls]
+        if isinstance(cls, TupleExpr):
+            classes = cls.elements
+        for c in classes:
+            if isinstance(c, IdentExpr) and _as_str(c.name) in _NON_STRUCT_CLASSES:
+                return True
+    return False
+
+
 def _gmi_literal_ctype(node):
     """The ctype of an UNAMBIGUOUS container/string literal, else None.
 
@@ -12556,6 +12584,8 @@ def _gmp_struct_params_from_observations(self, _STRUCT_FALLBACKS: list[str], _fn
                 continue
             if pname in ann:
                 continue                         # respect explicit annotation
+            if _gmp_tested_as_non_struct(fn, pname):
+                continue
             cur = _ipt_get(self, callee, pname)
             if cur and cur not in _STRUCT_FALLBACKS:
                 continue
@@ -20940,6 +20970,8 @@ def _gmp_forward_struct_params(self, _STRUCT_FALLBACKS: list[str], _caller_bodie
                         continue            # respect explicit annotation
                     if _fq in _fdflt:
                         continue            # respect default-value inference
+                    if _gmp_tested_as_non_struct(_ffn, _fq):
+                        continue
                     _fcur = self._inferred_param_types.get(
                         _fcallee, {}).get(_fq)
                     if _fcur is not None and _fcur not in _STRUCT_FALLBACKS:
