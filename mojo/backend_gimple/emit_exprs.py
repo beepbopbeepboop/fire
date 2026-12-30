@@ -14202,7 +14202,9 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 _prev = gen._nested_elem_types.get(t)
                 if _prev is None:
                     gen._nested_elem_types[t] = _ev_nested
-                elif not _str_eq(_as_str(_prev), _as_str(_ev_nested)):
+                elif not _str_eq(_elem_name(_prev), _elem_name(_ev_nested)):
+                    # `_elem_name`, not `_as_str`: these are `Type` objects,
+                    # and compiled their bytes read as text compare equal.
                     _nested_invalid = True
                     gen._nested_elem_types.pop(t, None)
             # The per-slot tuple record rides ALONGSIDE the nested element
