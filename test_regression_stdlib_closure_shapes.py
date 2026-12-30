@@ -40,8 +40,38 @@ def main():
 main()
 '''
 
+# A `@property` that is a generator (email._header_value_parser's
+# `MimeParameters.params`): it is split into a generator method and a property
+# returning its handle, so the body gets the ordinary lowering (dict of lists,
+# `sorted(key=...)`).
+PROPERTY_GENERATOR = '''
+class L(list):
+    @property
+    def params(self):
+        params = {}
+        for token in self:
+            name = token.strip()
+            if name not in params:
+                params[name] = []
+            params[name].append((len(token), token))
+        for name, parts in params.items():
+            parts = sorted(parts, key=lambda p: p[0])
+            yield name, len(parts)
+
+def main():
+    x = L()
+    x.append(' aa ')
+    x.append('b')
+    x.append('aa')
+    for n, c in x.params:
+        print(n, c)
+
+main()
+'''
+
 PROGRAMS = [
     ('returned-generator', RETURNED_GENERATOR),
+    ('property-generator', PROPERTY_GENERATOR),
 ]
 
 

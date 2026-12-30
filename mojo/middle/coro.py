@@ -10556,6 +10556,51 @@ def _lift_capture_free_nested_scopes(stmts: list) -> None:
         stmts.extend(lifted)
 
 
+_PROP_GEN_PREFIX = '_mojo_propgen_'
+
+
+def _split_property_generators(stmts: list) -> bool:
+    """Rewrite each `@property` generator method this backend can lower into
+    an ordinary generator method and a property that returns its handle:
+
+        @property                       def _mojo_propgen_x(self): <body>
+        def x(self): <body>             @property
+                                        def x(self): return self._mojo_propgen_x()
+
+    A property this backend refuses anyway keeps its decorator (and its path to
+    the C++ companion). Returns True when anything was rewritten."""
+    changed = False
+    for s in stmts:
+        if not isinstance(s, N.StructDef):
+            continue
+        sd: N.StructDef = N._as_structdef_node(s)
+        added = []
+        for m0 in sd.methods:
+            if not isinstance(m0, N.FunctionDef):
+                continue
+            m: N.FunctionDef = N._as_funcdef_node(m0)
+            decos = m.decorators or []
+            if not m.is_generator or m.is_async or len(decos) != 1 \
+                    or _cm_as_str(decos[0]) != 'property':
+                continue
+            m.decorators = []
+            if not _eligible(m, struct_name=sd.name, struct_def=sd)[0]:
+                m.decorators = decos
+                continue
+            prop_name = _cm_as_str(m.name)
+            m.name = _PROP_GEN_PREFIX + prop_name
+            call = N.CallExpr(func=N.MemberExpr(obj=_c_ident('self'), member=m.name),
+                              args=[])
+            added.append(N.FunctionDef(name=prop_name, params=[('self', None)],
+                                       return_type=None,
+                                       body=[N.ReturnStmt(value=call)],
+                                       decorators=decos))
+            changed = True
+        for f in added:
+            sd.methods.append(f)
+    return changed
+
+
 def lower(stmts: list, closure_stmts: list = (),
           module_name: str | None = None) -> tuple[list, list]:
     """Returns (new_stmts, coro_meta). coro_meta entries are dicts:
@@ -10673,6 +10718,8 @@ def lower(stmts: list, closure_stmts: list = (),
     # value kind can be derived from has to be known to every one of them,
     # not just to `_register_generator_value_kinds` further down.
     _register_generator_defs(stmts)
+    if _split_property_generators(stmts):
+        _register_generator_defs(stmts)
     # Same ordering requirement for `_unrepresentable_kwonly`, which runs
     # inside `_eligible` below and answers "does this default name a
     # function of this module?". Registered here, next to the generator
