@@ -1067,12 +1067,18 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             # (T3 `static_env.for ek=` empty, funcs_24/flow_30).
             if lk:
                 if isinstance(lk, tuple):
-                    # Through a list-typed name: `lk` is typed `char *` by
-                    # `_literal_kind`'s annotation, so `lk[1]` read the second
-                    # BYTE of the pair, and `for nm in ("e",)` gave `nm` a
-                    # garbage kind (a KeyError self-hosted).
-                    _pair: list = lk
-                    ek = _pair[1]
+                    # The element kind is read back from the display's own
+                    # element, not as `lk[1]`: compiled, the pair's second slot
+                    # reads as a string whatever it holds, so a display of
+                    # lists (`for p in (("a", "b"), ("d",)): yield p`) left
+                    # `p` untyped and the value slot int64_t. A pair means the
+                    # typed elements all agree, so the first one answers.
+                    if isinstance(it, (N.ListExpr, N.TupleExpr)):
+                        for _el in it.elements:
+                            _ek = _literal_kind(_el)
+                            if _ek:
+                                ek = _ek
+                                break
                 elif _cm_as_str(lk) == 'p':
                     ek = 'p'          # `for c in 'ab':` -- characters are strings
         if isinstance(ek, str):
