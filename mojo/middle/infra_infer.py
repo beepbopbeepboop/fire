@@ -1902,6 +1902,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                 # accessor and `f in sfields` then stringifies the pointer.
                 _evidence_fields = _struct_evidence_list
                 matches: list = []
+                _parser_matches = 0
                 if len(_evidence_fields) > 0:
                     for sname in sorted(gen.struct_field_types):
                         sfields = gen.struct_field_types[_as_str(sname)]
@@ -1927,9 +1928,16 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             _sn_s = _as_str(sname)
                             if (_is_parser_dataclass_struct(_sn_s)
                                     and _sn_s not in getattr(gen, '_local_struct_names', ())):
+                                _parser_matches = _parser_matches + 1
                                 continue
                             matches.append(_sn_s)
-                if len(matches) == 1:
+                # An AST node that also carries these fields keeps the name ambiguous
+                # for any struct this module does not itself declare: `fd.params` /
+                # `fd.body` on a `FunctionDef` typed `fd` `MojoFunction *` (the
+                # interpreter's class, the one match left), and `fd.body` then read
+                # `FunctionDef.return_type`'s slot.
+                if len(matches) == 1 and (_parser_matches == 0
+                                          or matches[0] in getattr(gen, '_local_struct_names', ())):
                     inferred[pname] = f"{matches[0]} *"
             # A dict-only method call with no better signal: the param is a
             # dict (see DICT_ONLY_METHODS above).
