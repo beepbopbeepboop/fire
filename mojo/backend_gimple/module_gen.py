@@ -10154,6 +10154,22 @@ def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     return 'dataclass' in _decs
 
 
+def _dc_preseeded_field_names(self, sn: str) -> list:
+    """The field names of a compiler AST class from its pre-seeded layout, or [].
+
+    A unit of the whole-closure self-host build can have the layout without the
+    `StructDef` that declares it. The row lists the dataclass's fields in
+    declaration order. Answering no fields emitted a runtime constructor that
+    ignored every argument, so `G.AssignStmt(target=..)` built an all-zero
+    node in the self-built compiler."""
+    out: list = []
+    if _as_str(sn) in self._compiler_preseed_struct_home:
+        for _pf in (self.struct_field_types.get(_as_str(sn), {}) or {}):
+            if _as_str(_pf) != '__mojo_type_id':
+                out.append(_as_str(_pf))
+    return out
+
+
 def _dc_class_field_names(self, sn: str) -> list:
     """The ordered dataclass field names of decorated struct `sn` -- the
     KEYS of the mapping CPython's `@dataclass` decorator installs as
@@ -10182,7 +10198,7 @@ def _dc_class_field_names(self, sn: str) -> list:
     if _sd is None:
         _sd = (getattr(self, '_imported_dataclass_defs', None) or {}).get(_as_str(sn))
     if _sd is None:
-        return out
+        return _dc_preseeded_field_names(self, sn)
     _bases = _as_list(getattr(_sd, 'bases', None))
     _own_start = 0
     for _bi in range(len(_bases)):
@@ -10220,7 +10236,7 @@ def _dc_class_field_names(self, sn: str) -> list:
             continue
         if _fn not in out:
             out.append(_fn)
-    return out
+    return out or _dc_preseeded_field_names(self, sn)
 
 
 def _register_literal(text: str) -> str:
