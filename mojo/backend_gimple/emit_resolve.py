@@ -3285,7 +3285,7 @@ def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     """`dst = (ctype) val;` into an existing temp, which must be declared
     `ctype`."""
     _ct = gimple_ctypes._elem_name(ctype)
-    if _ct == 'uint64_t' and _as_str(val) in gen._words.u64_literals:
+    if gimple_ctypes.TypeLattice.is_uword(_ct) and _as_str(val) in gen._words.u64_literals:
         build.assign(gen, _as_str(dst), gen._new_val(
             'uint64_t', gen._words.u64_literals[_as_str(val)]))
         return

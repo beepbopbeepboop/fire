@@ -14,6 +14,7 @@ they are. Applied in place to a parsed module's top-level statements;
 idempotent (a struct that has a method is not given a second one).
 """
 from fire_compiler import Parser, StructDef, py_tokenize
+from mojo.middle.exprtypes import _walk_ast_invalidate
 
 _INT_TYPES = ('Int', 'Int8', 'Int16', 'Int32', 'Int64',
               'UInt', 'UInt8', 'UInt16', 'UInt32', 'UInt64')
@@ -122,3 +123,4 @@ def synthesize_writable_defaults(stmts) -> None:
         source = 'struct _Defaults:\n' + _method_source(st, pair[1])
         parsed = Parser(py_tokenize(source)).parse_module()[0]
         st.methods.append(parsed.methods[0])
+        _walk_ast_invalidate(st)

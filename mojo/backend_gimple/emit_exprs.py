@@ -12800,9 +12800,10 @@ def _unsigned_word_pair(left_node, lt: str, right_node, rt: str) -> bool:
     """Whether both operands of an integer operation are 64-bit unsigned: at
     least one is `uint64_t`, and the other is too or is a literal (which takes
     the other operand's type, as Mojo's does)."""
-    if lt == 'uint64_t':
-        return rt == 'uint64_t' or isinstance(right_node, gimple_ctypes.IntLiteral)
-    if rt == 'uint64_t':
+    is_uword = gimple_ctypes.TypeLattice.is_uword
+    if is_uword(lt):
+        return is_uword(rt) or isinstance(right_node, gimple_ctypes.IntLiteral)
+    if is_uword(rt):
         return isinstance(left_node, gimple_ctypes.IntLiteral)
     return False
 
