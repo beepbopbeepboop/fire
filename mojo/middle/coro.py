@@ -9931,7 +9931,9 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
     def _has_nested_gen(_fn):
         return bool(_collect_scoped_inner_gens(_fn.body))
 
-    def _descendants(_base_name, _above):
+    # `str` annotated: compiled, an unannotated name was looked up in `bases` as a WORD, by
+    # pointer, so no subclass was ever found and inherited methods got no copy.
+    def _descendants(_base_name: str, _above: list):
         out = []
         for _sd in _structs.values():
             # `_above`: two classes of one name can make the by-name base graph

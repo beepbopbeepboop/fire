@@ -16319,6 +16319,11 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
          * (`mojo_box_word` keeps it): a container of ids holds the BOX word,
          * so ask for that first and only then for the value inside. */
         if (nbx->kind == 'i') {
+            /* A dict keyed by ids holds the token itself (`_kw_kind`). */
+            if ((mojo_is_registered_dict(container)
+                 || _dictsub_is_subclass_word(container))
+                && mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle))
+                return 1;
             if (mojo_is_registered_list(container)
                 && mojo_list_contains_int((MojoList *)(intptr_t)container, needle))
                 return 1;

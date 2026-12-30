@@ -127,11 +127,10 @@ value). Re-run that sweep after any change to this file.
 """
 
 import fire_compiler as N
-from fire_compiler import conv_is_exclusive
+from fire_compiler import conv_is_exclusive, _ast_field_names
 from mojo.middle.builtin_types import TRIVIAL_REGISTER_PASSABLE_TYPES
 
 
-import dataclasses
 from dataclasses import dataclass as _dataclass
 
 
@@ -484,10 +483,7 @@ def _walk_expr(node, state, diags, funcs, methods, types, struct_table):
     # what handles CallExpr's own func/args/kwargs (no move-tracking
     # special-casing needed there — see the module docstring's "IMPORTANT
     # correction" for why that's deliberate, not an omission).
-    # `dataclasses.fields`, not a `__dataclass_fields__` read: compiled, the latter answered the
-    # empty default for the parser's node classes, so nothing under a call was ever visited.
-    for f in dataclasses.fields(node):
-        fname = f.name
+    for fname in _ast_field_names(node):
         if fname in ("line", "col"):
             continue
         _walk_expr(getattr(node, fname), state, diags, funcs, methods,
@@ -802,7 +798,7 @@ def _check_stmt(stmt, state, diags, funcs, methods, types, struct_table):
     # Generic fallback (comptime-only statement shapes etc.) — visit any
     # nested expression/statement fields, tracked-name-absence keeps this
     # from producing false positives per the module docstring.
-    for fname in getattr(type(stmt), "__dataclass_fields__", {}):
+    for fname in _ast_field_names(stmt):
         if fname in ("line", "col"):
             continue
         val = getattr(stmt, fname)

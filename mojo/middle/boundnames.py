@@ -11,9 +11,8 @@ the C/GIMPLE emission stack — same constraint as `mojo.middle.closures`.
 """
 from __future__ import annotations
 
-import dataclasses
-
 from fire_compiler import (
+    _ast_field_names,
     AssignStmt, AugAssignStmt, Comprehension, ComptimeForStmt,
     ComptimeIfStmt, DelStmt, ForStmt, FunctionDef, GlobalStmt,
     NonlocalStmt,
@@ -353,18 +352,15 @@ def _lbn_compr_targets(bound: set, expr) -> None:
         for _elt in expr:
             _lbn_compr_targets(bound, _elt)
         return
-    # `is_dataclass` + `fields`, the spelling `_walk_ast_into` uses:
-    # `hasattr(expr, "__dataclass_fields__")` answers False for every node in
-    # the self-hosted compiler, so a walrus in a call argument or a bare
-    # comprehension bound nothing there and a class capture of the name lost
-    # its by-reference cell. No scalar early return above it either: an AST
-    # node boxed as int64_t passes `isinstance(node, int)` compiled.
-    if dataclasses.is_dataclass(expr):
-        for f in dataclasses.fields(expr):
-            fname = f.name if hasattr(f, 'type') else f
-            if fname in ("line", "col"):
-                continue
-            _lbn_compr_targets(bound, getattr(expr, fname, None))
+    # `_ast_field_names` is `[]` for anything that is not a dataclass, so no
+    # guard: `hasattr(expr, "__dataclass_fields__")` answers False for every node
+    # in the self-hosted compiler, and a walrus in a call argument or a bare
+    # comprehension bound nothing there. No scalar early return above it either:
+    # an AST node boxed as int64_t passes `isinstance(node, int)` compiled.
+    for fname in _ast_field_names(expr):
+        if fname in ("line", "col"):
+            continue
+        _lbn_compr_targets(bound, getattr(expr, fname, None))
 
 
 def bound_names_in_order(body, params=None) -> list:
