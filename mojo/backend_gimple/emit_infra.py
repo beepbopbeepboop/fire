@@ -5070,6 +5070,13 @@ _KW_DICT_FNS = frozenset([
     # str domain, missing the entry the store wrote (the unknown-domain pop
     # typed-path bug, doc deleted with the fix).
     'mojo_dict_pop_boxed_raise', 'mojo_dict_setdefault_boxed',
+    # The no-default pop of a TYPED value domain (the known/mixed-domain half
+    # of the no-default miss bug, doc deleted with the fix): same rule again --
+    # its `_kw` twins answer the raw slot word on a hit and raise on a miss,
+    # so a word key must reach the int-domain slot the store wrote, not a text
+    # probe in the str domain.
+    'mojo_dict_pop_int_raise', 'mojo_dict_pop_str_raise',
+    'mojo_dict_pop_double_raise',
     # The bool / None / struct setters. Absent from this set they were not
     # refused — `_apply_kw_keys` fell through to the "build the decimal string
     # now" arm, which stores the entry in the plain char* key DOMAIN while the
