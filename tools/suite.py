@@ -5621,6 +5621,9 @@ test('codegen-container-param-unknown-arg', [PY, 'test_codegen_container_param_u
      desc='container parameter with an unknown argument (registered by the estate audit)')
 # Pins the parameter-callee spread lowering (`_cpp_dyn_call_expr` owns it; see
 # the test's docstring). Pure Python on the fake-generator seam, no C++ build.
+test('regression-stdlib-closure-shapes', [PY, 'test_regression_stdlib_closure_shapes.py'],
+     mem='tiny',
+     desc='shapes met compiling the Python stdlib closure, built and run against CPython')
 test('regression-param-callee-unpack-spread', [PY, 'test_regression_param_callee_unpack_spread.py'],
      mem='tiny',
      extra=GIMPLE_SOURCES + ['test_regression_param_callee_unpack_spread.py', 'fire_compiler.py'],
@@ -6849,6 +6852,7 @@ BUCKETS['check'].append('gates-runtime-not-off')
 BUCKETS['check'].append('closure-address-of-capture')
 BUCKETS['check'].append('codegen-container-param-unknown-arg')
 BUCKETS['check'].append('regression-param-callee-unpack-spread')
+BUCKETS['check'].append('regression-stdlib-closure-shapes')
 BUCKETS['check'].append('comptime-generic-alias-fold')
 BUCKETS['check'].append('extend-register-refusal')
 BUCKETS['check'].append('gates-coro-jobs-not-off')

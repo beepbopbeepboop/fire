@@ -3434,6 +3434,10 @@ def _unrepresentable_kwonly(fn: N.FunctionDef) -> list:
     _bad = []
     for _pn in (getattr(fn, 'kwonly', None) or []):
         _pn = _cm_as_str(_pn)
+        # A REQUIRED keyword-only parameter has no default to fill in: every
+        # call supplies it by name.
+        if _pn not in _dflts:
+            continue
         if not _default_is_faithful_literal(_dflts.get(_pn)):
             _bad.append(_pn)
     return _bad
@@ -4191,6 +4195,9 @@ _AW_COUNTER = [0]
 # resolved to the right positional slot. Same-module only, matching
 # _await_target_name's own "bare top-level name" scope.
 _PARAM_NAMES: dict[str, list[str]] = {}
+# Same keys -> that function's `param_defaults`, for a keyword call that
+# leaves a hole before the last parameter it names.
+_PARAM_DEFAULTS: dict = {}
 
 # Generator/async-def name -> {unannotated-param-name: yield-kind ('i'/'p'/'d')}
 # inferred from a whole-module scan of that generator's CALL SITES, when
@@ -4548,8 +4555,23 @@ def _resolve_call_args(name: str, node: gimple_ctypes.CallExpr, cvar: str) -> li
     for k, v in kwargs:
         if k in params:
             resolved[params.index(k)] = v
-    return [_rewrite_async_expr(a, cvar) if a is not None else N.IntLiteral(value=0)
-            for a in resolved]
+    # Omitted TRAILING parameters are left off: the `_start` call pads them
+    # from the declared defaults. A hole before a supplied argument has to be
+    # filled here; this used to be 0 whatever the default said, so
+    # `await f(2, b=5)` against `def f(a, b=0, tag=1)` ran with `tag=0`.
+    while resolved and resolved[-1] is None:
+        resolved.pop()
+    defaults = _PARAM_DEFAULTS.get(name) or {}
+    out = []
+    for i in range(len(resolved)):
+        a = resolved[i]
+        if a is None:
+            a = defaults.get(params[i])
+            if a is None or not _default_is_faithful_literal(a):
+                out.append(N.IntLiteral(value=0))
+                continue
+        out.append(_rewrite_async_expr(a, cvar))
+    return out
 
 
 def _is_asyncio_run_call(node) -> bool:
@@ -10556,6 +10578,145 @@ def _lift_capture_free_nested_scopes(stmts: list) -> None:
         stmts.extend(lifted)
 
 
+_OPERATOR_GETTERS = ('itemgetter', 'attrgetter', 'methodcaller')
+_KEY_ARG_NAME = '_mojo_keyobj'
+
+
+def _is_key_literal(e) -> bool:
+    if isinstance(e, (N.IntLiteral, N.StringLiteral)):
+        return True
+    return isinstance(e, N.UnaryOp) and e.op == '-' and isinstance(e.operand, N.IntLiteral)
+
+
+def _key_getter_body(getter: str, args: list):
+    """The lambda body that `operator.<getter>(*args)` computes on its one
+    argument, or None for a shape left to the ordinary call."""
+    if not args:
+        return None
+    for a in args:
+        if not _is_key_literal(a):
+            return None
+    if getter == 'methodcaller':
+        head = args[0]
+        if not isinstance(head, N.StringLiteral):
+            return None
+        rest = []
+        for i in range(1, len(args)):
+            rest.append(args[i])
+        return N.CallExpr(func=N.MemberExpr(obj=_c_ident(_KEY_ARG_NAME),
+                                            member=_cm_as_str(head.value)),
+                          args=rest)
+    reads = []
+    for a in args:
+        if getter == 'itemgetter':
+            reads.append(N.SubscriptExpr(obj=_c_ident(_KEY_ARG_NAME), index=a))
+            continue
+        if not isinstance(a, N.StringLiteral):
+            return None
+        read = _c_ident(_KEY_ARG_NAME)
+        for part in _cm_as_str(a.value).split('.'):
+            read = N.MemberExpr(obj=read, member=part)
+        reads.append(read)
+    if len(reads) == 1:
+        return reads[0]
+    return N.TupleExpr(elements=reads)
+
+
+def _desugar_operator_key_getters(stmts: list) -> None:
+    """`key=itemgetter(0)` / `attrgetter('a')` / `methodcaller('m')` as the
+    lambda it denotes. `operator` is not compiled into a binary, so the call
+    was an unavailable-import stub.
+
+    Only a `key=` argument is rewritten: there the result is consumed by the
+    sort or the min/max and never observed. Names are matched only where this
+    module imports them from `operator` and does not define them."""
+    nodes = []
+    for s in stmts:
+        nodes.extend(_walk(s))
+    imported = {}
+    module_aliases = set()
+    for n in nodes:
+        if isinstance(n, N.FromImportStmt) and _cm_as_str(n.module) == 'operator':
+            for i in range(len(n.names)):
+                name, alias = n.names[i]
+                if _cm_as_str(name) in _OPERATOR_GETTERS:
+                    imported[_cm_as_str(alias) or _cm_as_str(name)] = _cm_as_str(name)
+        elif isinstance(n, N.ImportStmt) and _cm_as_str(n.module) == 'operator':
+            module_aliases.add(_cm_as_str(n.alias) or 'operator')
+    if not imported and not module_aliases:
+        return
+    for n in nodes:
+        if isinstance(n, N.FunctionDef) and _cm_as_str(n.name) in imported:
+            del imported[_cm_as_str(n.name)]
+    for n in nodes:
+        if not isinstance(n, N.CallExpr) or not n.kwargs:
+            continue
+        for i in range(len(n.kwargs)):
+            kname, value = n.kwargs[i]
+            if _cm_as_str(kname) != 'key' or not isinstance(value, N.CallExpr) or value.kwargs:
+                continue
+            f = value.func
+            getter = ''
+            if isinstance(f, N.IdentExpr):
+                getter = imported.get(_cm_as_str(f.name), '')
+            elif (isinstance(f, N.MemberExpr) and isinstance(f.obj, N.IdentExpr)
+                    and _cm_as_str(f.obj.name) in module_aliases
+                    and _cm_as_str(f.member) in _OPERATOR_GETTERS):
+                getter = _cm_as_str(f.member)
+            if not getter:
+                continue
+            body = _key_getter_body(getter, value.args)
+            if body is None:
+                continue
+            n.kwargs[i] = ('key', N.LambdaExpr(params=[(_KEY_ARG_NAME, None)], body=body,
+                                               line=value.line, col=value.col))
+
+
+_PROP_GEN_PREFIX = '_mojo_propgen_'
+
+
+def _split_property_generators(stmts: list) -> bool:
+    """Rewrite each `@property` generator method this backend can lower into
+    an ordinary generator method and a property that returns its handle:
+
+        @property                       def _mojo_propgen_x(self): <body>
+        def x(self): <body>             @property
+                                        def x(self): return self._mojo_propgen_x()
+
+    A property this backend refuses anyway keeps its decorator (and its path to
+    the C++ companion). Returns True when anything was rewritten."""
+    changed = False
+    for s in stmts:
+        if not isinstance(s, N.StructDef):
+            continue
+        sd: N.StructDef = N._as_structdef_node(s)
+        added = []
+        for m0 in sd.methods:
+            if not isinstance(m0, N.FunctionDef):
+                continue
+            m: N.FunctionDef = N._as_funcdef_node(m0)
+            decos = m.decorators or []
+            if not m.is_generator or m.is_async or len(decos) != 1 \
+                    or _cm_as_str(decos[0]) != 'property':
+                continue
+            m.decorators = []
+            if not _eligible(m, struct_name=sd.name, struct_def=sd)[0]:
+                m.decorators = decos
+                continue
+            prop_name = _cm_as_str(m.name)
+            m.name = _PROP_GEN_PREFIX + prop_name
+            call = N.CallExpr(func=N.MemberExpr(obj=_c_ident('self'), member=m.name),
+                              args=[])
+            added.append(N.FunctionDef(name=prop_name, params=[('self', None)],
+                                       return_type=None,
+                                       body=[N.ReturnStmt(value=call)],
+                                       decorators=decos))
+            changed = True
+        for f in added:
+            sd.methods.append(f)
+    return changed
+
+
 def lower(stmts: list, closure_stmts: list = (),
           module_name: str | None = None) -> tuple[list, list]:
     """Returns (new_stmts, coro_meta). coro_meta entries are dicts:
@@ -10579,6 +10740,7 @@ def lower(stmts: list, closure_stmts: list = (),
     global _MODULE_QUALIFIER
     _MODULE_QUALIFIER = module_qualifier(module_name or '')
     _PARAM_NAMES.clear()
+    _PARAM_DEFAULTS.clear()
     _CALLABLE_WORD_VARS.clear()
     _LIFTED_CLOSURE_FACTORIES.clear()
     _ESC_MOVED.clear()
@@ -10600,6 +10762,7 @@ def lower(stmts: list, closure_stmts: list = (),
     # into per-kind clones (see `_specialize_mixed_generator_callers`).
     stmts = _specialize_mixed_generator_callers(stmts)
     _desugar_attr_tuple_assign(stmts)
+    _desugar_operator_key_getters(stmts)
     _lower_closing_withs(stmts)
     _lower_callable_choices(stmts)
     _lower_escaping_generators(stmts, closure_stmts)
@@ -10673,6 +10836,8 @@ def lower(stmts: list, closure_stmts: list = (),
     # value kind can be derived from has to be known to every one of them,
     # not just to `_register_generator_value_kinds` further down.
     _register_generator_defs(stmts)
+    if _split_property_generators(stmts):
+        _register_generator_defs(stmts)
     # Same ordering requirement for `_unrepresentable_kwonly`, which runs
     # inside `_eligible` below and answers "does this default name a
     # function of this module?". Registered here, next to the generator
@@ -10713,6 +10878,7 @@ def lower(stmts: list, closure_stmts: list = (),
             for _pn, _pa in s.params:
                 _pn_list.append(_pn)
             _PARAM_NAMES[s.name] = _pn_list
+            _PARAM_DEFAULTS[s.name] = getattr(s, 'param_defaults', None) or {}
     # A FIXPOINT, not one pass: whether an async method is eligible depends on
     # `_ASYNC_METHOD_NAMES` itself (`await self.thing.aclose()` is only an
     # accepted shape once `aclose` is known to be a compiled async method), so
@@ -10761,6 +10927,8 @@ def lower(stmts: list, closure_stmts: list = (),
                     for _pn, _pa in m.params[1:]:
                         _mpn_list.append(_pn)
                     _PARAM_NAMES.setdefault(m.name, _mpn_list)
+                    _PARAM_DEFAULTS.setdefault(
+                        m.name, getattr(m, 'param_defaults', None) or {})
         for s in stmts:
             if not (isinstance(s, N.FunctionDef) and getattr(s, 'is_async', False)):
                 continue

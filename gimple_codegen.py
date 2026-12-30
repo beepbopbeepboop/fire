@@ -6093,6 +6093,10 @@ class GimpleGen:
     def _lower_varargs_pack(self, pack_args: list) -> tuple:
         return ggc._lower_varargs_pack(self, pack_args)
 
+    def _bind_varargs_method_spread(self, chosen: dict, args: list, kw: dict,
+                                    defaults: dict) -> list:
+        return ggc._bind_varargs_method_spread(self, chosen, args, kw, defaults)
+
     def _pack_kwargs_dict(self, kwarg_pairs, kwarg_exprs=None) -> str:
         return ggc._pack_kwargs_dict(self, kwarg_pairs, kwarg_exprs)
 

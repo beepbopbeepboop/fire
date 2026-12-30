@@ -3890,8 +3890,12 @@ def _lower_super_value(gen, node):
         return None
     _stype, _sval = gen.lower_expr(_self_expr)
     _derived = gen._ensure_local(_stype, _sval)
+    from mojo.backend_gimple.emit_methods import _lmc_defining_struct
     for _b in (gen._struct_bases.get(_as_str(_start)) or []):
-        _b = _as_str(_b)
+        # `super().value` where the direct base only inherits `value`: bind
+        # the class that defines it (no `Base_value` symbol exists for the
+        # class in between).
+        _b = _as_str(_lmc_defining_struct(gen, _as_str(_b), _as_str(node.member))) or _as_str(_b)
         if _b not in gen.struct_field_types:
             continue
         if (f"{_b}_{gimple_ctypes._safe_name(_as_str(node.member))}"
@@ -3941,8 +3945,14 @@ def _lower_super_value(gen, node):
                             gimple_ctypes.presence_set_emit(
                                 gen, _sd6, _f6, f"{_derived}", '->')
                         break
+            _mn = _as_str(node.member)
+            if _mn in (gen._struct_property_names.get(_b) or ()):
+                # A property is a VALUE read: call the base getter now.
+                _getter = f"{_b}_{gimple_ctypes._safe_name(_mn)}"
+                _gret = _as_str(gen.func_return_types.get(_getter, 'int64_t'))
+                return _gret, gen._call_expr(_gret, _getter, [(_fake_t, _recv)])
             return gmp._lower_bound_method_value(
-                gen, _b, _as_str(node.member), _fake_t, _recv)
+                gen, _b, _mn, _fake_t, _recv)
     return None
 
 

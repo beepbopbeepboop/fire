@@ -14399,6 +14399,29 @@ def _lmc_defining_struct(gen, struct_name, method) -> str:
     return ''
 
 
+def _lsmc_packs_before_params(candidate: dict, args: list) -> bool:
+    """Whether `candidate` has a `*args` pack followed by more parameters and
+    `_build_call_args_for_candidate` can bind this call: no `*` spread
+    reaches into the parameters before the pack."""
+    if not candidate.get('has_varargs'):
+        return False
+    pre_n = candidate['pre_star_count']
+    if len(candidate['param_names']) <= pre_n:
+        return False
+    n_positional = 0
+    has_star = False
+    for a in args:
+        op = _as_str(a.op) if isinstance(a, gimple_ctypes.UnaryOp) else ''
+        if op == '**':
+            continue
+        if op == '*':
+            has_star = True
+            if n_positional < pre_n:
+                return False
+        n_positional += 1
+    return not has_star or n_positional >= pre_n
+
+
 def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                               virtual: bool = True) -> tuple:
     """Lower struct/class method calls: obj.method(args) → StructName_method(self, args).
@@ -14638,6 +14661,12 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         _chosen_method = ggc._resolve_overload(gen, _method_candidates, _cnode.args, _cnode.kwargs)
         if _chosen_method is not None:
             _method_overload_suffix = _chosen_method['overload_id']
+    elif _n_candidates == 1 and _lsmc_packs_before_params(_method_candidates[0], _cnode.args):
+        # `def f(self, *args, **kw)` called `f(1)`: the pack is not the
+        # last C parameter, so `_emit_call`'s trailing packer never ran and
+        # the integer 1 was passed as the list.
+        _chosen_method = _method_candidates[0]
+        _method_overload_suffix = _chosen_method['overload_id']
     # `_gmm_as_str`: `_struct_method_csym`'s `-> str` return type goes
     # UNRESOLVED at this call site (an imported/GimpleGen method), so the
     # codegen typed `mangled` int64_t and every following
@@ -14839,6 +14868,9 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
             (not is_class_ref) or _is_cls_receiver, _method_dflts)
     if _dict_spread_pairs is not None:
         arg_pairs = _dict_spread_pairs
+    elif _chosen_method is not None and _lsmc_packs_before_params(_chosen_method, _cnode.args):
+        arg_pairs = ggc._build_call_args_for_candidate(
+            gen, _chosen_method, _cnode.args, _cnode.kwargs, defaults=_method_dflt_map)
     elif _chosen_method is not None:
         # An unknown-arity spread bypasses the candidate builder (it binds
         # the container pair as parameter 0 and zero-pads): expand across
@@ -15168,7 +15200,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     if _mrt:
         _mret_api = _mrt.get((struct_name, method))
     _mret_call_word = False
-    if _mret_api is not None:
+    if _mret_api is not None and ret_type != 'MojoGenerator *':
         ret_type = 'MojoGenerator *'
         # The callee's emitted signature is a WORD — its body ends in
         # `mojo_gen_note_a3(...)`, which returns the handle as an `int64_t` —

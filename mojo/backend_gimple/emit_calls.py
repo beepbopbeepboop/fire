@@ -67,6 +67,7 @@ import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-q
 from mojo.middle.module_shared import imported_callee_none_return, _gmi_collect_return_values
 from fire_compiler import _as_dict, _as_set, _as_funcdef_node
 from mojo.middle.calls_shared import (
+    _param_ctype_at,
     _is_pointer_ctype, _null_default_pair,
     _as_str, _build_call_args_for_candidate, _callable_default_generator,
     _callable_param_generator_apis, _callable_param_ret_types, _callable_value_symbol, _default_expr_to_pair,
@@ -19241,7 +19242,10 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
                     _miss_b.append(_mn)
             gen._emit_call('void', '', 'mojo_raise_type_error',
                            [('char *', gen._intern_string(gimple_ctypes._c_escape(_spread_missing_message(fname_raw, _miss_b))))])
-            _dval = '0'
+            # Never reached, but it must still be a zero of the slot's own
+            # type: a bare `0` into a `char *` temp is not GIMPLE.
+            _dval = ('0' if gimple_ctypes.TypeLattice.is_word(_ptype)
+                     else gen._cast(_ptype, '0'))
         gen._copy(_slot, f"{_dval}")
         gen._goto(_bb_done)
         gen._emit_label(_bb_done)
@@ -22344,6 +22348,76 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
 
 
 
+def _bind_varargs_method_spread(gen, chosen: dict, args: list, kw: dict,
+                                defaults: dict) -> list:
+    """`_build_call_args_for_candidate`'s `*args` overload for a call that
+    spreads: `self._add('x', *args, _disp='d', **kw)`.
+
+    The `**` mappings are merged into one private dict; a named parameter the
+    call does not bind positionally or by keyword is popped from it, the
+    `*` spreads and surplus positionals form the pack, and what is left of the
+    dict (with the unnamed keywords) is the `**kwargs` slot. Splats used to be
+    lowered as ordinary values, so the pack held the list and dict objects."""
+    positional = []
+    mappings = []
+    for a in args:
+        if isinstance(a, gimple_ctypes.UnaryOp) and _as_str(a.op) == '**':
+            mappings.append(a.operand)
+        else:
+            positional.append(a)
+    spread = ''
+    for m in mappings:
+        _mt, _mv = gen.lower_expr(m)
+        if not spread:
+            spread = gen._rt_call('MojoDict *', 'mojo_dict_new', [])
+        _mw = _mv if gimple_ctypes.TypeLattice.is_word(_mt) else gen._cast('int64_t', _mv)
+        spread = gen._rt_call('MojoDict *', 'mojo_kwargs_merge_word', [spread, _mw])
+    pre_n = chosen['pre_star_count']
+    param_names = chosen['param_names']
+    fname = _as_str(chosen.get('name') or 'method')
+
+    def _named(i, pname):
+        if pname in kw:
+            return gen.lower_expr(kw.pop(pname))
+        dflt = defaults.get(pname)
+        pct = _as_str(_param_ctype_at(chosen, i))
+        if not spread:
+            return gen._default_expr_to_pair(dflt, param_ctype=pct)
+        if dflt is None:
+            _spread_missing_required_check(gen, spread, pname, fname, i >= pre_n)
+            pair = _null_default_pair(pct)
+        else:
+            pair = gen._default_expr_to_pair(dflt, param_ctype=pct)
+        # A word slot is the tagged word: the pop keeps the value's kind.
+        return _pop_spread_param(gen, spread, pname, pct, pair, fname,
+                                 tagged=gimple_ctypes.TypeLattice.is_word(pct))
+
+    out = []
+    for i in range(pre_n):
+        if i < len(positional):
+            out.append(gen.lower_expr(positional[i]))
+        else:
+            out.append(_named(i, _as_str(param_names[i])))
+    out.append(gen._lower_varargs_pack(positional[pre_n:]))
+    has_kwargs = False
+    for i in range(pre_n, len(param_names)):
+        pname = _as_str(param_names[i])
+        if pname.startswith('**'):
+            has_kwargs = True
+        else:
+            out.append(_named(i, pname))
+    if has_kwargs:
+        extra = {}
+        for _kn, _kv in kw.items():
+            extra[_kn] = gen.lower_expr(_kv)
+        packed = gen._pack_kwargs_dict(extra)
+        if spread:
+            packed = gen._rt_call('MojoDict *', 'mojo_kwargs_merge_word',
+                                  [packed, gen._cast('int64_t', spread)])
+        out.append(('MojoDict *', packed))
+    return out
+
+
 def _lower_varargs_pack(gen, pack_args: list) -> tuple:
     """Lower the call-site positional args matched to a `*args` pack
     parameter into a single MojoList* value. A lone arg that already
@@ -22366,10 +22440,28 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
     behaviour; the str/bool/None/float arms are `_append_vararg_element`'s
     (a `None`/`False` argument is a boxed word under a kind no C type
     carries, see funcs/27)."""
-    lowered = [gen.lower_expr(a) for a in pack_args]
+    stars = []
+    lowered = []
+    for a in pack_args:
+        star = isinstance(a, gimple_ctypes.UnaryOp) and _as_str(a.op) == '*'
+        stars.append(star)
+        lowered.append(gen.lower_expr(a.operand if star else a))
     if len(lowered) == 1 and gimple_ctypes.TypeLattice.is_list(lowered[0][0]):
         return lowered[0]
     lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
+    if True in stars:
+        # `f('x', *a, *b)`: a spread contributes its ELEMENTS, and each append
+        # records its own slot kind, so no whole-list kinds row is written.
+        for _si in range(len(lowered)):
+            _st = _as_str(lowered[_si][0])
+            _sv = _as_str(lowered[_si][1])
+            if stars[_si]:
+                _w = _sv if gimple_ctypes.TypeLattice.is_word(_st) else gen._cast('int64_t', _sv)
+                gen._rt_void('mojo_args_extend_word', [lst, f"{_w}"])
+            else:
+                _append_vararg_element(gen, lst, _st, _sv, pack_args[_si])
+        _mark_varargs_pack(gen, lst)
+        return ('MojoList *', lst)
     # One kind byte per slot, in slot order — the record `_emit_call`'s
     # trailing-'...' arm keeps around the same appender.
     _kind_bytes: list = []
@@ -22887,6 +22979,8 @@ def _lower_struct_constructor(gen, struct_name: str,
                     _given.append(_fnm)
                     _ft = _sft[_fnm]
                     at, av = gen.lower_expr(arg)
+                    if _fnm == '_data' and struct_name in gen._list_subclass_structs:
+                        at, av = _list_subclass_init_copy(gen, at, av)
                     at, av = ginf.number_field_store(gen, struct_name, _fnm, at, av, arg)
                     gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
                     # BUG CODEGEN_fw_provenance_struct_fields: the constructor
@@ -23003,6 +23097,20 @@ def _lower_struct_constructor(gen, struct_name: str,
         gen._rt_void('mojo_register_listsub_owner',
                      [_lsub_reg_dw, _lsub_reg_dt])
     return ctype, t
+
+
+def _list_subclass_init_copy(gen, at: str, av: str) -> tuple:
+    """`Kind(other)` for a `list` subclass `Kind`: the new instance's backing
+    list is a COPY of `other`'s elements. `other` may itself be a list-subclass
+    instance, whose elements live in its `_data`; casting its struct pointer
+    to `MojoList *` read the type tag as the list header."""
+    ct = _as_str(at)
+    if ct.endswith(' *') and ct[:-2] in gen._list_subclass_structs:
+        ct = 'MojoList *'
+        av = gen._new_val(ct, f"{av}->_data")
+    if gimple_ctypes.TypeLattice.is_list(ct):
+        return ct, gen._rt_call(ct, 'mojo_list_copy', [av])
+    return at, av
 
 
 def _array_field_elem_ptr(gen, member_expr) -> tuple[str, str] | None:

@@ -2595,9 +2595,21 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # is not a claim that the name is represented as a box, so it neither
         # refuses a container-typed name nor keeps the box -- exactly as when
         # such a copy was carried as a `DynWord`.
+        # A copy of an ordinary local that keeps a box for its own readers
+        # (`payload = self._payload; ...; bpayload = payload`,
+        # email.message's `get_payload`), into a container-declared name that
+        # is not itself box-holding: the same unwrap. A tagged GENERATOR word
+        # or a `= None` default is excluded and stays refused.
+        _boxed_local_copy_into_container = (
+            gimple_ctypes.TypeLattice.ends_in_star(_declared_t)
+            and not (gimple_ctypes.TypeLattice.is_const_cstr(_declared_t) or gimple_ctypes.TypeLattice.is_cstr(_declared_t))
+            and _copy_src is not None
+            and not _for_copy
+            and ginf.plain_boxed_copy_source(gen, _copy_src))
         _tagged_bind = ((gen._word_bind_tagged(v)
                          and not _boxed_get_into_container
-                         and not _boxed_read_copy_into_container)
+                         and not _boxed_read_copy_into_container
+                         and not _boxed_local_copy_into_container)
                         or _for_copy or _call_tagged)
         # A float/str/bool/int store into a box-holding name is boxed by its
         # kind here, BEFORE any refusal below reads the value's C type, so it
@@ -4018,8 +4030,9 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                                 _backed = True
                                 break
                             elif isinstance(_bft, str) and gimple_ctypes.TypeLattice.is_list(_bft):
-                                _blist = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
-                                elem_b = gen._elem_of(_blist) or gen._elem_types.get(_blist) or 'int64_t'
+                                _bpath = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
+                                elem_b = gen._elem_of(_bpath) or gen._elem_types.get(_bpath) or 'int64_t'
+                                _blist = gen._new_val('MojoList *', _bpath)
                                 suf_b = _list_store_suffix(gen, vtype, elem_b, v)
                                 idx64_b = gen._cast('int64_t', idx_v)
                                 ev_cast_b = gen._cast_for_list(vtype, v, suf_b)
@@ -4038,8 +4051,9 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                                     _backed = True
                                     break
                                 elif gimple_ctypes.TypeLattice.is_list(_bft):
-                                    _blist = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
-                                    elem_b = gen._elem_of(_blist) or gen._elem_types.get(_blist) or 'int64_t'
+                                    _bpath = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
+                                    elem_b = gen._elem_of(_bpath) or gen._elem_types.get(_bpath) or 'int64_t'
+                                    _blist = gen._new_val('MojoList *', _bpath)
                                     suf_b = _list_store_suffix(gen, vtype, elem_b, v)
                                     idx64_b = gen._cast('int64_t', idx_v)
                                     ev_cast_b = gen._cast_for_list(vtype, v, suf_b)
