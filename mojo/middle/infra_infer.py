@@ -1951,7 +1951,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
     # with the signature: `def keep(scale=0.5): return scale` inferred
     # `int64_t` and printed 0 for 0.5. Weaker than any usage evidence above.
     _fdefaults = getattr(func, 'param_defaults', None) or {}
-    _foreign_callables = getattr(gimple_ctypes, '_FOREIGN_CALLABLES', {}) or {}
+    _foreign_callables = _FOREIGN_CALLABLES or {}
 
     def _foreign_callable_qualname(default):
         try:

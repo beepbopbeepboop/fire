@@ -3475,7 +3475,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                     _callee = getattr(_node, 'value', None)
                 _base = None
                 _targs = []
-                if isinstance(_callee, getattr(gimple_ctypes, 'SubscriptExpr', ())):
+                if isinstance(_callee, gimple_ctypes.SubscriptExpr):
                     _bv = getattr(_callee, 'obj', None)
                     if _bv is None:
                         _bv = getattr(_callee, 'value', None)
@@ -3486,7 +3486,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                         _sl = getattr(_callee, 'slice', None)
                     if isinstance(_sl, (list, tuple)):
                         _targs = list(_sl)
-                    elif isinstance(_sl, getattr(gimple_ctypes, 'TupleExpr', ())):
+                    elif isinstance(_sl, gimple_ctypes.TupleExpr):
                         _targs = list(getattr(_sl, 'elements', []) or [])
                     elif _sl is not None:
                         _targs = [_sl]
@@ -3498,9 +3498,9 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                 for _ta in _targs:
                     if isinstance(_ta, gimple_ctypes.IdentExpr):
                         _names.append(_as_str(_ta.name))
-                    elif isinstance(_ta, getattr(gimple_ctypes, 'StringLiteral', ())):
+                    elif isinstance(_ta, gimple_ctypes.StringLiteral):
                         _names.append(_as_str(getattr(_ta, 'value', '')))
-                    elif isinstance(_ta, getattr(gimple_ctypes, 'MemberExpr', ())):
+                    elif isinstance(_ta, gimple_ctypes.MemberExpr):
                         _names.append(_as_str(getattr(_ta, 'member', '')))
                     else:
                         _nm = _as_str(getattr(_ta, 'name', None) or '')

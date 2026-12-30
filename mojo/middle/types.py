@@ -4395,7 +4395,7 @@ def _cpp_lambda_ctype(lam):
     _star = []
     _kw = []
     _foreign_default_ctype = None
-    _foreign = getattr(globals(), '_FOREIGN_CALLABLES', {}) or {}
+    _foreign = _FOREIGN_CALLABLES
     for _p in params:
         _n = _p[0]
         _d = _p[1]
