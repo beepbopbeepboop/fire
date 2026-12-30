@@ -22938,6 +22938,8 @@ def _lower_struct_constructor(gen, struct_name: str,
                     _given.append(_fnm)
                     _ft = _sft[_fnm]
                     at, av = gen.lower_expr(arg)
+                    if _fnm == '_data' and struct_name in gen._list_subclass_structs:
+                        at, av = _list_subclass_init_copy(gen, at, av)
                     at, av = ginf.number_field_store(gen, struct_name, _fnm, at, av, arg)
                     gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
                     # BUG CODEGEN_fw_provenance_struct_fields: the constructor
@@ -23054,6 +23056,20 @@ def _lower_struct_constructor(gen, struct_name: str,
         gen._rt_void('mojo_register_listsub_owner',
                      [_lsub_reg_dw, _lsub_reg_dt])
     return ctype, t
+
+
+def _list_subclass_init_copy(gen, at: str, av: str) -> tuple:
+    """`Kind(other)` for a `list` subclass `Kind`: the new instance's backing
+    list is a COPY of `other`'s elements. `other` may itself be a list-subclass
+    instance, whose elements live in its `_data`; casting its struct pointer
+    to `MojoList *` read the type tag as the list header."""
+    ct = _as_str(at)
+    if ct.endswith(' *') and ct[:-2] in gen._list_subclass_structs:
+        ct = 'MojoList *'
+        av = gen._new_val(ct, f"{av}->_data")
+    if gimple_ctypes.TypeLattice.is_list(ct):
+        return ct, gen._rt_call(ct, 'mojo_list_copy', [av])
+    return at, av
 
 
 def _array_field_elem_ptr(gen, member_expr) -> tuple[str, str] | None:

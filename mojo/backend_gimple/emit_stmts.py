@@ -4030,8 +4030,9 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                                 _backed = True
                                 break
                             elif isinstance(_bft, str) and gimple_ctypes.TypeLattice.is_list(_bft):
-                                _blist = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
-                                elem_b = gen._elem_of(_blist) or gen._elem_types.get(_blist) or 'int64_t'
+                                _bpath = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
+                                elem_b = gen._elem_of(_bpath) or gen._elem_types.get(_bpath) or 'int64_t'
+                                _blist = gen._new_val('MojoList *', _bpath)
                                 suf_b = _list_store_suffix(gen, vtype, elem_b, v)
                                 idx64_b = gen._cast('int64_t', idx_v)
                                 ev_cast_b = gen._cast_for_list(vtype, v, suf_b)
@@ -4050,8 +4051,9 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                                     _backed = True
                                     break
                                 elif gimple_ctypes.TypeLattice.is_list(_bft):
-                                    _blist = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
-                                    elem_b = gen._elem_of(_blist) or gen._elem_types.get(_blist) or 'int64_t'
+                                    _bpath = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
+                                    elem_b = gen._elem_of(_bpath) or gen._elem_types.get(_bpath) or 'int64_t'
+                                    _blist = gen._new_val('MojoList *', _bpath)
                                     suf_b = _list_store_suffix(gen, vtype, elem_b, v)
                                     idx64_b = gen._cast('int64_t', idx_v)
                                     ev_cast_b = gen._cast_for_list(vtype, v, suf_b)

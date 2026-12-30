@@ -163,7 +163,59 @@ def main():
 main()
 '''
 
+SUPER_PROPERTY_THROUGH_AN_INHERITING_BASE = '''\
+class Base(list):
+    @property
+    def value(self):
+        return 'base:' + str(len(self))
+
+class Mid(Base):
+    pass
+
+class Leaf(Mid):
+    @property
+    def value(self):
+        if len(self) > 1:
+            return 'leaf'
+        return super().value
+
+def main():
+    a = Leaf()
+    a.append(1)
+    print(a.value)
+    a.append(2)
+    print(a.value)
+main()
+'''
+
+LIST_SUBCLASS_FROM_AN_INSTANCE = '''\
+class TL(list):
+    pass
+
+class Owner(TL):
+    def fix(self):
+        res = TL(self)
+        if res[0] == 1:
+            res[0] = 10
+        res[-1] = 20
+        return res[0] + res[-1]
+
+def main():
+    o = Owner()
+    o.append(1)
+    o.append(2)
+    print(o.fix())
+    print(o[0], o[1], len(o))
+    src = [3, 4]
+    c = TL(src)
+    c.append(5)
+    print(len(src), len(c))
+main()
+'''
+
 PROGRAMS = [
+    ('super-property-through-an-inheriting-base', SUPER_PROPERTY_THROUGH_AN_INHERITING_BASE),
+    ('list-subclass-from-an-instance', LIST_SUBCLASS_FROM_AN_INSTANCE),
     ('spread-into-varargs-method', SPREAD_INTO_VARARGS_METHOD),
     ('surplus-into-pack-before-kwargs', SURPLUS_INTO_PACK_BEFORE_KWARGS),
     ('spread-missing-arm', SPREAD_MISSING_ARM),
@@ -199,14 +251,14 @@ def run_one(name: str, source: str) -> bool:
 # `email.message` needs a box-keeping local copied into a `MojoBytes *` name
 # (`bpayload = payload`), a subclass field that stays the word its base holds
 # (`MIMEPart._payload`), and the spread arm above.
-HOST_MODULES = ['email.message']
+HOST_MODULES = ['email.message', 'email._header_value_parser']
 
 GIMPLE_COMPILE = r'''
 import os, subprocess, sys, sysconfig, tempfile
 sys.path.insert(0, sys.argv[1])
 import gimple_codegen
 path = os.path.join(sysconfig.get_paths()['stdlib'], *sys.argv[2].split('.')) + '.py'
-c_code = gimple_codegen.compile_to_gimple(open(path).read(), do_imports=False, filename=path)
+c_code = gimple_codegen.compile_to_gimple_with_cpp(open(path).read(), do_imports=False, filename=path)[0]
 unit = os.path.join(tempfile.mkdtemp(prefix='closure_mod_'), 'unit.c')
 open(unit, 'w').write(c_code)
 import build_config
