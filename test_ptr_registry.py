@@ -198,6 +198,19 @@ static void test_kinds_table(void) {
     for (int k = 0; k < M; k++) if (present[k]) { _kinds_forget(live[k]); present[k] = 0; nlive--; }
     assert(_reg_kinds.used == 0 && nlive == 0);
 
+    /* A copy of a list whose kinds buffer the row OWNS (any list built by
+     * appends) must not share it: freeing the source freed the buffer under
+     * the copy, and the self-built compiler read a `str` slot under whatever
+     * byte the allocator left there (a 'd' turned a module name into None,
+     * about one run in fourteen). */
+    MojoList *src = mojo_list_new();
+    mojo_list_append_str_kinded(src, "dataclasses");
+    MojoList *dst = mojo_list_copy(src);
+    assert(mojo_list_get_kinds(dst) != mojo_list_get_kinds(src));
+    mojo_list_free(src);
+    assert(mojo_list_slot_kind(dst, 0) == 'p');
+    mojo_list_free(dst);
+
     /* The delete, forced. The home function is a multiplicative hash, so two
      * real heap lists no longer collide by construction (that WAS the bug:
      * a bare `addr & mask` put every row in one cluster because malloc handed

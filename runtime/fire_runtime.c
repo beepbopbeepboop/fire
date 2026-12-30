@@ -3182,8 +3182,21 @@ void mojo_list_inherit_kinds(MojoList *dst, MojoList *src)
     /* An all-int source has no row (see the row invariant), and `set_kinds`
      * with no description clears dst's, so dst describes its slots as src
      * does either way. */
-    mojo_list_set_kinds(dst, mojo_list_get_kinds(src));
     _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
+    if (sr && sr->kinds && sr->owned != 0) {
+        /* `src` frees its own buffer when it dies or grows, so `dst` takes a
+         * copy: sharing the pointer left `sorted(list(d))` reading freed
+         * memory once the temporary was released. Only a pooled string
+         * (owned == 0) may be shared. */
+        char *copy = strdup(sr->kinds);
+        mojo_list_set_kinds(dst, copy);
+        _KindRow *dr = _kinds_row((uint64_t)(uintptr_t)dst);
+        if (dr && dr->kinds == copy) dr->owned = 1;
+        else free(copy);
+    } else {
+        mojo_list_set_kinds(dst, mojo_list_get_kinds(src));
+    }
+    sr = _kinds_row((uint64_t)(uintptr_t)src);
     if (sr && sr->repr_fn) mojo_list_set_elem_repr(dst, (void *)sr->repr_fn);
     /* A source that describes its slots (a kinds row or an element repr) must
      * not leave the destination's repr standing in for them. That repr came
@@ -4249,8 +4262,9 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
         *(int64_t *)nb = ncap;
         buf = nb + 8;
         const char *old = (!fresh && r->kinds) ? r->kinds : NULL;
+        int64_t old_len = old ? (int64_t)strlen(old) : 0;
         for (int64_t i = 0; i < n; i++)
-            buf[i] = (old && old[i]) ? old[i]
+            buf[i] = i < old_len ? old[i]
                                      : _slot_kind_derive(l->data[i], prior);
         if (!fresh && r->kinds && r->owned != 0) free(r->kinds);
     }
@@ -25372,7 +25386,7 @@ void mojo_list_reverse(MojoList *l) {
         int64_t n = l->len;
         char *rk = (char *)malloc((size_t)n + 1);
         if (rk) {
-            for (int64_t i = 0; i < n; i++) rk[i] = k[n - 1 - i];
+            for (int64_t i = 0; i < n; i++) rk[i] = mojo_list_slot_kind(l, n - 1 - i);
             rk[n] = '\0';
             mojo_list_set_kinds(l, rk);
         }
@@ -29645,7 +29659,7 @@ MojoList *mojo_list_reversed(MojoList *l) {
     if (k) {
         int64_t n = mojo_list_len(l);
         char *rk = (char *)malloc((size_t)n + 1);
-        for (int64_t i = 0; i < n; i++) rk[i] = k[n - 1 - i];
+        for (int64_t i = 0; i < n; i++) rk[i] = mojo_list_slot_kind(l, n - 1 - i);
         rk[n] = '\0';
         mojo_list_set_kinds(l, rk);
     }
