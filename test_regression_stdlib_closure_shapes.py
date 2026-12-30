@@ -249,7 +249,35 @@ async def run2():
 asyncio.run(run2())
 '''
 
+SUBCLASS_RETYPES_AN_INHERITED_WORD_FIELD = '''\
+class M:
+    def __init__(self):
+        self._payload = None
+    def set_payload(self, p):
+        self._payload = p
+    def get(self):
+        return self._payload
+
+class S(M):
+    def clear(self):
+        self._payload = []
+
+def main():
+    a = S()
+    a.set_payload('x')
+    print(a.get())
+    a.set_payload(b'yz')
+    print(a.get())
+    a.clear()
+    print(a.get())
+    m = M()
+    m.set_payload(3)
+    print(m.get())
+main()
+'''
+
 PROGRAMS = [
+    ('subclass-retypes-an-inherited-word-field', SUBCLASS_RETYPES_AN_INHERITED_WORD_FIELD),
     ('coroutine-keyword-hole-takes-its-default', COROUTINE_KEYWORD_HOLE),
     ('super-property-through-an-inheriting-base', SUPER_PROPERTY_THROUGH_AN_INHERITING_BASE),
     ('list-subclass-from-an-instance', LIST_SUBCLASS_FROM_AN_INSTANCE),
