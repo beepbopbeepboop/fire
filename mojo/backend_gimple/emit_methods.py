@@ -15131,7 +15131,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     if _mrt:
         _mret_api = _mrt.get((struct_name, method))
     _mret_call_word = False
-    if _mret_api is not None:
+    if _mret_api is not None and ret_type != 'MojoGenerator *':
         ret_type = 'MojoGenerator *'
         # The callee's emitted signature is a WORD — its body ends in
         # `mojo_gen_note_a3(...)`, which returns the handle as an `int64_t` —
