@@ -13027,6 +13027,19 @@ def _cpp_copy_keep_attrs(node, changes: dict):
     return new
 
 
+def _cpp_subtree_fields(node) -> list:
+    """The fields of `node` holding a node or a list/tuple: the only ones a rewrite walk
+    visits. A scalar field is left as `copy.copy` carried it: compiled, an int or None sent
+    through a walk and a dict comes back boxed, and `setattr` stores the box as the value
+    (`IntLiteral(0).value` then read as None)."""
+    out: list = []
+    for f in _cpp_field_names(node):
+        v = getattr(node, f)
+        if isinstance(v, list) or isinstance(v, tuple) or len(_cpp_field_names(v)) > 0:
+            out.append(f)
+    return out
+
+
 def _cpp_dirent_rewrite(node, handles: set):
     """A copy of `node` with every use of a `DirEntry` handle in `handles`
     replaced by its runtime call: `entry.name` / `entry.path`, and
@@ -13042,7 +13055,7 @@ def _cpp_dirent_rewrite(node, handles: set):
         return node
     new = _cpp_copy_keep_attrs(node, {
         f: _cpp_dirent_rewrite(getattr(node, f), handles)
-        for f in _cpp_field_names(node)})
+        for f in _cpp_subtree_fields(node)})
     if (isinstance(new, G.MemberExpr) and isinstance(new.obj, G.IdentExpr)
             and new.obj.name in handles and new.member in ('name', 'path')):
         return G.CallExpr(func=G.IdentExpr(name='mojo_dirent_' + new.member),
@@ -13117,7 +13130,7 @@ def _cpp_lower_os_path_aliases(node, aliases: dict):
         return node
     new = _cpp_copy_keep_attrs(node, {
         f: _cpp_lower_os_path_aliases(getattr(node, f), aliases)
-        for f in _cpp_field_names(node)})
+        for f in _cpp_subtree_fields(node)})
     if (isinstance(new, G.CallExpr) and isinstance(new.func, G.IdentExpr)
             and new.func.name in aliases):
         return G.CallExpr(
@@ -13208,7 +13221,7 @@ def _cpp_lower_posix_idioms(gen, node, handles=None):
         return node
     new = _cpp_copy_keep_attrs(node, {
         f: _cpp_lower_posix_idioms(gen, getattr(node, f), handles)
-        for f in _cpp_field_names(node)})
+        for f in _cpp_subtree_fields(node)})
     if (isinstance(new, G.ForStmt) and isinstance(new.iterable, G.SliceExpr)
             and new.iterable.step is not None
             and isinstance(new.iterable.obj, G.IdentExpr)):
@@ -13421,7 +13434,7 @@ def _cpp_lower_scandir_withs(gen, node):
         return node
     return _cpp_copy_keep_attrs(node, {
         f: _cpp_lower_scandir_withs(gen, getattr(node, f))
-        for f in _cpp_field_names(node)})
+        for f in _cpp_subtree_fields(node)})
 
 
 def _cpp_async_protocol_table(async_api, method: str):
