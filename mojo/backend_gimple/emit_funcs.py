@@ -5728,7 +5728,9 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     # yields as the lowered value (so `_gen_for_iter`/`next` lookups
     # find it). See bugs/CODEGEN_compiled_generator_not_first_class_
     # value.md.
-    _pg_apis = gen._param_generator_api.get(node.name, {})
+    # Annotated: a `.get` on an unannotated mapping read off the (untyped) `gen` dispatched
+    # as an arbitrary object method compiled, so no parameter ever got its generator api.
+    _pg_apis: dict = gen._param_generator_api.get(node.name, {})
     for _pp, _pt in node.params:
         _pb = _pp.lstrip('*')
         if _pp.startswith('*'):
