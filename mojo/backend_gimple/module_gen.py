@@ -26938,6 +26938,8 @@ def _gmp_record_local_defs(self, stmts: list) -> None:
 def gen_module_impl(self, stmts: list):
     from mojo.middle.out_result import lower_pointer_out_results
     lower_pointer_out_results(stmts)
+    from mojo.middle.writable_defaults import synthesize_writable_defaults
+    synthesize_writable_defaults(stmts)
     self._stmts = stmts
     self._current_module_stmts = stmts
     # Accumulate cross-module class-attribute rebinds: a `<Cls>.<attr> = ...`

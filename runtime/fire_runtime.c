@@ -34616,6 +34616,35 @@ void mojo_fmt_repr_float(char *tname, int64_t v, int64_t writer) {
     int_write(writer, ")");
 }
 
+/* A `Float32` is shown with the fewest digits that read back as the same
+ * `float`, not the digits of its widened double. */
+char *mojo_repr_float32(float f) {
+    char b[32];
+    for (int digits = 1; digits <= 9; digits++) {
+        snprintf(b, sizeof b, "%.*g", digits, (double)f);
+        if (strtof(b, NULL) == f) break;
+    }
+    return mojo_repr_float(strtod(b, NULL));
+}
+
+char *mojo_str_from_uint(uint64_t v) {
+    char b[24];
+    snprintf(b, sizeof b, "%llu", (unsigned long long)v);
+    return strdup(b);
+}
+
+void mojo_fmt_str_float32(char *tname, int64_t v, int64_t writer) {
+    (void)tname;
+    int_write(writer, mojo_repr_float32((float)mojo_fmt_double_arg(v)));
+}
+
+void mojo_fmt_repr_float32(char *tname, int64_t v, int64_t writer) {
+    int_write(writer, tname);
+    int_write(writer, "(");
+    int_write(writer, mojo_repr_float32((float)mojo_fmt_double_arg(v)));
+    int_write(writer, ")");
+}
+
 static void mojo_fmt_write_uint(int64_t v, int64_t writer) {
     char b[24];
     snprintf(b, sizeof b, "%llu", (unsigned long long)v);
@@ -34654,6 +34683,43 @@ void mojo_fmt_unsupported(char *tname, int64_t v, int64_t writer) {
     int_write(writer, "<");
     int_write(writer, tname);
     int_write(writer, ": formatting unavailable in compiled mode>");
+}
+
+typedef struct MojoStrWriter {
+    FILE *f;
+    char *buf;
+    size_t sz;
+    struct MojoStrWriter *next;
+} MojoStrWriter;
+
+/* Writers nest (a `write_to` that fills a String of its own), so the open ones
+ * are a stack searched by stream. */
+static __thread MojoStrWriter *mojo_strwriters;
+
+int64_t mojo_strwriter_open(void) {
+    MojoStrWriter *w = calloc(1, sizeof *w);
+    if (!w) return 0;
+    w->f = open_memstream(&w->buf, &w->sz);
+    if (!w->f) {
+        free(w);
+        return 0;
+    }
+    w->next = mojo_strwriters;
+    mojo_strwriters = w;
+    return (int64_t)(intptr_t)w->f;
+}
+
+char *mojo_strwriter_close(int64_t writer) {
+    for (MojoStrWriter **link = &mojo_strwriters; *link; link = &(*link)->next) {
+        MojoStrWriter *w = *link;
+        if ((int64_t)(intptr_t)w->f != writer) continue;
+        *link = w->next;
+        fclose(w->f);
+        char *text = w->buf ? w->buf : strdup("");
+        free(w);
+        return text;
+    }
+    return strdup("");
 }
 
 /* Render a struct value through its `write_to`/`write_repr_to` method by

@@ -7277,9 +7277,42 @@ def _lmc_module_handle_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[st
     return 'int64_t', _res
 
 
+def _lmc_string_writer(gen, node: gimple_ctypes.CallExpr):
+    """A `String` used as a `Writer`: `s.write(a, b)`, and `x.write_to(s)` /
+    `x.write_repr_to(s)`. A compiled String is an immutable `char *`, so the
+    write is an append to the variable or field holding it. None otherwise."""
+    from mojo.backend_gimple import emit_calls as gcalls
+    func = node.func
+    method = _as_str(func.member)
+    if method == 'write' or method == 'write_string':
+        if not node.args or node.kwargs or not gcalls.is_string_writer_arg(gen, func.obj):
+            return None
+        value = func.obj
+        for arg in node.args:
+            text = gimple_ctypes.CallExpr(
+                func=gimple_ctypes.IdentExpr(name='str'), args=[arg], line=node.line)
+            value = gimple_ctypes.BinaryOp(op='+', left=value, right=text)
+        gen._gen_stmt_AssignStmt(gimple_ctypes.AssignStmt(
+            target=func.obj, value=value, line=node.line))
+        return _mutator_none_value(gen)
+    if method != 'write_to' and method != 'write_repr_to':
+        return None
+    if len(node.args) != 1 or node.kwargs or not gcalls.is_string_writer_arg(gen, node.args[0]):
+        return None
+    word = gcalls.open_string_writer(gen)
+    gen.lower_expr(gimple_ctypes.CallExpr(
+        func=func, args=[gimple_ctypes.IdentExpr(name=word)], line=node.line))
+    gcalls.close_string_writer(gen, node.args[0], word)
+    return _mutator_none_value(gen)
+
+
 def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = False) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
+
+    _sw = _lmc_string_writer(gen, node)
+    if _sw is not None:
+        return _sw
 
     # `p.value()` on a parameter DECLARED `Optional[...]` and carried as one
     # word: an Optional is erased to its payload, so this is the identity.

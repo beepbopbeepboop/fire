@@ -5791,7 +5791,15 @@ test('linked-list-format', [PY, 'test_linked_list_format.py'], mem='tiny',
      extra=['test_linked_list_format.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='link-mode LinkedList print/repr/str output')
-test('uint64-wide-literals', [PY, 'test_uint64_wide_literals.py'], mem='tiny',
+test('writable-reflective', [PY, 'test_writable_reflective.py'], mem='tiny',
+     extra=['test_writable_reflective.py', 'exec_budget.py',
+            'driver.py', 'gimple_codegen.py', 'mojo/middle/writable_defaults.py'],
+     desc='reflective default write_to/write_repr_to and Float32 elements')
+test('string-writer', [PY, 'test_string_writer.py'], mem='tiny',
+     extra=['test_string_writer.py', 'exec_budget.py',
+            'driver.py', 'gimple_codegen.py'],
+     desc='a String used as a Writer')
+test('uint64-wide-literals', 'writable-reflective', 'string-writer', [PY, 'test_uint64_wide_literals.py'], mem='tiny',
      extra=['test_uint64_wide_literals.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='UInt64 literals above Int64.MAX and unsigned //')

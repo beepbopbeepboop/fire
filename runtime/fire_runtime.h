@@ -3405,12 +3405,20 @@ char *mojo_cstr_str_or_none(char *s);
 char *mojo_ascii_escape(char *s);
 char *mojo_repr_obj(int64_t addr);
 char *mojo_repr_from_method(void *method, void *obj);
+/* A `String` used as a `Writer`: a writer word backed by memory, and the text
+ * written to it (which closes it). */
+int64_t mojo_strwriter_open(void);
+char *mojo_strwriter_close(int64_t writer);
 void mojo_write_sequence_to(int64_t writer, void *element_fn, char *start,
                             char *end, char *sep);
 void mojo_fmt_str_int(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_repr_int(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_str_float(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_repr_float(char *tname, int64_t v, int64_t writer);
+char *mojo_repr_float32(float f);
+char *mojo_str_from_uint(uint64_t v);
+void mojo_fmt_str_float32(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_repr_float32(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_str_uint(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_repr_uint(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_str_bool(char *tname, int64_t v, int64_t writer);
