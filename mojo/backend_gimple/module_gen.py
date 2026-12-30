@@ -7759,7 +7759,7 @@ def _gmi_refuse_scalar_decorator_rebind(self, stmts: list, scope: dict) -> None:
             _gmi_check_scalar_rebind(self, _rd_fn, _rd_dec, _rd_target, scope, stmts)
 
 
-def _gmi_check_scalar_rebind(self, _rd_fn, _rd_dec, _rd_target: FunctionDef, scope: dict, stmts: list) -> None:
+def _gmi_check_scalar_rebind(self, _rd_fn, _rd_dec, _rd_target, scope: dict, stmts: list) -> None:
     """Refuse `_rd_fn` if its decorator `_rd_dec`, whose def is `_rd_target`,
     returns a scalar. Shared by the same-module check and the imported one,
     so both spellings get one verdict.

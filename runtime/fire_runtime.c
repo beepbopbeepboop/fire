@@ -1060,39 +1060,17 @@ char *_mojo_exc_msg = NULL;
 void mojo_exc_msg_set(char *msg) { _mojo_exc_msg = (char *)msg; }
 char *mojo_exc_msg_get(void) { return _mojo_exc_msg ? _mojo_exc_msg : ""; }
 
-#define MOJO_EXC_TEXT_MAGIC 0x4d4a455854455854LL  /* "MJEXTEXT" */
-/* `inst` is the field-bearing instance a block was bound from (mojo_exc_obj_or_msg), else NULL. */
-typedef struct { int64_t magic; int64_t type; MojoList *args; void *inst; } _MojoExcTextHdr;
-/* The membership check for exception-text blocks lives with the other pointer
- * registries, after _PtrReg; these forward declarations let the constructors
- * and readers above it share the one check. */
-static void _mojo_exc_text_register(char *text);
-static void _mojo_exc_text_unregister(char *text);
-static _MojoExcTextHdr *_mojo_exc_text_hdr(int64_t w);
-
 /* Exception object slot (for typed exceptions) */
 void *_mojo_exc_obj = NULL;
-/* Raising a bound text block restores the instance it stands for, so a typed handler reads fields. */
-void mojo_exc_obj_set(void *obj) {
-    _MojoExcTextHdr *h = _mojo_exc_text_hdr((int64_t)(uintptr_t)obj);
-    _mojo_exc_obj = h && h->inst ? h->inst : obj;
-}
+void mojo_exc_obj_set(void *obj) { _mojo_exc_obj = obj; }
 void *mojo_exc_obj_get(void) { return _mojo_exc_obj; }
 /* What `except Exception as e` binds as its text. An exception class with
  * fields is raised as the instance (a typed handler reads it); read as a
- * string that is its raw header bytes, so the text is the recorded message, in an
- * exception-text block: `e` stored and raised later (`errs.append(e)` ...
- * `raise errs[0]`) then still names its class, where a bare message re-raised
- * whatever exception had been raised last. */
+ * string that is its raw header bytes, so the text is the recorded message. */
 void *mojo_exc_obj_or_msg(void) {
-    if (!_mojo_exc_obj || !mojo_is_struct_instance((int64_t)(intptr_t)_mojo_exc_obj))
-        return _mojo_exc_obj;
-    MojoList *args = mojo_list_new();
-    char *msg = mojo_exc_msg_get();
-    if (*msg) mojo_list_append_str(args, mojo_str_dup_registered(msg));
-    char *text = mojo_exc_text_new(mojo_exc_type_get(), msg, args);
-    _mojo_exc_text_hdr((int64_t)(uintptr_t)text)->inst = _mojo_exc_obj;
-    return text;
+    if (_mojo_exc_obj && mojo_is_struct_instance((int64_t)(intptr_t)_mojo_exc_obj))
+        return mojo_exc_msg_get();
+    return _mojo_exc_obj;
 }
 
 /* The type tag of an exception raised WITHOUT a message (`raise StopIteration`,
@@ -1133,6 +1111,14 @@ MojoExc *mojo_exc_new(int64_t type, char *msg, MojoList *args) {
  * text, so `e.args` is recoverable from the same pointer and no consumer has to
  * know there is anything more than a string. (Binding the bare `MojoExc *`
  * instead made every `str(e)` print the struct's first bytes.) */
+#define MOJO_EXC_TEXT_MAGIC 0x4d4a455854455854LL  /* "MJEXTEXT" */
+typedef struct { int64_t magic; int64_t type; MojoList *args; } _MojoExcTextHdr;
+/* The membership check for exception-text blocks lives with the other pointer
+ * registries, after _PtrReg; these forward declarations let the constructors
+ * and readers above it share the one check. */
+static void _mojo_exc_text_register(char *text);
+static void _mojo_exc_text_unregister(char *text);
+static _MojoExcTextHdr *_mojo_exc_text_hdr(int64_t w);
 
 char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     size_t n = msg ? strlen(msg) : 0;
@@ -1142,7 +1128,6 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     h->magic = MOJO_EXC_TEXT_MAGIC;
     h->type = type;
     h->args = args;
-    h->inst = NULL;
     /* `BaseException.args` is a tuple in CPython, so the stored list carries the
      * tuple marker: `print(e.args)` spells it `('msg',)`, and a mutating call on
      * it is refused like any tuple's. The raise site has finished appending. */
@@ -16319,11 +16304,6 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
          * (`mojo_box_word` keeps it): a container of ids holds the BOX word,
          * so ask for that first and only then for the value inside. */
         if (nbx->kind == 'i') {
-            /* A dict keyed by ids holds the token itself (`_kw_kind`). */
-            if ((mojo_is_registered_dict(container)
-                 || _dictsub_is_subclass_word(container))
-                && mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle))
-                return 1;
             if (mojo_is_registered_list(container)
                 && mojo_list_contains_int((MojoList *)(intptr_t)container, needle))
                 return 1;

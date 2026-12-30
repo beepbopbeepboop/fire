@@ -2783,15 +2783,11 @@ def eval_const_bool_state(node, bindings: dict, call_hook=None,
     if _state != CONST_UNKNOWN:
         return _state
     # The same fallback `eval_const_bool` has: `eval_const_int` folds what
-    # `eval_const` does not (calls, via the backend's hook). Read through
-    # `_eci`'s flag, not `eval_const_int`'s None: compiled, a folded 0 and
-    # None are one word, so `if 0:` answered UNKNOWN here and the self-hosted
-    # compiler emitted the dead arm (with its nested defs) that CPython drops.
-    st: list = [0]
-    result: int = _eci(node, bindings, call_hook, conforms_to_pred, st, 0, 0)
-    if st[0] == 0:
-        return CONST_UNKNOWN
-    return CONST_TRUE if result != 0 else CONST_FALSE
+    # `eval_const` does not (calls, via the backend's hook).
+    result = eval_const_int(node, bindings, call_hook, conforms_to_pred)
+    if isinstance(result, (bool, int)):
+        return CONST_TRUE if result else CONST_FALSE
+    return CONST_UNKNOWN
 
 
 def branch_condition_state(condition, bindings: dict) -> int:

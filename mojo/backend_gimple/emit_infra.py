@@ -838,7 +838,7 @@ def _reset_func(gen, body: list = None, params: list = None,
     for _gek in gen._global_elem_types:
         _gek_s = _as_str(_gek)
         if _gek_s not in _reset_locally_bound:
-            _elem_put(gen, _gek_s, _elem_name(gen._global_elem_types[_gek]))
+            _elem_put(gen, _gek_s, _as_str(gen._global_elem_types[_gek]))
     gen._nested_elem_types: dict[str, str] = {}
     # locals whose PythonObject box holds a double LITERAL's bits (part 4,
     # further, test_python_object): `var py_float = PythonObject(0.123...)`

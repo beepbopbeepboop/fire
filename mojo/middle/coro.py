@@ -1067,18 +1067,12 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             # (T3 `static_env.for ek=` empty, funcs_24/flow_30).
             if lk:
                 if isinstance(lk, tuple):
-                    # The element kind is read back from the display's own
-                    # element, not as `lk[1]`: compiled, the pair's second slot
-                    # reads as a string whatever it holds, so a display of
-                    # lists (`for p in (("a", "b"), ("d",)): yield p`) left
-                    # `p` untyped and the value slot int64_t. A pair means the
-                    # typed elements all agree, so the first one answers.
-                    if isinstance(it, (N.ListExpr, N.TupleExpr)):
-                        for _el in it.elements:
-                            _ek = _literal_kind(_el)
-                            if _ek:
-                                ek = _ek
-                                break
+                    # Through a list-typed name: `lk` is typed `char *` by
+                    # `_literal_kind`'s annotation, so `lk[1]` read the second
+                    # BYTE of the pair, and `for nm in ("e",)` gave `nm` a
+                    # garbage kind (a KeyError self-hosted).
+                    _pair: list = lk
+                    ek = _pair[1]
                 elif _cm_as_str(lk) == 'p':
                     ek = 'p'          # `for c in 'ab':` -- characters are strings
         if isinstance(ek, str):
@@ -9931,9 +9925,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
     def _has_nested_gen(_fn):
         return bool(_collect_scoped_inner_gens(_fn.body))
 
-    # `str` annotated: compiled, an unannotated name was looked up in `bases` as a WORD, by
-    # pointer, so no subclass was ever found and inherited methods got no copy.
-    def _descendants(_base_name: str, _above: list):
+    def _descendants(_base_name, _above):
         out = []
         for _sd in _structs.values():
             # `_above`: two classes of one name can make the by-name base graph
