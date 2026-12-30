@@ -12,6 +12,7 @@ the C/GIMPLE emission stack — same constraint as `mojo.middle.closures`.
 from __future__ import annotations
 
 from fire_compiler import (
+    _ast_field_names,
     AssignStmt, AugAssignStmt, Comprehension, ComptimeForStmt,
     ComptimeIfStmt, DelStmt, ForStmt, FunctionDef, GlobalStmt,
     NonlocalStmt,
@@ -354,7 +355,7 @@ def _lbn_compr_targets(bound: set, expr) -> None:
             _lbn_compr_targets(bound, _elt)
         return
     if hasattr(expr, "__dataclass_fields__"):
-        for fname in expr.__dataclass_fields__:
+        for fname in _ast_field_names(expr):
             if fname in ("line", "col"):
                 continue
             val = getattr(expr, fname, None)

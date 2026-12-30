@@ -38,7 +38,7 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import target_slots
+from fire_compiler import target_slots, _ast_field_names
 import mojo.middle.types as gimple_ctypes
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -4287,23 +4287,13 @@ def _cpp_rename_ident_container(v, old: str, new: str):
 def _cpp_field_names(node) -> list:
     """The dataclass field names of `node`'s type, in declaration order.
 
-    This is the AST-rewrite walks' replacement for
-    `dataclasses.fields(type(node))` inside this module. The compiler's own
-    source is part of `bootstrap-stage1-transitive`'s closure, and CPython's
-    `dataclasses` is a module the GIMPLE path cannot lower: a
-    `from dataclasses import fields as _dc_fields` alias became a weak
-    unavailable-in-compiled-mode stub (`_dc_fields`) returning 0, so every
-    rewrite walk here saw an EMPTY field list in the self-hosted compiler —
-    silently skipping the field it was supposed to copy (and leaving that
-    stub in the dumped `.ci`, which the closure job counts).
-
-    `__dataclass_fields__` is the ordered mapping `dataclasses.fields` reads,
-    and these callers' own guards already use it. Every node class here is a
-    `fire_compiler` dataclass whose mapping is exactly `fields()`'s projection
-    — none declares a `ClassVar`/`InitVar` pseudo-field, the only entries
-    `fields()` filters out — so the two answer identically.
+    The AST-rewrite walks' replacement for `dataclasses.fields(type(node))` inside this module. It
+    answers through `fire_compiler._ast_field_names`: reading `type(node).__dataclass_fields__`
+    compiled yields an EMPTY mapping for an AST node, so every rewrite walk here saw no fields in
+    the self-built compiler and silently changed nothing (a comprehension's loop variable kept its
+    source name, which no local declares).
     """
-    return list(getattr(type(node), "__dataclass_fields__", {}) or {})
+    return _ast_field_names(node)
 
 
 def _cpp_rename_ident(node, old: str, new: str):
@@ -4323,7 +4313,7 @@ def _cpp_rename_ident(node, old: str, new: str):
                 if node.name == old else node)
     if getattr(type(node), "__dataclass_fields__", None) is not None and not isinstance(node, type):
         changes = {}
-        for fname in getattr(type(node), "__dataclass_fields__", {}):
+        for fname in _cpp_field_names(node):
             if fname in ("line", "col"):
                 continue
             v = getattr(node, fname)
@@ -4331,9 +4321,7 @@ def _cpp_rename_ident(node, old: str, new: str):
             if nv is not v:
                 changes[fname] = nv
         if changes:
-            kwargs = {f: changes.get(f, getattr(node, f))
-                      for f in _cpp_field_names(node)}
-            return type(node)(**kwargs)
+            return _cpp_copy_keep_attrs(node, changes)
         return node
     return node
 
@@ -13022,17 +13010,13 @@ def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Inst
 
 
 def _cpp_copy_keep_attrs(node, changes: dict):
-    """Copy node with changes, carrying over attributes outside dataclass fields."""
-    field_names = _cpp_field_names(node)
-    kwargs = {f: changes.get(f, getattr(node, f)) for f in field_names}
-    new = type(node)(**kwargs)
-    names = set(field_names)
-    for k in getattr(node, "__dict__", {}):
-        if k not in names:
-            try:
-                setattr(new, k, getattr(node, k))
-            except Exception:
-                new.__dict__[k] = getattr(node, k)
+    """A shallow copy of `node` with the fields in `changes` replaced; attributes outside the
+    dataclass fields travel with the copy. `copy.copy` + `setattr` rather than
+    `type(node)(**kwargs)`: compiled, the latter is not a constructor call."""
+    new = copy.copy(node)
+    for f in _cpp_field_names(node):
+        if f in changes:
+            setattr(new, f, changes[f])
     return new
 
 
