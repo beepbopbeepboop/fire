@@ -544,6 +544,26 @@ def _ann_kind(ann) -> str | None:
     return None
 
 
+def _kind_spelling(v: object) -> str:
+    """A literal kind as one comparable string. Compiled, two equal kind pairs
+    are two tuple objects, which a set keeps apart."""
+    if isinstance(v, tuple):
+        return _cm_as_str(v[0]) + ':' + _kind_spelling(v[1])
+    return _cm_as_str(v)
+
+
+def _kind_pair_tag(v: object) -> str:
+    """The tag of a `(tag, inner)` kind pair ('list' / 'tuple'), else ''."""
+    if isinstance(v, tuple) and len(v) == 2:
+        return _cm_as_str(v[0])
+    return ''
+
+
+def _kind_pair_nests(v: object) -> bool:
+    """Whether a kind pair's inner kind is itself a pair."""
+    return isinstance(v[1], tuple)
+
+
 def _literal_kind(expr) -> str | None:
     """Kind of a bare literal expression, or ('list', elem_kind) for a list
     display of homogeneous literal elements. None when not a literal."""
@@ -575,17 +595,25 @@ def _literal_kind(expr) -> str | None:
         # and missed every string (measured 2026-12-13). `_yield_kind`
         # answers 'tuple' for a TupleExpr before ever reaching here, so a
         # yielded tuple keeps its tuple shape.
-        eks = {_literal_kind(e) for e in expr.elements}
-        eks.discard(None)
-        if len(eks) == 1:
-            k = list(eks)[0]
-            if isinstance(k, str):
+        k = None
+        spelled = ''
+        for e in expr.elements:
+            ek = _literal_kind(e)
+            if not ek:
+                continue
+            if spelled and _kind_spelling(ek) != spelled:
+                return None
+            spelled = _kind_spelling(ek)
+            k = ek
+        if k:
+            # The tuple test, never `isinstance(k, str)`, and the pair read
+            # through plain-word helpers: `k` is text-typed compiled.
+            if not isinstance(k, tuple):
                 return ('list', k)
             # A list of lists whose inner lists all hold ONE scalar kind
             # (`[[1, 2], [3, 4]]`): ('list', ('list', 'i')). One level only;
             # the backend's `_nested_elem_types` slot carries exactly one.
-            if (isinstance(k, tuple) and len(k) == 2 and k[0] == 'list'
-                    and isinstance(k[1], str)):
+            if _kind_pair_tag(k) == 'list' and not _kind_pair_nests(k):
                 return ('list', k)
     return None
 
@@ -1081,15 +1109,15 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
                                 break
                 elif _cm_as_str(lk) == 'p':
                     ek = 'p'          # `for c in 'ab':` -- characters are strings
-        if isinstance(ek, str):
-            env[tname] = ek
-        elif (isinstance(ek, tuple) and len(ek) == 2 and ek[0] == 'list'
-                and isinstance(ek[1], str)):
+        if not isinstance(ek, tuple):
+            if ek:
+                env[tname] = ek
+        elif _kind_pair_tag(ek) == 'list' and not _kind_pair_nests(ek):
             # An element of a list of lists IS a list: `for row in rows:`
             # binds `row` to ('list', <inner kind>), so the inner
             # `for cell in row:` (visited after this one) is typed too.
             env[tname] = ek
-        elif (isinstance(ek, tuple) and len(ek) == 2 and ek[0] == 'tuple'):
+        elif _kind_pair_tag(ek) == 'tuple':
             # `for item in <tuple-yielding sibling>():` binds the whole
             # tuple: ('tuple', <sibling slot kinds>) -- see the branch
             # that produced it above.
