@@ -544,7 +544,7 @@ def _ann_kind(ann) -> str | None:
     return None
 
 
-def _literal_kind(expr) -> str | None:
+def _literal_kind(expr) -> str | tuple | None:
     """Kind of a bare literal expression, or ('list', elem_kind) for a list
     display of homogeneous literal elements. None when not a literal."""
     if isinstance(expr, N.StringLiteral):
