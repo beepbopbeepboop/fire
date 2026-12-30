@@ -2431,14 +2431,21 @@ def test_a_program_is_refused_for_its_own_bodies(tmpdir):
 
 def test_an_import_cycle_refuses_only_the_edge_back(tmpdir):
     """2026-12-22.  `std.sys` and `std.memory` import each other.  A library is
-    linked to the ones built before it, so the edge back binds nothing, and the
-    refusal blamed `doc/ABI.md`'s export rule for a name the rule exports."""
+    linked to the ones built before it, so the edge back has no library, and the
+    refusal blamed `doc/ABI.md`'s export rule for a name the rule exports.  A
+    function of plain words is bound across it at load time
+    (`formal/back_edges.py`); one with an untyped parameter is not."""
     ping = ("from ponglib import pong\n\n"
             "def likely(n: Int) -> Int:\n    return n + 1\n\n"
             "def ping(n: Int) -> Int:\n    return pong(n) * 10\n")
     pong = {"ponglib.mojo": "from pinglib import likely\n\n"
             "def pong(n: Int) -> Int:\n    return n + 2\n\n"
             "def back(n: Int) -> Int:\n    return likely(n)\n"}
+    unbound = ping.replace("def likely(n: Int) -> Int:",
+                           "def likely(n) -> Int:")
+    program = ("from pinglib import ping\n"
+               "from ponglib import back\n\n"
+               "def main():\n    print(ping(3), back(4))\n")
     for arch in ARCHES:
         fresh_cas()
         run_pair_case(tmpdir, arch, "mm_cycle_uses", ping,
@@ -2447,11 +2454,12 @@ def test_an_import_cycle_refuses_only_the_edge_back(tmpdir):
                       "def main():\n    print(50, 5)\n", extra=pong,
                       libname="pinglib.mojo")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_cycle_back", ping,
-                             "from pinglib import ping\n"
-                             "from ponglib import back\n\n"
-                             "def main():\n    print(ping(3), back(4))\n", "",
-                             expect_ok=False, extra=pong,
+        run_pair_case(tmpdir, arch, "mm_cycle_bound", ping, program,
+                      "def main():\n    print(50, 5)\n", extra=pong,
+                      libname="pinglib.mojo")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_cycle_back", unbound, program,
+                             "", expect_ok=False, extra=pong,
                              libname="pinglib.mojo")
         check("`back` is used here" in text
               and "`pinglib` imports this module in its turn" in text

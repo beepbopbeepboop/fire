@@ -342,7 +342,8 @@ def build_macho_from_object(
             link_dylibs.append({
                 "install_name": d["install_name"],
                 "path": d.get("path"),
-                "symbols": d.get("symbols", set())
+                "symbols": d.get("symbols", set()),
+                "forward": d.get("forward", False),
             })
 
         # Import and call the system linker
@@ -456,7 +457,8 @@ def build_macho_dylib_from_object(
             link_dylibs.append({
                 "install_name": d["install_name"],
                 "path": d.get("path"),
-                "symbols": d.get("symbols", set())
+                "symbols": d.get("symbols", set()),
+                "forward": d.get("forward", False),
             })
 
         # Import and call the system linker

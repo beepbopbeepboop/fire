@@ -493,6 +493,17 @@ table above.
   hatch to libc / OS syscalls (e.g. `write`).
 - Functions are forward-declared so mutual recursion and cross-module calls work.
 
+  **Import cycles, formal path.** A library links the ones built before it, so
+  the edge back to a module further up the build has no library to link. A
+  function across it is bound at load time instead (`formal/back_edges.py`,
+  `-U` on the Mach-O link) when its parameters and result are plain words
+  (`Int`, `Bool`, a scalar, `String`) and it is concrete;
+  the program's link line carries both libraries. If the defining module turns
+  out to be compiled without it, the build denies the symbol and starts again,
+  so the caller is refused by name rather than failing to load. Any other
+  definition across a back edge (a type, a template, a frame-returning
+  function) is still not bound.
+
 ### The formal backend's receiver convention
 
 **Every method's receiver crosses a boundary by POINTER, on both formal

@@ -635,6 +635,78 @@ def test_import_cycle_terminates(tmpdir, _shared):
                       f"(afn(4) = bfn(4)+1); stderr: {err}")
 
 
+BACK_A = """\
+from b import twice, other
+
+
+def inc(x: Int) -> Int:
+    return x + 1
+
+
+def fa(x: Int) -> Int:
+    return twice(x) + 1
+"""
+
+BACK_B = """\
+from a import inc
+
+
+def twice(x: Int) -> Int:
+    return inc(x) * 2
+
+
+def other(x: Int) -> Int:
+    return x * 10
+"""
+
+
+def test_import_cycle_back_edge_is_bound(tmpdir, _shared):
+    """Both halves of a mutual import have their bodies, whichever is first."""
+    mains = {
+        "a_first": "from a import fa\nfrom b import twice\n",
+        "b_first": "from b import twice\nfrom a import fa\n",
+        "a_only": "from a import fa\n",
+    }
+    for tag, imports in mains.items():
+        root = os.path.join(tmpdir, tag)
+        os.makedirs(root)
+        body = "def main():\n    return fa(5)\n"
+        write_tree(root, {"a.mojo": BACK_A, "b.mojo": BACK_B,
+                          "prog.mojo": imports + body})
+        fresh_cas()
+        _result, out = build(root, "prog.aout")
+        code, err = run(out)
+        check(code == 13, f"{tag}: fa(5) returned {code}, expected 13; {err}")
+
+
+def test_import_cycle_back_edge_left_out_is_refused(tmpdir, _shared):
+    """A back-edge function its module cannot compile is refused where it is
+    used, and is not left for the loader to miss."""
+    broken = BACK_A.replace(
+        "    return x + 1\n",
+        "    return __mlir_op.`pop.external_call`[func=\"x\"](x)\n")
+    for tag, call, ok in (("unused", "other", True), ("used", "twice", False)):
+        root = os.path.join(tmpdir, "lost_" + tag)
+        os.makedirs(root)
+        write_tree(root, {
+            "a.mojo": broken + "\n\ndef uses(x: Int) -> Int:\n"
+                      f"    return {call}(x)\n",
+            "b.mojo": BACK_B,
+            "prog.mojo": "from a import uses\n"
+                         "def main():\n    return uses(5)\n"})
+        fresh_cas()
+        result, out = build(root, "prog.aout", expect_ok=ok)
+        if ok:
+            code, err = run(out)
+            check(code == 50, f"uses(5) returned {code}, expected 50; {err}")
+        else:
+            text = (result.stderr or "") + (result.stdout or "")
+            check(result.returncode != 0 and "`inc` is called" in text,
+                  f"expected a refusal naming `inc`: {text[-600:]}")
+            check(not os.path.isfile(out),
+                  "an executable that cannot load was left behind")
+
+
 def test_unresolvable_import_is_a_clean_error(tmpdir, _shared):
     root = os.path.join(tmpdir, "bad")
     os.makedirs(root)
@@ -6320,6 +6392,10 @@ TESTS = [
     ("dependencies are linked before dependents",
      test_dependencies_linked_first),
     ("a mutual import terminates and works", test_import_cycle_terminates),
+    ("a cycle's back edge is bound at load time",
+     test_import_cycle_back_edge_is_bound),
+    ("a back-edge function left out is refused",
+     test_import_cycle_back_edge_left_out_is_refused),
     ("an unresolvable import is a clean error",
      test_unresolvable_import_is_a_clean_error),
     ("a skipped source is named as skipped, not missing",

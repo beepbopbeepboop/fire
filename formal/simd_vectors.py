@@ -584,8 +584,15 @@ def lower(stmts: list, extra_structs: list, scalar_type_of) -> tuple:
     for owner, fn in ([(None, s) for s in list(unit.functions.values())]
                       + [(st.name, m) for st in list(unit.structs.values())
                          for m in list(st.methods or [])]):
-        if id(fn) not in dropped:
-            unit.lower(fn, owner)
+        if id(fn) not in dropped and not M.is_left_out(fn):
+            try:
+                unit.lower(fn, owner)
+            except CodegenError as refusal:
+                # Named, so an imported module is built without this one body
+                # (`uncompiled`) rather than refused whole.
+                refusal.definition = fn.name if owner is None \
+                    else M.method_function_name(owner, fn.name)
+                raise
     unit.check_dropped_names([(o, m) for o, m in templates if o])
     stmts[:] = [s for s in stmts if id(s) not in dropped]
     for st in unit.structs.values():
