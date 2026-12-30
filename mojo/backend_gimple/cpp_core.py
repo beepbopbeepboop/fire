@@ -647,16 +647,19 @@ def _cpp_variadic_call_args(gen, e, names, ptypes, defaults, arg_texts,
         ptypes = ptypes[1:]
     if not names or len(names) != len(ptypes):
         return None
-    star_i = None
-    kw_i = None
+    # -1 for "absent", never None: compiled, `_i not in (star_i, kw_i)` over a
+    # tuple holding a None did not find the other member, so every `**kw`
+    # callee was refused as omitting it (test_formal_library_modules.py).
+    star_i: int = -1
+    kw_i: int = -1
     for _i, _nm in enumerate(names):
         if _nm.startswith('**'):
-            if kw_i is None:
+            if kw_i < 0:
                 kw_i = _i
         elif _nm.startswith('*'):
-            if star_i is None:
+            if star_i < 0:
                 star_i = _i
-    if star_i is None and kw_i is None:
+    if star_i < 0 and kw_i < 0:
         return None
     _nodes = list(e.args)[first_arg_index:]
     _texts = [t.show() if isinstance(t, Ex) else t for t in arg_texts]
@@ -678,22 +681,22 @@ def _cpp_variadic_call_args(gen, e, names, ptypes, defaults, arg_texts,
     # slot (or, with no `*args`, before the `**kwargs` slot): a value landing
     # in the `**kwargs` slot itself would be silently overwritten by the
     # dict built for it below.
-    _n_before_star = (star_i if star_i is not None
-                      else (kw_i if kw_i is not None else len(names)))
-    if len(_pos_nodes) > _n_before_star and star_i is None:
+    _n_before_star = (star_i if star_i >= 0
+                      else (kw_i if kw_i >= 0 else len(names)))
+    if len(_pos_nodes) > _n_before_star and star_i < 0:
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             "too many positional arguments for a callee with no `*args` "
             "slot in a compiled generator/coroutine body")
     for _j in range(min(len(_pos_texts), _n_before_star)):
         _slots[_j] = _pos_texts[_j]
-    _tail_nodes = _pos_nodes[_n_before_star:] if star_i is not None else []
+    _tail_nodes = _pos_nodes[_n_before_star:] if star_i >= 0 else []
     _kw_items = []
     for _kn, _kv in (getattr(e, 'kwargs', None) or []):
         _kn_s = _as_str(_kn)
         if _kn_s in ('**', '*'):
             _spreads.append(_kv)
             continue
-        if _kn_s in names and names.index(_kn_s) not in (star_i, kw_i):
+        if _kn_s in names and names.index(_kn_s) != star_i and names.index(_kn_s) != kw_i:
             _ki = names.index(_kn_s)
             if _slots[_ki] is not None:
                 raise gimple_exprtypes._UnsupportedGeneratorShape(
@@ -703,7 +706,7 @@ def _cpp_variadic_call_args(gen, e, names, ptypes, defaults, arg_texts,
             _slots[_ki] = _cpp_call_arg_expr(gen, _kv).show()
         else:
             _kw_items.append((_kn_s, _kv))
-    if (_kw_items or _spreads) and kw_i is None:
+    if (_kw_items or _spreads) and kw_i < 0:
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             "call passes keyword arguments to a callee with no "
             "`**kwargs` slot in a compiled generator/coroutine body")
@@ -718,7 +721,7 @@ def _cpp_variadic_call_args(gen, e, names, ptypes, defaults, arg_texts,
         if isinstance(_de, (list, tuple)) and len(_de) >= 2:
             _dmap[_as_str(_de[0])] = _de[1]
     for _i in range(len(names)):
-        if _slots[_i] is None and _i not in (star_i, kw_i):
+        if _slots[_i] is None and _i != star_i and _i != kw_i:
             _dv = _dmap.get(names[_i])
             if _dv is None and defaults:
                 _dv = gimple_exprtypes._trailing_default_at(
@@ -730,13 +733,13 @@ def _cpp_variadic_call_args(gen, e, names, ptypes, defaults, arg_texts,
             _cat = _cpp_classattr_default_text(gen, _dv)
             _slots[_i] = (_cat if _cat is not None
                           else gen._default_expr_to_pair(_dv, cxx=True)[1])
-    if star_i is not None:
+    if star_i >= 0:
         _slots[star_i] = _cpp_async_star_list_expr(gen, _tail_nodes)
-    if kw_i is not None:
+    if kw_i >= 0:
         _slots[kw_i] = _cpp_async_kwargs_dict_expr(gen, _kw_items, _spreads)
     _out = []
     for _i, _txt in enumerate(_slots):
-        if _i in (star_i, kw_i):
+        if _i == star_i or _i == kw_i:
             _out.append(_txt)
             continue
         _pt = ptypes[_i]
@@ -4280,7 +4283,7 @@ def _cpp_rename_ident_container(v, old: str, new: str):
     if isinstance(v, tuple):
         nv = tuple(_cpp_rename_ident_container(x, old, new) for x in v)
         return nv if nv != v else v
-    if getattr(type(v), "__dataclass_fields__", None) is not None and not isinstance(v, type):
+    if _cpp_field_names(v) and not isinstance(v, type):
         return _cpp_rename_ident(v, old, new)
     return v
 
@@ -4297,6 +4300,9 @@ def _cpp_field_names(node) -> list:
     return _ast_field_names(node)
 
 
+# "Is this a node?" is `_cpp_field_names(x)` in every walk here, never
+# `getattr(type(x), "__dataclass_fields__", None) is None`: compiled, that is
+# True for most node classes, so the walks returned the subtree unchanged.
 def _cpp_rename_ident(node, old: str, new: str):
     """Deep-copy `node`, renaming every bare `IdentExpr(name=old)` inside
     it to `new`. Used by `_cpp_build_container_from_iterable` to give a
@@ -4312,7 +4318,7 @@ def _cpp_rename_ident(node, old: str, new: str):
     if isinstance(node, gimple_ctypes.IdentExpr):
         return (gimple_ctypes.IdentExpr(new, node.line, node.col)
                 if node.name == old else node)
-    if getattr(type(node), "__dataclass_fields__", None) is not None and not isinstance(node, type):
+    if _cpp_field_names(node) and not isinstance(node, type):
         changes = {}
         for fname in _cpp_field_names(node):
             if fname in ("line", "col"):
@@ -10161,7 +10167,7 @@ def _cpp_contains_yield(node) -> bool:
     the callers pass expression subtrees)."""
     if isinstance(node, (list, tuple)):
         return any(_cpp_contains_yield(x) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return False
     if isinstance(node, gimple_ctypes.YieldExpr):
         return True
@@ -10207,7 +10213,7 @@ def _cpp_rewrite_yields(gen, node, w: _YieldWalk, conditional: bool = False):
         return [_cpp_rewrite_yields(gen, x, w, conditional) for x in node]
     if isinstance(node, tuple):
         return tuple(_cpp_rewrite_yields(gen, x, w, conditional) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     if isinstance(node, gimple_ctypes.YieldExpr):
         value = (_cpp_rewrite_yields(gen, node.value, w, conditional)
@@ -13032,7 +13038,7 @@ def _cpp_dirent_rewrite(node, handles: set):
         return [_cpp_dirent_rewrite(x, handles) for x in node]
     if isinstance(node, tuple):
         return tuple(_cpp_dirent_rewrite(x, handles) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     new = _cpp_copy_keep_attrs(node, {
         f: _cpp_dirent_rewrite(getattr(node, f), handles)
@@ -13107,7 +13113,7 @@ def _cpp_lower_os_path_aliases(node, aliases: dict):
         return out
     if isinstance(node, tuple):
         return tuple(_cpp_lower_os_path_aliases(x, aliases) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     new = _cpp_copy_keep_attrs(node, {
         f: _cpp_lower_os_path_aliases(getattr(node, f), aliases)
@@ -13198,7 +13204,7 @@ def _cpp_lower_posix_idioms(gen, node, handles=None):
         return [_cpp_lower_posix_idioms(gen, x, handles) for x in node]
     if isinstance(node, tuple):
         return tuple(_cpp_lower_posix_idioms(gen, x, handles) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     new = _cpp_copy_keep_attrs(node, {
         f: _cpp_lower_posix_idioms(gen, getattr(node, f), handles)
@@ -13324,7 +13330,10 @@ def _cpp_drain_generator_args(gen, fn: gimple_ctypes.FunctionDef):
                 and e.func.name in ('sorted', 'list', 'tuple') and e.args
                 and gen._cpp_iterable_is_delegatable_generator_call(e.args[0]))
 
-    def drain(call, line):
+    # `call` is annotated: unannotated, the compiled compiler typed it `MojoList *`
+    # (from the `call.args` rebuild below) and `call.args[0]` raised "object is
+    # not subscriptable" (contextlib.py, freeze_modules.py).
+    def drain(call: gimple_ctypes.CallExpr, line):
         counter[0] += 1
         acc = f'__dg_acc{counter[0]}'
         x = f'__dg_x{counter[0]}'
@@ -13408,7 +13417,7 @@ def _cpp_lower_scandir_withs(gen, node):
         return out
     if isinstance(node, tuple):
         return tuple(_cpp_lower_scandir_withs(gen, x) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     return _cpp_copy_keep_attrs(node, {
         f: _cpp_lower_scandir_withs(gen, getattr(node, f))
@@ -13619,7 +13628,7 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
                 "parameters the protocol call cannot bind")
         return ', '.join(_args)
 
-    def _protocol_await(api, exc_words):
+    def _protocol_await(api: dict, exc_words):
         """The `co_await` expression for one protocol call on the manager,
         against the single unit `api`. `exc_words` are the protocol's
         trailing arguments (none for `__aenter__`, the typ/value/tb words for
@@ -13660,17 +13669,17 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     _mg_hasexc = gen._cpp_fresh_name('_mg_ahasexc')
     _mg_exc_var = gen._cpp_fresh_name('_mg_e')
 
-    def _enter_arm(api, ind):
+    def _enter_arm(api: dict, ind):
         _call = _protocol_await(api, [])
         if alias_name:
             return [_cpp_assign_line(alias_name, f"({gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)})({_call})", ind)]
         return [_cpp_ir_line(ind, 'expr', f"(void)({_call})")]
 
-    def _exit_arm(api, ind):
+    def _exit_arm(api: dict, ind):
         return [_cpp_ir_line(ind, 'expr',
                              f"(void)({_protocol_await(api, ['0', '0', '0'])})")]
 
-    def _exit_arm_exc(api, ind):
+    def _exit_arm_exc(api: dict, ind):
         # The exception path's `__aexit__` (part13): receives the staged
         # exception's words (type tag / message-as-value / no traceback —
         # the same three words `_MojoCppExc` carries, which is what an
@@ -13695,7 +13704,10 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
             return _exit_arm_exc(aexit_api, ind)
         return _tag_dispatch(aexit_table, _exit_arm_exc, ind, '__aexit__')
 
-    def _tag_dispatch(table, arm, ind, proto):
+    # `table: dict` / `api: dict`: unannotated, the compiled compiler typed
+    # `table` a list (from `sorted(table)` + `table[_owner]`), so every arm got
+    # a zero `api` and `api['base']` raised KeyError (contextlib.py).
+    def _tag_dispatch(table: dict, arm, ind, proto):
         """`if`/`else if` over the manager's runtime class tag: the arm of the
         class that OWNS each candidate unit (table keys are the struct names of
         the `<Struct>.<method>` registrations, whose tags are

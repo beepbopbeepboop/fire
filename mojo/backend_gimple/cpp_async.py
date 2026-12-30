@@ -3653,7 +3653,10 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         _has_value_return = any(
             isinstance(n, gimple_ctypes.ReturnStmt) and n.value is not None
             for n in gimple_exprtypes._walk_own_body(fn.body))
-        if not _has_value_return and fn.return_type in (None, 'None'):
+        # Not `in (None, 'None')`: compiled, an absent annotation is the
+        # word 0, which that tuple's None member does not match.
+        _rt = fn.return_type
+        if not _has_value_return and (not _rt or gimple_ctypes._as_str(_rt) == 'None'):
             value_ctype = 'void'
             # A C++20 function is only actually TREATED as a coroutine
             # if its body syntactically contains at least one

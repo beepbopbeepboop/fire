@@ -544,24 +544,11 @@ def _ann_kind(ann) -> str | None:
     return None
 
 
-def _kind_spelling(v: object) -> str:
-    """A literal kind as one comparable string. Compiled, two equal kind pairs
-    are two tuple objects, which a set keeps apart."""
-    if isinstance(v, tuple):
-        return _cm_as_str(v[0]) + ':' + _kind_spelling(v[1])
-    return _cm_as_str(v)
-
-
 def _kind_pair_tag(v: object) -> str:
     """The tag of a `(tag, inner)` kind pair ('list' / 'tuple'), else ''."""
     if isinstance(v, tuple) and len(v) == 2:
         return _cm_as_str(v[0])
     return ''
-
-
-def _kind_pair_nests(v: object) -> bool:
-    """Whether a kind pair's inner kind is itself a pair."""
-    return isinstance(v[1], tuple)
 
 
 def _literal_kind(expr) -> str | None:
@@ -595,27 +582,48 @@ def _literal_kind(expr) -> str | None:
         # and missed every string (measured 2026-12-13). `_yield_kind`
         # answers 'tuple' for a TupleExpr before ever reaching here, so a
         # yielded tuple keeps its tuple shape.
-        k = None
-        spelled = ''
-        for e in expr.elements:
-            ek = _literal_kind(e)
-            if not ek:
-                continue
-            if spelled and _kind_spelling(ek) != spelled:
-                return None
-            spelled = _kind_spelling(ek)
-            k = ek
-        if k:
-            # The tuple test, never `isinstance(k, str)`, and the pair read
-            # through plain-word helpers: `k` is text-typed compiled.
-            if not isinstance(k, tuple):
-                return ('list', k)
-            # A list of lists whose inner lists all hold ONE scalar kind
-            # (`[[1, 2], [3, 4]]`): ('list', ('list', 'i')). One level only;
-            # the backend's `_nested_elem_types` slot carries exactly one.
-            if _kind_pair_tag(k) == 'list' and not _kind_pair_nests(k):
-                return ('list', k)
+        k = _display_elem_kind(expr)
+        if not k:
+            return None
+        # A list of lists whose inner lists all hold ONE scalar kind
+        # (`[[1, 2], [3, 4]]`): ('list', ('list', 'i')). One level only;
+        # the backend's `_nested_elem_types` slot carries exactly one.
+        if k.startswith('['):
+            return ('list', ('list', k[1:]))
+        return ('list', k)
     return None
+
+
+def _display_elem_kind(expr) -> str:
+    """The one element kind of a list or tuple display, spelled as a string:
+    a scalar kind, `[<kind>` when every typed element is itself a display of
+    that scalar kind, or '' when no element is typed, the typed ones disagree,
+    or they nest deeper than the one supported level.
+
+    Strings, not the `('list', kind)` pairs: compiled, a set of tuples keeps
+    one entry per OBJECT, so two equal inner lists never merged and
+    `for x in (['a'], ['b']): yield x` typed `x` differently in the self-built
+    compiler; a pair's second slot also cannot be type-tested there."""
+    scalars: set = set()
+    inners: set = set()
+    for e in expr.elements:
+        if isinstance(e, (N.ListExpr, N.TupleExpr)):
+            ik = _display_elem_kind(e)
+            if ik:
+                # A list of a list of lists has no kind of its own, but it
+                # still disagrees with a flat inner list beside it.
+                inners.add('*' if ik.startswith('[') else ik)
+        else:
+            k = _literal_kind(e)
+            if k:
+                scalars.add(_cm_as_str(k))
+    if len(scalars) == 1 and not inners:
+        return _cm_as_str(list(scalars)[0])
+    if len(inners) == 1 and not scalars:
+        ik = _cm_as_str(list(inners)[0])
+        # `*`: too deep to count.
+        return '' if ik == '*' else '[' + ik
+    return ''
 
 
 def _dict_literal_kind(expr) -> tuple | None:
@@ -1085,34 +1093,22 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             # class, before `_literal_kind`'s `str | tuple | None` word is compared with
             # `== 'p'` (an address compare compiled; funcs_24/flow_30).
             ek = 'p'
-        else:
-            lk = _literal_kind(it)
-            # `_literal_kind` answers a one-character scalar kind ('i' 'p' 'd' 'b' 'w'), a
-            # `('list', elem)` pair, or None. Truthiness, then `isinstance(lk, tuple)` (reliable
-            # compiled) and `_cm_as_str(lk) == 'p'` -- never `lk[0] == 'list'` / `lk == 'p'` on
-            # the bare word (an address compare) and never `len(lk)` (reads a char* as a list:
-            # crashed the binary). Old shape lost `for x in [1, 2, 3]`'s element kind
-            # (T3 `static_env.for ek=` empty, funcs_24/flow_30).
-            if lk:
-                if isinstance(lk, tuple):
-                    # The element kind is read back from the display's own
-                    # element, not as `lk[1]`: compiled, the pair's second slot
-                    # reads as a string whatever it holds, so a display of
-                    # lists (`for p in (("a", "b"), ("d",)): yield p`) left
-                    # `p` untyped and the value slot int64_t. A pair means the
-                    # typed elements all agree, so the first one answers.
-                    if isinstance(it, (N.ListExpr, N.TupleExpr)):
-                        for _el in it.elements:
-                            _ek = _literal_kind(_el)
-                            if _ek:
-                                ek = _ek
-                                break
-                elif _cm_as_str(lk) == 'p':
-                    ek = 'p'          # `for c in 'ab':` -- characters are strings
-        if not isinstance(ek, tuple):
-            if ek:
-                env[tname] = ek
-        elif _kind_pair_tag(ek) == 'list' and not _kind_pair_nests(ek):
+        elif isinstance(it, (N.ListExpr, N.TupleExpr)):
+            # Read the element kind as the string `_display_elem_kind` builds,
+            # never out of `_literal_kind`'s ('list', kind) pair: compiled, a
+            # variable that also holds plain kind strings is `char *`, so a
+            # pair's `len`/`[0]` read the bytes of the list header.
+            _dk: str = _display_elem_kind(it)
+            if _dk.startswith('['):
+                # `for row in (['a'], ['b']):` binds `row` to a list.
+                env[tname] = ('list', _dk[1:])
+                continue
+            if _dk:
+                ek = _dk
+        if isinstance(ek, str):
+            env[tname] = ek
+        elif (isinstance(ek, tuple) and len(ek) == 2
+                and _cm_as_str(ek[0]) == 'list' and isinstance(ek[1], str)):
             # An element of a list of lists IS a list: `for row in rows:`
             # binds `row` to ('list', <inner kind>), so the inner
             # `for cell in row:` (visited after this one) is typed too.
@@ -2190,7 +2186,8 @@ def _struct_tagged_consumers_ok(name: str, module_stmts=None) -> bool:
     scoped: list = []
 
     def _is_node(v) -> bool:
-        return getattr(type(v), '__dataclass_fields__', None) is not None
+        # Not `getattr(type(v), '__dataclass_fields__')`: see cpp_core's walks.
+        return len(N._ast_field_names(v)) > 0
 
     def _visit(node, scope):
         if not _is_node(node):
@@ -9889,7 +9886,8 @@ def _collect_scoped_inner_gens(body: list) -> list:
     out: list = []
 
     def _is_node(v) -> bool:
-        return getattr(type(v), '__dataclass_fields__', None) is not None
+        # Not `getattr(type(v), '__dataclass_fields__')`: see cpp_core's walks.
+        return len(N._ast_field_names(v)) > 0
 
     def _visit_list(lst, path):
         for ix, e in enumerate(lst):
@@ -10264,10 +10262,13 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             tramp_params = list(inner.params)
             _dyn = []
             for _pn, _pa in tramp_params:
-                if _pa is None and not _pn.startswith('*') \
+                # `not _pa`, never `_pa is None`: on an inherited method's
+                # deep-copied params tuple an absent annotation does not
+                # answer `is None` compiled (test_set.py).
+                if not _pa and not _pn.startswith('*') \
                         and _pn in (c.get('param_kinds') or {}):
                     _dyn.append((_pn, c['param_kinds'][_pn]))
-                elif _pa is None and not _pn.startswith('*') and not _evidently_int_name(_pn, inner.body):
+                elif not _pa and not _pn.startswith('*') and not _evidently_int_name(_pn, inner.body):
                     _dyn.append((_pn, 'object'))
                 else:
                     _dyn.append((_pn, _pa))
