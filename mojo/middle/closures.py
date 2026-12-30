@@ -33,7 +33,7 @@ from mojo.middle.types import TypeLattice, _declared_vars_body, _mojo_type, _use
 from mojo.middle.types import _elem_name, _var_spelling
 from mojo.middle.types import captures_dict
 from mojo.middle.types import _var_put, _var_update
-from mojo.middle.exprtypes import _walk_ast, is_bound_method_value
+from mojo.middle.exprtypes import _walk_ast, is_bound_method_value, _fstring_field_names
 from mojo.middle.solvers import ClosureInfo
 
 
@@ -575,6 +575,10 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             # this def's reads too -- see `_lambda_free_names`.
             for _lf in _lambda_free_names(inner_body):
                 used.add(_lf)
+            # An f-string is one raw literal to `_used_idents_node`; the names its
+            # `{...}` fields read are captures like any other.
+            for _fsn in _fstring_field_names(inner_body):
+                used.add(_as_str(_fsn))
             # Names this function declares `nonlocal`. They are NOT its own
             # variables: the assignment that follows the declaration rebinds
             # the ENCLOSING function's cell, so they have to come out of
