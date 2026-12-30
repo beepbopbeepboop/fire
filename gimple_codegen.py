@@ -7850,7 +7850,9 @@ def _check_ownership(stmts: list, filename: str) -> None:
     if not diags:
         return
     label = filename or '<source>'
-    lines = [f"{label}:{d}" for d in diags]
+    # Read the fields, not `{d}`: a diagnostic is an untyped word here, and the compiled
+    # f-string does not reach `Diagnostic.__str__` through one (it printed the object's repr).
+    lines = [f"{label}:{d.line}:{d.col}: {d.message}" for d in diags]
     raise SyntaxError(
         "ownership violation" + ("s" if len(diags) > 1 else "") + ":\n"
         + "\n".join(lines)
