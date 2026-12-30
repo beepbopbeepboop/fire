@@ -213,7 +213,44 @@ def main():
 main()
 '''
 
+COROUTINE_KEYWORD_HOLE = '''\
+import asyncio
+
+async def fetch(a, *, tag=1):
+    await asyncio.sleep(0)
+    return tag + a
+
+async def pos(a, b=0, tag=1):
+    await asyncio.sleep(0)
+    return tag + a + b
+
+def gen(a, *, tag=1):
+    yield tag + a
+
+async def run():
+    print(await fetch(2))
+    print(await pos(2, b=5))
+    print(await pos(2))
+
+def main():
+    print(list(gen(2)))
+    asyncio.run(run())
+main()
+
+async def later(a, b=3, c=4):
+    await asyncio.sleep(0)
+    return a * 100 + b * 10 + c
+
+async def run2():
+    print(await later(1, c=9))
+    print(await later(1, b=9))
+    print(await later(c=2, a=7))
+
+asyncio.run(run2())
+'''
+
 PROGRAMS = [
+    ('coroutine-keyword-hole-takes-its-default', COROUTINE_KEYWORD_HOLE),
     ('super-property-through-an-inheriting-base', SUPER_PROPERTY_THROUGH_AN_INHERITING_BASE),
     ('list-subclass-from-an-instance', LIST_SUBCLASS_FROM_AN_INSTANCE),
     ('spread-into-varargs-method', SPREAD_INTO_VARARGS_METHOD),

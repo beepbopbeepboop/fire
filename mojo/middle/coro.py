@@ -3434,6 +3434,10 @@ def _unrepresentable_kwonly(fn: N.FunctionDef) -> list:
     _bad = []
     for _pn in (getattr(fn, 'kwonly', None) or []):
         _pn = _cm_as_str(_pn)
+        # A REQUIRED keyword-only parameter has no default to fill in: every
+        # call supplies it by name.
+        if _pn not in _dflts:
+            continue
         if not _default_is_faithful_literal(_dflts.get(_pn)):
             _bad.append(_pn)
     return _bad
@@ -4191,6 +4195,9 @@ _AW_COUNTER = [0]
 # resolved to the right positional slot. Same-module only, matching
 # _await_target_name's own "bare top-level name" scope.
 _PARAM_NAMES: dict[str, list[str]] = {}
+# Same keys -> that function's `param_defaults`, for a keyword call that
+# leaves a hole before the last parameter it names.
+_PARAM_DEFAULTS: dict = {}
 
 # Generator/async-def name -> {unannotated-param-name: yield-kind ('i'/'p'/'d')}
 # inferred from a whole-module scan of that generator's CALL SITES, when
@@ -4548,8 +4555,23 @@ def _resolve_call_args(name: str, node: gimple_ctypes.CallExpr, cvar: str) -> li
     for k, v in kwargs:
         if k in params:
             resolved[params.index(k)] = v
-    return [_rewrite_async_expr(a, cvar) if a is not None else N.IntLiteral(value=0)
-            for a in resolved]
+    # Omitted TRAILING parameters are left off: the `_start` call pads them
+    # from the declared defaults. A hole before a supplied argument has to be
+    # filled here; this used to be 0 whatever the default said, so
+    # `await f(2, b=5)` against `def f(a, b=0, tag=1)` ran with `tag=0`.
+    while resolved and resolved[-1] is None:
+        resolved.pop()
+    defaults = _PARAM_DEFAULTS.get(name) or {}
+    out = []
+    for i in range(len(resolved)):
+        a = resolved[i]
+        if a is None:
+            a = defaults.get(params[i])
+            if a is None or not _default_is_faithful_literal(a):
+                out.append(N.IntLiteral(value=0))
+                continue
+        out.append(_rewrite_async_expr(a, cvar))
+    return out
 
 
 def _is_asyncio_run_call(node) -> bool:
@@ -10718,6 +10740,7 @@ def lower(stmts: list, closure_stmts: list = (),
     global _MODULE_QUALIFIER
     _MODULE_QUALIFIER = module_qualifier(module_name or '')
     _PARAM_NAMES.clear()
+    _PARAM_DEFAULTS.clear()
     _CALLABLE_WORD_VARS.clear()
     _LIFTED_CLOSURE_FACTORIES.clear()
     _ESC_MOVED.clear()
@@ -10855,6 +10878,7 @@ def lower(stmts: list, closure_stmts: list = (),
             for _pn, _pa in s.params:
                 _pn_list.append(_pn)
             _PARAM_NAMES[s.name] = _pn_list
+            _PARAM_DEFAULTS[s.name] = getattr(s, 'param_defaults', None) or {}
     # A FIXPOINT, not one pass: whether an async method is eligible depends on
     # `_ASYNC_METHOD_NAMES` itself (`await self.thing.aclose()` is only an
     # accepted shape once `aclose` is known to be a compiled async method), so
@@ -10903,6 +10927,8 @@ def lower(stmts: list, closure_stmts: list = (),
                     for _pn, _pa in m.params[1:]:
                         _mpn_list.append(_pn)
                     _PARAM_NAMES.setdefault(m.name, _mpn_list)
+                    _PARAM_DEFAULTS.setdefault(
+                        m.name, getattr(m, 'param_defaults', None) or {})
         for s in stmts:
             if not (isinstance(s, N.FunctionDef) and getattr(s, 'is_async', False)):
                 continue
