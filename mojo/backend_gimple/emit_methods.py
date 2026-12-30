@@ -3086,7 +3086,11 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                          or _hsn in getattr(gen, '_struct_method_names', {})):
                 _ucsym = gen._struct_method_csym(_hsn, 'update', '')
                 _uparams = (gen.func_param_types.get(_ucsym) or [])
+                # A hasher with `_update_with_simd` is the trait's own shape:
+                # scalars go there, through the runtime's dispatch below.
+                _scsym = gen._struct_method_csym(_hsn, '_update_with_simd', '')
                 if (_ucsym in gen.func_return_types
+                        and _scsym not in gen.func_return_types
                         and len(_uparams) >= 2):
                     _uv_t = _as_str(_uparams[1])
                     # Only handle scalar-compatible update(value) shapes;

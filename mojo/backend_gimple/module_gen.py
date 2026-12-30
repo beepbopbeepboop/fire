@@ -24237,6 +24237,25 @@ def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> 
 
 
 
+def _gmp_emit_hasher_registration(self, parts: list[str]) -> None:
+    """A struct conforming to `Hasher` tells the runtime its update methods, so
+    an erased `Some[Hasher]` argument holding one reaches them."""
+    for _cn in sorted(self._struct_bases):
+        _name = _as_str(_cn)
+        _is_hasher = False
+        for _bn in self._struct_bases[_cn]:
+            if _as_str(_bn) == 'Hasher':
+                _is_hasher = True
+        if not _is_hasher:
+            continue
+        _ptrs = []
+        for _meth in ('_update_with_simd', 'update'):
+            _sym = _as_str(self._struct_method_csym(_name, _meth, ''))
+            _ptrs.append(f'(void *){_sym}' if _sym in self.func_return_types else '(void *)0')
+        parts.append(f'    mojo_hasher_register({gimple_exprtypes._struct_type_id(_name)}LL, '
+                     f'{_ptrs[0]}, {_ptrs[1]});')
+
+
 def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) -> None:
     """Every class announces itself (type tag, bases) to the run-time class table,
     so setattr(cls, ...) and cls.attr reads of attributes the class body never
@@ -24263,6 +24282,7 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
             for _bn in self._struct_bases[_cn]:
                 parts.append(f'    mojo_class_register({_ctag}LL, '
                              f'{gimple_exprtypes._struct_type_id(_as_str(_bn))}LL, 0);')
+        _gmp_emit_hasher_registration(self, parts)
         # Methods of static classes must be findable through the runtime class
         # table so that instances of dynamic classes inheriting from static
         # bases can call them.
