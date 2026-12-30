@@ -4283,7 +4283,7 @@ def _cpp_rename_ident_container(v, old: str, new: str):
     if isinstance(v, tuple):
         nv = tuple(_cpp_rename_ident_container(x, old, new) for x in v)
         return nv if nv != v else v
-    if getattr(type(v), "__dataclass_fields__", None) is not None and not isinstance(v, type):
+    if _cpp_field_names(v) and not isinstance(v, type):
         return _cpp_rename_ident(v, old, new)
     return v
 
@@ -4300,6 +4300,9 @@ def _cpp_field_names(node) -> list:
     return _ast_field_names(node)
 
 
+# "Is this a node?" is `_cpp_field_names(x)` in every walk here, never
+# `getattr(type(x), "__dataclass_fields__", None) is None`: compiled, that is
+# True for most node classes, so the walks returned the subtree unchanged.
 def _cpp_rename_ident(node, old: str, new: str):
     """Deep-copy `node`, renaming every bare `IdentExpr(name=old)` inside
     it to `new`. Used by `_cpp_build_container_from_iterable` to give a
@@ -4315,7 +4318,7 @@ def _cpp_rename_ident(node, old: str, new: str):
     if isinstance(node, gimple_ctypes.IdentExpr):
         return (gimple_ctypes.IdentExpr(new, node.line, node.col)
                 if node.name == old else node)
-    if getattr(type(node), "__dataclass_fields__", None) is not None and not isinstance(node, type):
+    if _cpp_field_names(node) and not isinstance(node, type):
         changes = {}
         for fname in _cpp_field_names(node):
             if fname in ("line", "col"):
@@ -10164,7 +10167,7 @@ def _cpp_contains_yield(node) -> bool:
     the callers pass expression subtrees)."""
     if isinstance(node, (list, tuple)):
         return any(_cpp_contains_yield(x) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return False
     if isinstance(node, gimple_ctypes.YieldExpr):
         return True
@@ -10210,7 +10213,7 @@ def _cpp_rewrite_yields(gen, node, w: _YieldWalk, conditional: bool = False):
         return [_cpp_rewrite_yields(gen, x, w, conditional) for x in node]
     if isinstance(node, tuple):
         return tuple(_cpp_rewrite_yields(gen, x, w, conditional) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     if isinstance(node, gimple_ctypes.YieldExpr):
         value = (_cpp_rewrite_yields(gen, node.value, w, conditional)
@@ -13035,7 +13038,7 @@ def _cpp_dirent_rewrite(node, handles: set):
         return [_cpp_dirent_rewrite(x, handles) for x in node]
     if isinstance(node, tuple):
         return tuple(_cpp_dirent_rewrite(x, handles) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     new = _cpp_copy_keep_attrs(node, {
         f: _cpp_dirent_rewrite(getattr(node, f), handles)
@@ -13110,7 +13113,7 @@ def _cpp_lower_os_path_aliases(node, aliases: dict):
         return out
     if isinstance(node, tuple):
         return tuple(_cpp_lower_os_path_aliases(x, aliases) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     new = _cpp_copy_keep_attrs(node, {
         f: _cpp_lower_os_path_aliases(getattr(node, f), aliases)
@@ -13201,7 +13204,7 @@ def _cpp_lower_posix_idioms(gen, node, handles=None):
         return [_cpp_lower_posix_idioms(gen, x, handles) for x in node]
     if isinstance(node, tuple):
         return tuple(_cpp_lower_posix_idioms(gen, x, handles) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     new = _cpp_copy_keep_attrs(node, {
         f: _cpp_lower_posix_idioms(gen, getattr(node, f), handles)
@@ -13414,7 +13417,7 @@ def _cpp_lower_scandir_withs(gen, node):
         return out
     if isinstance(node, tuple):
         return tuple(_cpp_lower_scandir_withs(gen, x) for x in node)
-    if isinstance(node, type) or getattr(type(node), "__dataclass_fields__", None) is None:
+    if isinstance(node, type) or not _cpp_field_names(node):
         return node
     return _cpp_copy_keep_attrs(node, {
         f: _cpp_lower_scandir_withs(gen, getattr(node, f))

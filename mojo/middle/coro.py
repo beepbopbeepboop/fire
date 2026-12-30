@@ -2179,7 +2179,8 @@ def _struct_tagged_consumers_ok(name: str, module_stmts=None) -> bool:
     scoped: list = []
 
     def _is_node(v) -> bool:
-        return getattr(type(v), '__dataclass_fields__', None) is not None
+        # Not `getattr(type(v), '__dataclass_fields__')`: see cpp_core's walks.
+        return len(N._ast_field_names(v)) > 0
 
     def _visit(node, scope):
         if not _is_node(node):
@@ -9878,7 +9879,8 @@ def _collect_scoped_inner_gens(body: list) -> list:
     out: list = []
 
     def _is_node(v) -> bool:
-        return getattr(type(v), '__dataclass_fields__', None) is not None
+        # Not `getattr(type(v), '__dataclass_fields__')`: see cpp_core's walks.
+        return len(N._ast_field_names(v)) > 0
 
     def _visit_list(lst, path):
         for ix, e in enumerate(lst):
