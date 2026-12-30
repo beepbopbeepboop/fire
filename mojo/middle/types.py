@@ -470,7 +470,7 @@ class TypeLattice:
         return ty.is_ranked_int() and ty.bits == 64
 
     @classmethod
-    def is_numeric(cls, t: str) -> bool:
+    def is_numeric(cls, t) -> bool:
         return cls.is_float(t) or cls.is_int(t)
 
     @classmethod
@@ -569,7 +569,7 @@ class TypeLattice:
         return ty.is_int_word() or ty.is_c_bool()
 
     @classmethod
-    def is_int_word_or_voidp(cls, t: str) -> bool:
+    def is_int_word_or_voidp(cls, t) -> bool:
         """frozen: no new callers; compose class predicates instead.
         `t in ('int', 'int64_t', 'void *')`."""
         return cls.is_int_word(t) or cls.is_voidp(t)
@@ -636,14 +636,14 @@ class TypeLattice:
     # because a `not in` test that must reject an absent entry would otherwise
     # start accepting it.
     @classmethod
-    def is_unsolved(cls, t: str) -> bool:
+    def is_unsolved(cls, t) -> bool:
         """`t` is the inference's "no answer" marker: `''` or `'unknown'`."""
         if t is None:
             return False
         return t == '' or t == 'unknown'
 
     @classmethod
-    def is_no_type(cls, t: str) -> bool:
+    def is_no_type(cls, t) -> bool:
         """`t` is the empty "no type" marker `''`, and only that. `is_unsolved`
         also takes `'unknown'`; a tuple that names only `''` asks this, so the
         `'unknown'` it would add is not accepted by accident."""
@@ -652,13 +652,13 @@ class TypeLattice:
         return t == ''
 
     @classmethod
-    def is_word_or_unsolved(cls, t: str) -> bool:
+    def is_word_or_unsolved(cls, t) -> bool:
         """frozen: no new callers; compose class predicates instead.
         The word, or no type at all: `t in ('int64_t', '', 'unknown')`."""
         return cls.is_word(t) or cls.is_unsolved(t)
 
     @classmethod
-    def is_int_word_or_unsolved(cls, t: str) -> bool:
+    def is_int_word_or_unsolved(cls, t) -> bool:
         """frozen: no new callers; compose class predicates instead.
         `t in ('int', 'int64_t', '', 'unknown')`."""
         return cls.is_int_word(t) or cls.is_unsolved(t)
@@ -671,7 +671,7 @@ class TypeLattice:
     # one-place-ness: a class that later gains a member (a new container
     # handle, say) is then gained at every call site at once.
     @classmethod
-    def is_boxable(cls, t: str) -> bool:
+    def is_boxable(cls, t) -> bool:
         """A Python value that occupies exactly one boxed slot: the untyped
         word, a float, a bool, a string, or a container handle.
         `t in ('int64_t', 'double', '_Bool', 'char *', 'MojoList *',
@@ -681,7 +681,7 @@ class TypeLattice:
                 or cls.is_set(t))
 
     @classmethod
-    def is_word_value(cls, t: str) -> bool:
+    def is_word_value(cls, t) -> bool:
         """A value held in one machine word that is NOT a float or a bool: the
         untyped word, a string, or a container handle. (A double travels in a
         real C double and a bool in a `_Bool`, so neither is a word value.)
@@ -690,7 +690,7 @@ class TypeLattice:
                 or cls.is_dict(t) or cls.is_set(t))
 
     @classmethod
-    def is_c_scalar(cls, t: str) -> bool:
+    def is_c_scalar(cls, t) -> bool:
         """A scalar the C lowering can declare, cast and pass as itself: the
         4-byte int, the word, a double, a bool or a string.
         `t in ('int', 'int64_t', 'double', '_Bool', 'char *')`."""
@@ -698,7 +698,7 @@ class TypeLattice:
                 or cls.is_cstr(t))
 
     @classmethod
-    def is_number_scalar(cls, t: str) -> bool:
+    def is_number_scalar(cls, t) -> bool:
         """A scalar that is not a string: the 4-byte int, the word, a double or
         a bool. `t in ('int', 'int64_t', 'double', '_Bool')`."""
         return cls.is_int_word(t) or cls.is_double(t) or cls.is_bool(t)
@@ -728,20 +728,26 @@ class TypeLattice:
             return False
         return _as_type(t).is_uword()
 
+    # NO `t: str` ANNOTATION on any predicate here: `var_types` stores `Type`
+    # objects, and the self-hosted compiler converts an argument to the
+    # annotated `str` with `str()` -- the predicate then compared the box's
+    # decimal address and answered False (a generator passed to a function
+    # was iterated as a list, only in the self-built binary).
+
     # The handle and pointer spellings the backend names directly. Each is a
     # plain equality (like `is_c_int`), so it answers EXACTLY its own spelling:
     # `is_generator` does not take a subclass, an erased word, or a missing
     # type. They exist so the stage-4 ratchet's remaining `== '<Handle> *'`
     # tests have one spelling to ask instead of re-spelling the handle.
     @classmethod
-    def is_generator(cls, t: str) -> bool:
+    def is_generator(cls, t) -> bool:
         """`t` is exactly `MojoGenerator *`."""
         if not t:
             return False
         return _elem_name(t) == 'MojoGenerator *'
 
     @classmethod
-    def is_async(cls, t: str) -> bool:
+    def is_async(cls, t) -> bool:
         """`t` is exactly `MojoAsync *` (the coroutine handle, distinct from
         `MojoGenerator *`: a generator yields, an async runs)."""
         if not t:
@@ -749,63 +755,63 @@ class TypeLattice:
         return _elem_name(t) == 'MojoAsync *'
 
     @classmethod
-    def is_bound_method(cls, t: str) -> bool:
+    def is_bound_method(cls, t) -> bool:
         """`t` is exactly `MojoBoundMethod *`."""
         if not t:
             return False
         return _elem_name(t) == 'MojoBoundMethod *'
 
     @classmethod
-    def is_memoryview(cls, t: str) -> bool:
+    def is_memoryview(cls, t) -> bool:
         """`t` is exactly `MojoMemoryView *`."""
         if not t:
             return False
         return _elem_name(t) == 'MojoMemoryView *'
 
     @classmethod
-    def is_struct_fmt(cls, t: str) -> bool:
+    def is_struct_fmt(cls, t) -> bool:
         """`t` is exactly `MojoStructFmt *` (the `struct` module's handle)."""
         if not t:
             return False
         return _elem_name(t) == 'MojoStructFmt *'
 
     @classmethod
-    def is_siter_bytes(cls, t: str) -> bool:
+    def is_siter_bytes(cls, t) -> bool:
         """`t` is exactly `_SIterBytes *` (the bytes iterator handle)."""
         if not t:
             return False
         return _elem_name(t) == '_SIterBytes *'
 
     @classmethod
-    def is_module_loader(cls, t: str) -> bool:
+    def is_module_loader(cls, t) -> bool:
         """`t` is exactly `ModuleLoader *`."""
         if not t:
             return False
         return _elem_name(t) == 'ModuleLoader *'
 
     @classmethod
-    def is_tstr_template(cls, t: str) -> bool:
+    def is_tstr_template(cls, t) -> bool:
         """`t` is exactly `MojoTStrTemplate *` (a PEP 750 Template handle)."""
         if not t:
             return False
         return _elem_name(t) == 'MojoTStrTemplate *'
 
     @classmethod
-    def is_tstr_interpolation(cls, t: str) -> bool:
+    def is_tstr_interpolation(cls, t) -> bool:
         """`t` is exactly `MojoTStrInterpolation *` (a PEP 750 Interpolation handle)."""
         if not t:
             return False
         return _elem_name(t) == 'MojoTStrInterpolation *'
 
     @classmethod
-    def is_vararg_fn(cls, t: str) -> bool:
+    def is_vararg_fn(cls, t) -> bool:
         """`t` is exactly `MojoVarargFn *` (a vararg callable handle)."""
         if not t:
             return False
         return _elem_name(t) == 'MojoVarargFn *'
 
     @classmethod
-    def is_word_ptr(cls, t: str) -> bool:
+    def is_word_ptr(cls, t) -> bool:
         """`t` is exactly `int64_t *` — a POINTER TO a word, not the word
         itself (`is_word`) and not any other pointer (`is_pointer`)."""
         if not t:
@@ -813,7 +819,7 @@ class TypeLattice:
         return _elem_name(t) == 'int64_t *'
 
     @classmethod
-    def is_const_cstr(cls, t: str) -> bool:
+    def is_const_cstr(cls, t) -> bool:
         """`t` is exactly `const char *`, the read-only C string a runtime
         signature declares. Distinct from `is_cstr`'s mutable `char *`."""
         if not t:
@@ -821,28 +827,28 @@ class TypeLattice:
         return _elem_name(t) == 'const char *'
 
     @classmethod
-    def is_short(cls, t: str) -> bool:
+    def is_short(cls, t) -> bool:
         """`t` is exactly `short` (the C short spelling, not `int16_t`)."""
         if not t:
             return False
         return _elem_name(t) == 'short'
 
     @classmethod
-    def is_ushort(cls, t: str) -> bool:
+    def is_ushort(cls, t) -> bool:
         """`t` is exactly `unsigned short` (not `uint16_t`)."""
         if not t:
             return False
         return _elem_name(t) == 'unsigned short'
 
     @classmethod
-    def is_unsigned_int(cls, t: str) -> bool:
+    def is_unsigned_int(cls, t) -> bool:
         """`t` is exactly `unsigned int` (not `uint32_t`)."""
         if not t:
             return False
         return _elem_name(t) == 'unsigned int'
 
     @classmethod
-    def is_fp16(cls, t: str) -> bool:
+    def is_fp16(cls, t) -> bool:
         """`t` is exactly `__fp16`, the half-precision C spelling. `is_float`
         is the whole float class (`double`, `float`, `__fp16`)."""
         if not t:
@@ -850,7 +856,7 @@ class TypeLattice:
         return _elem_name(t) == '__fp16'
 
     @classmethod
-    def is_bf16(cls, t: str) -> bool:
+    def is_bf16(cls, t) -> bool:
         """`t` is exactly `__bf16`, the bfloat16 C spelling. A sibling width
         of `__fp16` with its own runtime converter (`is_narrow_float` is the
         pair question, this is the one-spelling question)."""
@@ -859,7 +865,7 @@ class TypeLattice:
         return _elem_name(t) == '__bf16'
 
     @classmethod
-    def is_narrow_float(cls, t: str) -> bool:
+    def is_narrow_float(cls, t) -> bool:
         """`t` is one of the narrow float C spellings, `__bf16` or `__fp16`.
         They have no libm entry of their own, so a call on one is made at
         `float` and narrowed back (see `emit_methods`' `__floor__` arm).
@@ -868,7 +874,7 @@ class TypeLattice:
         return cls.is_fp16(t) or cls.is_bf16(t)
 
     @classmethod
-    def is_none_type(cls, t: str) -> bool:
+    def is_none_type(cls, t) -> bool:
         """`t` is exactly `None` — the Mojo `None` TYPE annotation as it
         reaches the backend's string vocabulary. Distinct from the absent
         table entry (`None` itself) and from `is_void`."""
@@ -911,42 +917,42 @@ class TypeLattice:
     # these, and `is_int` (the whole integer table, `unsigned int` included)
     # is not a substitute for it.
     @classmethod
-    def is_c_int(cls, t: str) -> bool:
+    def is_c_int(cls, t) -> bool:
         """`t` is exactly `int` (the 4-byte C int). `is_int_word` also takes `int64_t`."""
         if not t:
             return False
         return _elem_name(t) == 'int'
 
     @classmethod
-    def is_i8(cls, t: str) -> bool:
+    def is_i8(cls, t) -> bool:
         """`t` is exactly `int8_t`."""
         if not t:
             return False
         return _elem_name(t) == 'int8_t'
 
     @classmethod
-    def is_i16(cls, t: str) -> bool:
+    def is_i16(cls, t) -> bool:
         """`t` is exactly `int16_t`."""
         if not t:
             return False
         return _elem_name(t) == 'int16_t'
 
     @classmethod
-    def is_i32(cls, t: str) -> bool:
+    def is_i32(cls, t) -> bool:
         """`t` is exactly `int32_t`."""
         if not t:
             return False
         return _elem_name(t) == 'int32_t'
 
     @classmethod
-    def is_u16(cls, t: str) -> bool:
+    def is_u16(cls, t) -> bool:
         """`t` is exactly `uint16_t`."""
         if not t:
             return False
         return _elem_name(t) == 'uint16_t'
 
     @classmethod
-    def is_u32(cls, t: str) -> bool:
+    def is_u32(cls, t) -> bool:
         """`t` is exactly `uint32_t`."""
         if not t:
             return False
@@ -995,7 +1001,7 @@ class TypeLattice:
         return _as_type(t).is_double()
 
     @classmethod
-    def is_c_float(cls, t: str) -> bool:
+    def is_c_float(cls, t) -> bool:
         """`t` is exactly `float` (not `double`, and not `__fp16`: `is_float` takes all three)."""
         if not t:
             return False
@@ -1020,7 +1026,7 @@ class TypeLattice:
         return _as_type(t).is_cpp_bool()
 
     @classmethod
-    def is_cpp_int_scalar(cls, t: str) -> bool:
+    def is_cpp_int_scalar(cls, t) -> bool:
         """`t` is one of the C++ emitter's integer-like scalars:
         `t in ('int', 'int64_t', '_Bool', 'bool')` — `is_int_word` composed
         with the two bool spellings. These are the values that emitter lowers
