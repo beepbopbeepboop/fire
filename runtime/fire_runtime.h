@@ -1906,6 +1906,9 @@ int64_t mojo_pyobject_hash(int64_t box);
 /* Hasher: the `hasher` argument of a stdlib `__hash__(mut hasher)`. A word that
    holds a heap state; a scalar's `__hash__(hasher)` folds its value in, and
    `mojo_hasher_finish` reads the result. */
+/* A program's own `Hasher` struct, so an erased `Some[Hasher]` argument holding
+ * one reaches its `_update_with_simd` / `update`. */
+void mojo_hasher_register(int64_t type_tag, void *update_with_simd, void *update);
 int64_t mojo_hasher_new(void);
 void mojo_hasher_update_int(int64_t hasher, int64_t value);
 void mojo_hasher_update_double(int64_t hasher, double value);
@@ -3405,12 +3408,20 @@ char *mojo_cstr_str_or_none(char *s);
 char *mojo_ascii_escape(char *s);
 char *mojo_repr_obj(int64_t addr);
 char *mojo_repr_from_method(void *method, void *obj);
+/* A `String` used as a `Writer`: a writer word backed by memory, and the text
+ * written to it (which closes it). */
+int64_t mojo_strwriter_open(void);
+char *mojo_strwriter_close(int64_t writer);
 void mojo_write_sequence_to(int64_t writer, void *element_fn, char *start,
                             char *end, char *sep);
 void mojo_fmt_str_int(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_repr_int(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_str_float(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_repr_float(char *tname, int64_t v, int64_t writer);
+char *mojo_repr_float32(float f);
+char *mojo_str_from_uint(uint64_t v);
+void mojo_fmt_str_float32(char *tname, int64_t v, int64_t writer);
+void mojo_fmt_repr_float32(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_str_uint(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_repr_uint(char *tname, int64_t v, int64_t writer);
 void mojo_fmt_str_bool(char *tname, int64_t v, int64_t writer);

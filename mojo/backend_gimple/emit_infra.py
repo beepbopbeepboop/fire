@@ -2602,7 +2602,7 @@ _OWNS_STR_ELEMS = frozenset([
 # generated code -- see its own comment in fire_runtime.c). Both return
 # mojo_char_to_str's table entry, so both must stay off this list.
 _FRESH_STRING_RETURNS = frozenset([
-    'mojo_str_cat', 'mojo_str_from_int', 'mojo_cstr_slice',
+    'mojo_str_cat', 'mojo_str_from_int', 'mojo_str_from_uint', 'mojo_repr_float32', 'mojo_cstr_slice',
     # The codepoint/stepped/length-aware slice twins of `mojo_cstr_slice`:
     # every return in each body is a fresh malloc (an empty-string malloc on
     # the degenerate paths, a malloc+memcpy copy otherwise), and none can
@@ -11426,6 +11426,9 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
             return gen._call_expr('char *', 'mojo_repr_boxed', [('int64_t', ev)])
         return gen._call_expr('char *', 'mojo_bool_to_str', [('int', ev)])
     if (gimple_ctypes.TypeLattice.is_word(et) or gimple_ctypes.TypeLattice.is_c_int(et) or gimple_ctypes.TypeLattice.is_i8(et) or gimple_ctypes.TypeLattice.is_i16(et) or gimple_ctypes.TypeLattice.is_i32(et) or gimple_ctypes.TypeLattice.is_u8(et) or gimple_ctypes.TypeLattice.is_u16(et) or gimple_ctypes.TypeLattice.is_u32(et) or gimple_ctypes.TypeLattice.is_uword(et)):
+        if gimple_ctypes.TypeLattice.is_uword(et):
+            # `UInt64` past `Int64.MAX` must not be read as negative.
+            return gen._call_expr('char *', 'mojo_str_from_uint', [('uint64_t', ev)])
         nv = gen._to_int64(et, ev)
         # A STRUCT-UNION word (see `_struct_union_str`): a raw struct pointer or
         # the shared None box, neither of which `mojo_str_word_fresh` can spell
@@ -11452,6 +11455,9 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
             gen._note_fresh_result(_sv)
             return _sv
         return gen._call_expr('char *', 'mojo_str_from_int', [('int64_t', nv)])
+    if (gimple_ctypes.TypeLattice.is_c_float(et)
+            and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo')):
+        return gen._call_expr('char *', 'mojo_repr_float32', [('float', ev)])
     if (gimple_ctypes.TypeLattice.is_fp16(et) or gimple_ctypes.TypeLattice.is_double(et) or gimple_ctypes.TypeLattice.is_c_float(et)):
         fv = ev if gimple_ctypes.TypeLattice.is_double(et) else gen._cast('double', ev)
         return gen._call_expr('char *', 'mojo_repr_float', [('double', fv)])

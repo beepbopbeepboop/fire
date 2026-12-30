@@ -20063,6 +20063,21 @@ ISINSTANCE_LITERAL_CASES = [
 # write on any path, a write in a branch, a loop target, an augmented
 # write. The needle is the construct, as there.
 REPEAT_FOLD_CASES = [
+    # A list past x86-64's usual 16 KiB blob region takes a larger frame for
+    # that function alone: it used to build with its room cut and trap, and the
+    # recursion beside it keeps the depth of the small frame.
+    ("a_list_past_the_usual_x86_blob_region_and_a_deep_recursion",
+     "def total() -> Int:\n"
+     "    var xs = [1] * 4000\n"
+     "    return xs[3999] + len(xs)\n"
+     "def depth(n: Int) -> Int:\n"
+     "    if n == 0:\n"
+     "        return 0\n"
+     "    return 1 + depth(n - 1)\n"
+     "def main() -> Int:\n"
+     "    printf(\"%d %d\", total(), depth(50))\n"
+     "    return 0\n",
+     0, "4001 50"),
     ("repeat_count_from_a_literal_assignment",
      "def main() -> Int:\n"
      "    n = 3\n"

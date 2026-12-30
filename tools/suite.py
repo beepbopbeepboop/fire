@@ -4675,8 +4675,14 @@ test('formal-small-hosts', [PY, 'test_formal_small_hosts.py'], mem='tiny',
 test('formal-template-overloads', [PY, 'test_formal_template_overloads.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_template_overloads.py', 'formal/monomorph.py',
-            'formal/build.py'] + FORMAL_BUILD_INPUTS,
-     desc='two templates of one name, told apart by the kind of a bracket parameter')
+            'formal/build.py', 'formal/overloads.py',
+            'formal/template_overloads.py'] + FORMAL_BUILD_INPUTS,
+     desc='two templates of one name, told apart by their bracket parameters')
+test('formal-frame-call-operands', [PY, 'test_formal_frame_call_operands.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_frame_call_operands.py', 'formal/build.py']
+           + FORMAL_BUILD_INPUTS,
+     desc='a container operation on a call that returns a struct frame')
 test('formal-specialization', [PY, 'test_formal_specialization.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_specialization.py', 'formal/arm64_codegen.py',
@@ -5791,6 +5797,22 @@ test('linked-list-format', [PY, 'test_linked_list_format.py'], mem='tiny',
      extra=['test_linked_list_format.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='link-mode LinkedList print/repr/str output')
+test('writable-reflective', [PY, 'test_writable_reflective.py'], mem='tiny',
+     extra=['test_writable_reflective.py', 'exec_budget.py',
+            'driver.py', 'gimple_codegen.py', 'mojo/middle/writable_defaults.py'],
+     desc='reflective default write_to/write_repr_to and Float32 elements')
+test('string-writer', [PY, 'test_string_writer.py'], mem='tiny',
+     extra=['test_string_writer.py', 'exec_budget.py',
+            'driver.py', 'gimple_codegen.py'],
+     desc='a String used as a Writer')
+test('custom-hasher', [PY, 'test_custom_hasher.py'], mem='tiny',
+     extra=['test_custom_hasher.py', 'exec_budget.py',
+            'driver.py', 'gimple_codegen.py'],
+     desc="a program's own Hasher through an erased Some[Hasher]")
+test('uint64-wide-literals', [PY, 'test_uint64_wide_literals.py'], mem='tiny',
+     extra=['test_uint64_wide_literals.py', 'exec_budget.py',
+            'driver.py', 'gimple_codegen.py'],
+     desc='UInt64 literals above Int64.MAX and unsigned //')
 # check_bounds at indexed-access call sites: the generic @inline helper is
 # never elaborated into an importing TU, so indexed pops/inserts printed
 # the weak stub's "unavailable in compiled mode" text and checked nothing.
@@ -6281,7 +6303,7 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'bootstrap-dylib-toy', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-prepend-insert', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'linked-list-hash-values', 'linked-list-link-mode-builds', 'linked-list-iteration', 'linked-list-pop-values', 'linked-list-format', 'linked-list-check-bounds', 'linked-list-reversed', 'linked-list-dunder-reversed', 'linked-list-bracketed-iter', 'linked-list-copycounter-element', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'bootstrap-dylib-toy', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-prepend-insert', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'linked-list-hash-values', 'linked-list-link-mode-builds', 'linked-list-iteration', 'linked-list-pop-values', 'linked-list-format', 'uint64-wide-literals', 'custom-hasher', 'writable-reflective', 'string-writer', 'linked-list-check-bounds', 'linked-list-reversed', 'linked-list-dunder-reversed', 'linked-list-bracketed-iter', 'linked-list-copycounter-element', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',
@@ -6626,7 +6648,7 @@ BUCKETS = {
                # bodies of test in the tree, so the gap was not marginal.
 'formal-external-call', 'formal-json', 'formal-pathlib',
                 'formal-method-param-field', 'formal-receiver-position',
-                'formal-small-hosts', 'formal-specialization', 'formal-template-overloads',
+                'formal-small-hosts', 'formal-specialization', 'formal-template-overloads', 'formal-frame-call-operands',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-simd-vectors',
                 'formal-kept-blocks',

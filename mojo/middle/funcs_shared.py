@@ -4215,6 +4215,8 @@ def _parsed_import(gen, module: str):
                 # A pointer-typed `out` result is a pointer return (see middle/out_result).
                 from mojo.middle.out_result import lower_pointer_out_results
                 lower_pointer_out_results(_pst)
+                from mojo.middle.writable_defaults import synthesize_writable_defaults
+                synthesize_writable_defaults(_pst)
                 if in_library_dylib(path):
                     ast_rewriter.drop_factory_methods(_pst)
                 _cross_module.type_module(_pst, path)

@@ -103,12 +103,11 @@ used to reach a sweep's tally as a clean `refusal`:
     lowered (`REFUSAL-DIVERGES`) or both decline it in different words — the
     second shape is new, and it is the one that hid the `int(s, base)` pair.
 
-One of those is not a disagreement about the program. The two container budgets
-are 8x apart — `formal/model.py::CONTAINER_BUDGET` is the smaller, and is the
-one a program has to fit to build on both — so a literal between the two
-ceilings is refused by one machine and lowered by the other BY DESIGN. That
-keeps the `REFUSAL-DIVERGES` prefix and its per-architecture suffixes, and adds
-`-FRAME-BUDGET` so a tally can subtract it.
+One of those is not a disagreement about the program: a refusal that is only
+about a container not fitting the frame keeps the `REFUSAL-DIVERGES` prefix and
+its per-architecture suffixes, and adds `-FRAME-BUDGET` so a tally can tell it
+apart. Both machines now hold `formal/model.py::CONTAINER_BUDGET` in a frame,
+x86-64 by giving the function that needs it a larger one.
 
 A fourth, for the families whose message makes a claim ABOUT CPython — "CPython
 raises UnboundLocalError for that program" is a promise the interpreter can be
@@ -382,8 +381,8 @@ FIRE = os.path.join(HERE, "fire.py")
 OPT = False
 
 # The compiler's own frame budgets, so this corpus is sized by the tree rather
-# than by a number typed here: `formal/model.py::CONTAINER_BUDGET` is the
-# smaller of the two and the one a program has to fit to build on both machines.
+# than by a number typed here: `formal/model.py::CONTAINER_BUDGET` is what a
+# program has to fit to build on both machines.
 # `HERE` is the repository root, which is not on `sys.path` when this file is
 # run as `tools/formal_fuzz.py`, so the root goes on it the way it does for the
 # other tools in this directory that read the backend.
@@ -3193,35 +3192,10 @@ class Gen:
                                   f"{self.int_expr(5)}))")
             return
         if kind == "big_blob":
-            # A container literal past ONE architecture's frame budget and
-            # inside the other's, so the measured shape is a
-            # `REFUSAL-DIVERGES` rather than a bug in either lowering — a
-            # construct refused on one machine and lowered on the other, which
-            # is this fuzzer's definition of a parity finding, and
-            # `bugs/FORMAL_the_two_architectures_have_different_container_
-            # budgets.md` is what it was filed as.
-            #
-            # The SIZE is computed from `formal/model.py::CONTAINER_BUDGET` —
-            # the SMALLER of the two budgets, and the number the model declares
-            # as the one that decides — rather than being a literal here. That
-            # is the whole of that doc's "one number in the tree": a program in
-            # this corpus that is meant to fit has to fit the budget both
-            # machines share, and this row is the one place a corpus picks a
-            # size, so a budget that moves moves it.
-            #
-            # `+1` element past the ceiling, and the ceiling is the one the
-            # model prints in the refusal itself: a word-element blob is
-            # `[count][element...]`, so 8 bytes of the budget are the count.
-            # `blob_ceiling()` in `formal/model.py` is that arithmetic, and it
-            # is shared with the refusal message so the corpus and the message
-            # cannot disagree about where the edge is.
-            #
-            # The row is deliberately NOT sized to make both machines refuse:
-            # the next size past the LARGER budget is 16384 elements, ~80 KB of
-            # text per program, and a refusal has to be readable in its source
-            # to be believed. So this stays a divergence, and `classify`
-            # names WHICH one (see `frame_budget_divergence`) rather than
-            # leaving a reader to re-derive two budgets out of a comment.
+            # A container literal past x86-64's usual blob region and inside
+            # `CONTAINER_BUDGET`, so x86-64 has to give this function its larger
+            # frame and both machines must lower it and agree. Sized from the
+            # model's two constants so a budget that moves moves the row.
             if getattr(self, "_big_blob_done", False):
                 # ONE per program, and the reason is the program's own size: a
                 # 2400-element literal is ~12 KB of text, two of them are 24 KB,
@@ -3230,7 +3204,7 @@ class Gen:
                 self.emit(indent, f"print({self.int_expr(0)})")
                 return
             self._big_blob_done = True
-            n = M.blob_ceiling(M.CONTAINER_BUDGET) + self.rng.choice([1, 128, 256])
+            n = M.blob_ceiling(M.X86_64_CONTAINER_BUDGET) + self.rng.choice([1, 128, 256])
             elems = ", ".join(str((i * 7) % 100) for i in range(n))
             name = self.fresh("BL")
             self.emit(indent, f"{name} = [{elems}]")

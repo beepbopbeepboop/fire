@@ -1292,40 +1292,9 @@ def _kind_of(src: str, name: str) -> str:
         f"template, and only a top-level one is instantiable")
 
 
-_VALUE_PARAM_TYPES = frozenset((
-    "Int", "UInt", "Bool", "String", "StringLiteral", "StaticString", "DType"))
 _TYPE_PARAM_BOUNDS = frozenset((
     "AnyType", "Copyable", "Movable", "Stringable", "Writable", "Intable",
     "Hashable", "Comparable"))
-_BUILTIN_TYPE_ARGS = frozenset((
-    "Int", "UInt", "Bool", "String", "Float32", "Float64", "Int8", "Int16",
-    "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"))
-
-
-def _bracket_arg_kind(arg: str) -> str:
-    """'value', 'type', or '' when the spelling alone does not say."""
-    if (arg in ("True", "False") or arg[:1] in "\"'" and arg
-            or arg.lstrip("-").isdigit() or arg.startswith("DType.")):
-        return "value"
-    return "type" if arg in _BUILTIN_TYPE_ARGS else ""
-
-
-def _brackets_contradict(text: str, name: str, args) -> bool:
-    """Whether some bracket argument is certainly of the wrong kind (a type for
-    a value parameter, or a value for a type parameter) for the template
-    declared by `text`."""
-    parsed = F.Parser(F.py_tokenize(textwrap.dedent(text))).parse_module()
-    for s in parsed:
-        if isinstance(s, F.FunctionDef) and s.name == name:
-            annotations = getattr(s, "comptime_param_annotations", None) or {}
-            for param, arg in zip(getattr(s, "comptime_params", None) or [], args):
-                bound = str(annotations.get(param, ""))
-                want = ("value" if bound in _VALUE_PARAM_TYPES
-                        else "type" if bound in _TYPE_PARAM_BOUNDS else "")
-                got = _bracket_arg_kind(arg)
-                if want and got and want != got:
-                    return True
-    return False
 
 
 def _fn_template_source(src: str, name: str, args=()):
@@ -1346,8 +1315,14 @@ def _fn_template_source(src: str, name: str, args=()):
         return candidates[0] if candidates else None
     top = [c for c in candidates if not c[:1].isspace()] or candidates
     if args:
-        fitting = [c for c in top if not _brackets_contradict(c, name, args)]
-        top = fitting or top
+        from formal import template_overloads as TO   # lazy — cycle
+        decls = TO.declarations(src, name)
+        module = _derived_from_source(
+            "template_module", src, lambda: TO.Module(
+                F.Parser(F.py_tokenize(src)).parse_module()))
+        chosen, _rivals = TO.select(decls, [str(a) for a in args], module)
+        if chosen is not None:
+            return decls[chosen].text
     for text in top:
         parsed = F.Parser(F.py_tokenize(textwrap.dedent(text))).parse_module()
         if any(isinstance(s, F.FunctionDef) and s.name == name

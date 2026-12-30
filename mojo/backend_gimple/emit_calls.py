@@ -7359,6 +7359,31 @@ def _check_bounds_callee_enabled(gen, node):
     return enabled
 
 
+def is_string_writer_arg(gen, expr) -> bool:
+    """Whether `expr` is a `String` variable or field that a `.mojo` module
+    hands to something writing into a `Writer`."""
+    if not _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo'):
+        return False
+    if not isinstance(expr, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr)):
+        return False
+    return gimple_ctypes.TypeLattice.is_cstr(gen._quick_type(expr))
+
+
+def open_string_writer(gen) -> str:
+    """The writer word for a `String` receiver: a fresh in-memory stream whose
+    text `close_string_writer` appends to the string."""
+    return gen._call_expr('int64_t', 'mojo_strwriter_open', [])
+
+
+def close_string_writer(gen, target, word: str) -> None:
+    """`target += <everything written to `word`>`."""
+    text = gen._call_expr('char *', 'mojo_strwriter_close', [('int64_t', word)])
+    gen._gen_stmt_AssignStmt(gimple_ctypes.AssignStmt(
+        target=target,
+        value=gimple_ctypes.BinaryOp(
+            op='+', left=target, right=gimple_ctypes.IdentExpr(name=text))))
+
+
 def _lower_write_sequence_to(gen, node: gimple_ctypes.CallExpr):
     """`write_sequence_to(writer, element_fn[, start, end, sep])`, the callback
     overload of `std.format._utils`, for the erased writer word: the runtime's
@@ -7393,7 +7418,15 @@ def _lower_write_sequence_to(gen, node: gimple_ctypes.CallExpr):
             return None
         given[_as_str(_kn)] = _kexpr
     if not gimple_ctypes.TypeLattice.is_word(gen._quick_type(node.args[0])):
-        return None
+        if not is_string_writer_arg(gen, node.args[0]):
+            return None
+        word = open_string_writer(gen)
+        inner = gimple_ctypes.CallExpr(
+            func=fn, args=[gimple_ctypes.IdentExpr(name=word)] + list(node.args[1:]),
+            kwargs=node.kwargs, line=node.line)
+        _lower_write_sequence_to(gen, inner)
+        close_string_writer(gen, node.args[0], word)
+        return 'void', ''
     wt, wv = gen.lower_expr(node.args[0])
     ft, fv = gen.lower_expr(node.args[1])
     call_args = [('int64_t', gen._to_int64(wt, wv)), ('void *', gen._cast('void *', fv))]
@@ -8517,6 +8550,11 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and not gen._locally_binds_name('String')
             and not gen._locally_binds_name('str')):
         fname_raw = 'str'
+    # `String()` is the empty string, a `char *` like every other String.
+    if (fname_raw == 'String' and not node.args and not node.kwargs
+            and not gen._locally_binds_name('String')
+            and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo')):
+        return 'char *', gen._new_val('char *', gen._intern_string(''))
     # `String(py=<box>)` — the PythonObject -> String conversion (2026-10-
     # 21 part 4, further, test_python_object): the value arrives ONLY
     # through the `py=` kwarg (no positional arg), so the positional
@@ -16767,6 +16805,9 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
             _bw, _bt = ginf.box_word_value(gen, _anode, at, av)
             widened.append(gen._cast('int64_t', _bw))
             continue
+        if gimple_ctypes.TypeLattice.is_c_float(at):
+            av = gen._cast('double', f"{av}")
+            at = 'double'
         if gimple_ctypes.TypeLattice.is_double(at):
             # A double has no int64_t spelling: the `mojo_unbox_plain((int64_t)
             # <double>)` below truncates it to the integer (funcs/06's
@@ -24241,6 +24282,8 @@ def _lower_formatter_value(gen, node: gimple_ctypes.SubscriptExpr):
         shim = 'mojo_fmt_str_bool'
     elif tname == 'Float64':
         shim = 'mojo_fmt_repr_float' if is_repr else 'mojo_fmt_str_float'
+    elif tname == 'Float32':
+        shim = 'mojo_fmt_repr_float32' if is_repr else 'mojo_fmt_str_float32'
     elif tname in _FMT_STR_TYPES:
         shim = 'mojo_fmt_repr_str' if is_repr else 'mojo_fmt_str_str'
     elif tname in gen.struct_field_types:
