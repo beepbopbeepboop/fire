@@ -3992,6 +3992,18 @@ _BUILTIN_NAMES = frozenset({
 })
 
 
+# The other builtins a generator expression can name. Capturing one as a
+# parameter passes the builtin itself as a value (`__genexp_0(bytes)`), which
+# the compiled coroutine cannot type. Unlike `_BUILTIN_NAMES`, a local of the
+# enclosing function that shadows one of these IS captured.
+_GENEXP_SHADOWABLE_BUILTINS = frozenset({
+    'ascii', 'bin', 'bytearray', 'bytes', 'callable', 'chr', 'complex',
+    'delattr', 'dir', 'divmod', 'format', 'frozenset', 'hash', 'hex', 'id',
+    'issubclass', 'iter', 'memoryview', 'next', 'object', 'oct', 'ord', 'pow',
+    'repr', 'round', 'slice', 'vars',
+})
+
+
 # Builtins whose argument is consulted for its STATIC TYPE only, at compile
 # time (`type_of(x)` — real Mojo's compile-time analogue of Python's `type(x)`;
 # `__type_of` is the double-underscore spelling the stdlib also uses). They are
@@ -4395,6 +4407,14 @@ class _GenexpDesugarer:
             self._assigned_cache[key] = cached
         return cached
 
+    def _binds(self, fn_body, name) -> bool:
+        """Whether `name` is bound anywhere in an enclosing function's body."""
+        if fn_body is None:
+            return False
+        counts: dict = {}
+        _count_binding_names(fn_body, counts, True)
+        return name in counts
+
     def desugar(self, node, fn_body, fn_params=None):
         """Return the replacement expression for one generator expression,
         or `node` itself when it must be left alone.
@@ -4452,6 +4472,10 @@ class _GenexpDesugarer:
         rebound_names = self._rebound_in(fn_body)
         for name in free:
             if name in _BUILTIN_NAMES or name in self.module_names:
+                continue
+            if (name in _GENEXP_SHADOWABLE_BUILTINS
+                    and not (fn_params and name in fn_params)
+                    and not self._binds(fn_body, name)):
                 continue
             if name in rebound_names:
                 rebound.append(name)

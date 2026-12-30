@@ -551,7 +551,7 @@ def _kind_pair_tag(v: object) -> str:
     return ''
 
 
-def _literal_kind(expr) -> str | None:
+def _literal_kind(expr) -> str | tuple | None:
     """Kind of a bare literal expression, or ('list', elem_kind) for a list
     display of homogeneous literal elements. None when not a literal."""
     if isinstance(expr, N.StringLiteral):

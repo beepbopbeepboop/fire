@@ -181,6 +181,34 @@ _NON_FORWARDING_BUILTINS = frozenset((
     'isinstance', 'issubclass', 'type', 'id', 'hasattr', 'getattr', 'callable',
     'len', 'repr', 'str', 'bool', 'print'))
 
+# A builtin class no struct instance belongs to. A parameter the body tests
+# against one of these also receives that kind of value.
+_NON_STRUCT_CLASSES = ('list', 'tuple', 'dict', 'set', 'str', 'bytes', 'int', 'float', 'bool', 'type')
+
+
+def _gmp_tested_as_non_struct(fn, pname: str) -> bool:
+    """Does `fn` ask `isinstance(pname, <builtin class>)`? Then the parameter is not
+    one struct pointer, whatever the call sites that could be typed pass: a recursive
+    tree walk is called once with a node it constructs and otherwise with words nobody
+    typed, and a struct-typed parameter folds its `isinstance(node, list)` to False."""
+    for n in _walk_ast(fn.body):
+        if not (isinstance(n, CallExpr) and isinstance(n.func, IdentExpr)):
+            continue
+        if _as_str(n.func.name) != 'isinstance' or len(n.args) != 2:
+            continue
+        subject = n.args[0]
+        if not (isinstance(subject, IdentExpr) and _as_str(subject.name) == pname):
+            continue
+        cls = n.args[1]
+        classes: list = [cls]
+        if isinstance(cls, TupleExpr):
+            classes = cls.elements
+        for c in classes:
+            if isinstance(c, IdentExpr) and _as_str(c.name) in _NON_STRUCT_CLASSES:
+                return True
+    return False
+
+
 def _gmi_literal_ctype(node):
     """The ctype of an UNAMBIGUOUS container/string literal, else None.
 
@@ -10126,6 +10154,22 @@ def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     return 'dataclass' in _decs
 
 
+def _dc_preseeded_field_names(self, sn: str) -> list:
+    """The field names of a compiler AST class from its pre-seeded layout, or [].
+
+    A unit of the whole-closure self-host build can have the layout without the
+    `StructDef` that declares it. The row lists the dataclass's fields in
+    declaration order. Answering no fields emitted a runtime constructor that
+    ignored every argument, so `G.AssignStmt(target=..)` built an all-zero
+    node in the self-built compiler."""
+    out: list = []
+    if _as_str(sn) in self._compiler_preseed_struct_home:
+        for _pf in (self.struct_field_types.get(_as_str(sn), {}) or {}):
+            if _as_str(_pf) != '__mojo_type_id':
+                out.append(_as_str(_pf))
+    return out
+
+
 def _dc_class_field_names(self, sn: str) -> list:
     """The ordered dataclass field names of decorated struct `sn` -- the
     KEYS of the mapping CPython's `@dataclass` decorator installs as
@@ -10154,7 +10198,7 @@ def _dc_class_field_names(self, sn: str) -> list:
     if _sd is None:
         _sd = (getattr(self, '_imported_dataclass_defs', None) or {}).get(_as_str(sn))
     if _sd is None:
-        return out
+        return _dc_preseeded_field_names(self, sn)
     _bases = _as_list(getattr(_sd, 'bases', None))
     _own_start = 0
     for _bi in range(len(_bases)):
@@ -10192,7 +10236,7 @@ def _dc_class_field_names(self, sn: str) -> list:
             continue
         if _fn not in out:
             out.append(_fn)
-    return out
+    return out or _dc_preseeded_field_names(self, sn)
 
 
 def _register_literal(text: str) -> str:
@@ -12556,6 +12600,8 @@ def _gmp_struct_params_from_observations(self, _STRUCT_FALLBACKS: list[str], _fn
                 continue
             if pname in ann:
                 continue                         # respect explicit annotation
+            if _gmp_tested_as_non_struct(fn, pname):
+                continue
             cur = _ipt_get(self, callee, pname)
             if cur and cur not in _STRUCT_FALLBACKS:
                 continue
@@ -20940,6 +20986,8 @@ def _gmp_forward_struct_params(self, _STRUCT_FALLBACKS: list[str], _caller_bodie
                         continue            # respect explicit annotation
                     if _fq in _fdflt:
                         continue            # respect default-value inference
+                    if _gmp_tested_as_non_struct(_ffn, _fq):
+                        continue
                     _fcur = self._inferred_param_types.get(
                         _fcallee, {}).get(_fq)
                     if _fcur is not None and _fcur not in _STRUCT_FALLBACKS:
