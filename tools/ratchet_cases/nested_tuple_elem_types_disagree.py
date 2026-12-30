@@ -2,7 +2,9 @@
 # joins to a word, the second's is all str. The self-built compiler compared
 # the two `Type` objects through `_as_str`, found their header bytes equal and
 # kept the first, so the loop unpacked without asking the element's kind.
-import os
+class Result:
+    def __init__(self):
+        self.stdout = 'out\n'
 
 
 def run(py):
@@ -11,4 +13,4 @@ def run(py):
         print(tag, want)
 
 
-run(os)
+run(Result())
