@@ -358,7 +358,9 @@ def refuse_uses(functions, left_out, structs_by_name=None) -> None:
     callers of a function refused here are refused with it."""
     if not left_out:
         return
-    used = [(fn, names_used(fn)) for fn in functions]
+    # `external_call["puts", Int](…)` is lowered by the backend, so a library
+    # that left out `std.ffi`'s declaration of the name still compiles a call.
+    used = [(fn, names_used(fn) - M.EXTERNAL_CALL_NAMES) for fn in functions]
     layouts = [(st, field_type_names(st))
                for st in (structs_by_name or {}).values()]
     compiled = {fn.name for fn in functions}
@@ -401,6 +403,7 @@ def refuse_symbols(symbols, left_out, functions=(), imports=None) -> None:
             raise UncompiledUse(None, name, left_out[name])
     back = {local: module for local, (module, name) in (imports or {}).items()
             if module in M.unbuilt_import_names()
+            and name not in M.bound_later_names()
             and name.lstrip("_") in bound}
     for fn in functions if back else ():
         for node in M.iter_nodes(fn.body):

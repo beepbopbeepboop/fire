@@ -75,14 +75,19 @@ self.step)`. Next steps, in this order: `optional_cells` passes a cell to a
 type; `Optional.write_to` gets a body over the cell; and `fields()` on a
 constructed `FormatStruct` is lifted like any other method call.
 
-## 5. An import cycle leaves the back edge unbound
+## 5. An import cycle: what the back edge still does not bind
 
-`std.sys` and `std.memory` import each other. A module already being built is
-left off the link line of the ones it imports (`build_module_dylib`, "the caller
-links us, we link them"), so a call along that edge has no library to bind. It no
-longer refuses the module: the function that makes the call is left out
-(`doc/ABI.md`, "Any definition the formal path cannot compile"), and a use of it
-says that the two modules import each other. So which half of a cycle has its
-bodies depends on which module the program imports first. Next step: compute the
-exports of a module on the stack from its source, as the overload rows already
-are, and bind them undefined until load time.
+A concrete function of plain words is now bound at load time across the edge
+(`formal/back_edges.py`, `doc/ABI.md` "Import cycles";
+`test_formal_imports.py`, the two `back edge` cases), so which half of a cycle
+the program imports first no longer decides whether such a function has a body.
+
+Status 2026-12-30. Still unbound across a back edge, and left out of the caller
+as before: a struct or trait (its methods too), a template (the module on the
+stack already fixed which instantiations it publishes), a function returning a
+frame or `Optional`, an untyped parameter, a constant, and a name the module on the
+stack only re-exports. Each needs a manifest fact that today comes out of
+compiling the module (`frame_params`, the returned-frame convention, the
+instantiation list). Next step: write those rows from source in
+`back_edges.manifest`, starting with struct methods, and collect the demands a
+back edge states before the module on the stack is compiled.

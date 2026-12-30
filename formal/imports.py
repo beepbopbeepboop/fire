@@ -38,6 +38,7 @@ import cas
 import fire_compiler as F
 
 from formal import model as _model
+from formal import back_edges as BE
 from formal import module_variables
 from formal import true_division
 from formal.named_results import lower_named_results
@@ -6508,6 +6509,12 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
     # The edges back to a module that is being built further up: a cycle.
     cyclic = {m for m, p in depends if os.path.abspath(p) in _stack
               and os.path.abspath(p) not in library_free}
+    BE.note_prefix(here, _model.abi_module_name(module_identity))
+    # What those modules' sources say they will export, bound at load time.
+    forward = list(filter(None, (
+        BE.manifest(p) for p in sorted({os.path.abspath(p)
+                                        for m, p in depends if m in cyclic}))))
+    bound_later = {n for lib in forward for n in lib["map"]}
     for _mod, dep_path in depends:
         if os.path.abspath(dep_path) in library_free:
             continue
@@ -6974,19 +6981,23 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                 _reexports, load_dylib_manifests(dep_dylibs),
                 {_module_identity(m, module_identity) for m in cyclic})
 
+            later = {f"<-{e['symbol']}": "" for lib in forward
+                     for e in lib["exports"]}
+
             def compile_without(left_out):
                 # A compile rewrites the statements it is given.
                 lists, structs = _model.copy_nodes((_rewritten, _borrowed))
                 missing = {**_unbound, **left_out}
-                less = _uncompiled_key(missing, dep_dylibs)
+                less = _uncompiled_key({**missing, **later}, dep_dylibs)
                 variant = dkey + less
                 target = module_dylib_path(out_dir, module_identity,
                                            source_path, arch, variant)
-                with _model.unbuilt_imports(cyclic), (
+                unbuilt = cyclic | {lib["module"] for lib in forward}
+                with _model.unbuilt_imports(unbuilt, bound_later), (
                         contextlib.nullcontext() if target == out
                         else _dylib_lock(target)), (
                         manifest_in_one_write(_manifest_path(target))):
-                    compile_formal_dylib(
+                    built = compile_formal_dylib(
                         _sources, output=target, prove=False, check=False,
                         statements=lists, borrowed_structs=structs,
                         module_prefixes={
@@ -6994,7 +7005,11 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                             **_exist_prefixes},
                         link_dylibs=dep_dylibs, arch=arch,
                         fmt=default_format(arch), reexports=_reexports,
-                        left_out=left_out, unbound=_unbound)
+                        left_out=left_out, unbound=_unbound,
+                        forward=forward)
+                    back_edges = BE.note_bound(
+                        arch, forward,
+                        (built.get("info") or {}).get("external_syms"))
                     # The dependencies, so a program can link them without
                     # re-deriving this module's imports, each with the demands
                     # digest IT was built with: `dylib_chain` looks one up in
@@ -7009,10 +7024,12 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                          for n in asked_originals} if withhold else {},
                         missing, less,
                         [n for n in left_out if UC.source_name(n) in {
-                            m for _t, m, _a, _p in extra_sources}])
+                            m for _t, m, _a, _p in extra_sources}],
+                        back_edges)
                 return target, variant
 
-            memo = _UncompiledMemo(out, dep_dylibs, _unbound, cyclic)
+            memo = _UncompiledMemo(out, dep_dylibs, {**_unbound, **later},
+                                   cyclic)
             left_out.update(memo.read())
             out, variant = _compile_what_compiles(
                 compile_without, {p: _rewritten.get(p) or _lists[p]
@@ -7625,7 +7642,8 @@ def _own_instantiations(consumer_src: str, source_path: str, demap: dict,
 def _record_depends(manifest_path: str, depends: list,
                     instantiations: str = "", withheld: dict = None,
                     uncompiled: dict = None, uncompiled_key: str = "",
-                    uncompiled_instances: list = ()) -> None:
+                    uncompiled_instances: list = (),
+                    back_edges: list = ()) -> None:
     """Record this module's resolved imports in its own manifest, plus the
     demands digest its own library was built with.
 
@@ -7665,6 +7683,7 @@ def _record_depends(manifest_path: str, depends: list,
         payload["uncompiled"] = dict(uncompiled or {})
         payload["uncompiled_key"] = uncompiled_key
         payload["uncompiled_instances"] = sorted(uncompiled_instances)
+        payload["back_edges"] = list(back_edges)
 
     update_dylib_manifest(manifest_path, _record)
 
@@ -7718,12 +7737,16 @@ def dylib_chain(dylib_path: str, _seen=None) -> list:
     _seen.add(key)
     arch = _arch_of_dylib(dylib_path)
     import json
-    depends = []
+    payload = {}
     try:
         with open(_manifest_path(dylib_path)) as f:
-            depends = json.load(f).get("depends_on") or []
+            payload = json.load(f)
     except OSError:
-        depends = []
+        pass
+    # A back edge of an import cycle is loaded beside the library, not linked
+    # by it (`formal/back_edges.py`): the program has to name it too.
+    depends = (payload.get("depends_on") or []) + [
+        {"source": p} for p in payload.get("back_edges") or []]
     out = []
     for dep in depends:
         # Each dependency carries ITS OWN demands digest, not this module's:

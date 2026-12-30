@@ -278,7 +278,11 @@ def link_dylib_with_clang(
     rpath_dirs = set()
     for d in dylibs:
         dylib_path = d.get("path")
-        if dylib_path and os.path.exists(dylib_path):
+        if d.get("forward"):
+            # The back edge of an import cycle: bound at load time, against
+            # whatever image of the process defines it.
+            cmd.extend(f"-Wl,-U,_{sym}" for sym in sorted(d.get("symbols")))
+        elif dylib_path and os.path.exists(dylib_path):
             # Formal dylib: link directly against the dylib file
             cmd.append(dylib_path)
             # Add rpath so the dylib can find its dependencies at runtime

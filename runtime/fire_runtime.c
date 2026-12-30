@@ -34741,8 +34741,10 @@ typedef struct MojoStrWriter {
 } MojoStrWriter;
 
 /* Writers nest (a `write_to` that fills a String of its own), so the open ones
- * are a stack searched by stream. */
-static __thread MojoStrWriter *mojo_strwriters;
+ * are a stack searched by stream.  Not `__thread`: this file is linked into
+ * formal images too, whose layout dyld then rejects ("malformed
+ * thread-local"), and nothing here starts a thread. */
+static MojoStrWriter *mojo_strwriters;
 
 int64_t mojo_strwriter_open(void) {
     MojoStrWriter *w = calloc(1, sizeof *w);

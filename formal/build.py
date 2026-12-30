@@ -52,6 +52,7 @@ from formal import operators as OPS
 from formal import paths as PATHS
 from formal import one_source as OS
 from formal import optional_cells as OC
+from formal import back_edges as BE
 from formal import outgrows as OG
 from formal import python_objects as PO
 from formal import uncompiled as UC
@@ -2613,6 +2614,7 @@ def _with_compile_lock(fn):
 @_with_compile_lock
 @OS.retrying_as_one
 @PO.retrying_with_objects
+@BE.retrying
 @OC.retrying_with_cells
 def compile_formal(source_path: str, output: str = None,
                    test_input: int = 10, prove: bool = True,
@@ -25790,12 +25792,20 @@ def _export_frame_contract(fn) -> list:
             for entry in contract]
 
 
+def _link_line_entry(d: dict) -> dict:
+    """The linker's view of one manifest."""
+    return {"install_name": d["install_name"], "path": d.get("path"),
+            "symbols": d.get("symbols", set()),
+            "forward": d.get("forward", False)}
+
+
 def _record_link_deps(manifest_path: str, linked: list) -> None:
     """Note the libraries this dylib links, so a program can close the set."""
 
     def _record(payload):
         payload["links"] = [{"install_name": d["install_name"],
-                             "path": d.get("path")} for d in linked]
+                             "path": d.get("path")}
+                            for d in linked if not d.get("forward")]
 
     update_dylib_manifest(manifest_path, _record)
 
@@ -26201,7 +26211,6 @@ def _record_namespace(manifest_path: str, reexports: dict,
                           manifests_by_module=manifests_by_module)
 
 
-@OC.retrying_with_cells
 def _emission_error(first, codegen_for, functions: list, structs: list,
                     left_out):
     """The build error for `first`, a refusal of the code generator, together
@@ -26259,6 +26268,8 @@ def _unaccounted_error(source_path: str, unaccounted: list, functions: list):
             else error)
 
 
+@BE.retrying
+@OC.retrying_with_cells
 def compile_formal_dylib(source_paths: list, output: str = None,
                          test_input: int = 10, prove: bool = True,
                          check: bool = True, module_prefixes: dict = None,
@@ -26269,7 +26280,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                          borrowed_structs: list = None,
                          loop_invariants: bool = False,
                          left_out: dict = None,
-                         unbound: dict = None) -> dict:
+                         unbound: dict = None,
+                         forward: list = None) -> dict:
     """Compile `source_paths` into one dylib for `arch`.
 
     `arch`/`fmt` select the CODEGEN and the container, exactly as
@@ -26320,6 +26332,10 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     per-file attribution filter below drops any struct no source of this library
     declares, and a borrowed one is declared by none of them — and what this
     library emits is a call the dependency's own export table answers.
+
+    `forward` is the manifests of the libraries this one binds and does not
+    link: the modules further up an import cycle (`formal/back_edges.py`). The
+    result's `needs_loaded` names the sources among them it did bind.
 
     `left_out` is `{name: why}` for the definitions to build the library
     without, because an earlier try could not compile them (None from a caller
@@ -26391,7 +26407,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # cross-module call is named — a call to a sibling's `base` has to become a
     # reference to `leaf_base_<hash>`, or the library builds and then fails to
     # load with "Symbol not found" for a function its sibling defines.
-    linked = load_dylib_manifests(link_dylibs)
+    linked = load_dylib_manifests(link_dylibs) + list(forward or ())
     # A re-export's symbol comes from the DEFINING module's manifest (see
     # `_record_reexports`): a namespace library being built has an empty
     # `dylib_syms`, so asking it would record no symbol and the consumer would
@@ -26712,7 +26728,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # Same reason and same check as the image path: a sibling library in the
     # wrong container is on this library's `deps` list and will be written into
     # its load commands, so the loader is told to open a file it cannot open.
-    _audit_link_line_containers(linked, fmt, "library", arch)
+    _audit_link_line_containers([d for d in linked if not d.get("forward")],
+                                fmt, "library", arch)
     dylib_syms = {}
     for d in linked:
         for bare, mangled in (d.get("map") or {}).items():
@@ -26722,9 +26739,10 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # module identity, which the map's first-wins-per-bare-name cannot
     # express) and a call's declared return kind.
     dylib_exports = dylib_export_lists(linked)
-    dep_install = [d["install_name"] for d in linked]
+    on_line = [d for d in linked if not d.get("forward")]
+    dep_install = [d["install_name"] for d in on_line]
     dep_syms = {d["install_name"]: list((d.get("map") or {}).values())
-                for d in linked}
+                for d in on_line}
 
     if output is None:
         stem = os.path.splitext(os.path.basename(source_paths[0]))[0] or "module"
@@ -27102,8 +27120,12 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                                   module_prefixes))
         if not exports:
             # A stack-floor initializer serves the functions; a module body
-            # is a program of its own.
-            if left_out and not M.module_body_functions(ordered):
+            # is a program of its own.  An imported module (`left_out` is its)
+            # may also have lost every export to the pruning of templates
+            # nothing demands, with nothing left out: an import alone asks
+            # for nothing, as at the gate above.
+            if left_out is not None \
+                    and not M.module_body_functions(ordered):
                 return library_without_code()
             raise FormalBuildError("formal dylib has no public functions")
         # The same DT_RUNPATH threading as the executable branch, from the
@@ -27195,8 +27217,12 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                                   module_prefixes))
         if not exports:
             # A stack-floor initializer serves the functions; a module body
-            # is a program of its own.
-            if left_out and not M.module_body_functions(ordered):
+            # is a program of its own.  An imported module (`left_out` is its)
+            # may also have lost every export to the pruning of templates
+            # nothing demands, with nothing left out: an import alone asks
+            # for nothing, as at the gate above.
+            if left_out is not None \
+                    and not M.module_body_functions(ordered):
                 return library_without_code()
             raise FormalBuildError("formal dylib has no public functions")
         external_syms = info.get("external_syms") or []
@@ -27242,8 +27268,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         obj_bytes,
         external_syms=all_external_syms,
         arch=arch,
-        dylibs=[{"install_name": d["install_name"], "path": d.get("path"),
-                  "symbols": d.get("symbols", set())} for d in linked] or None,
+        dylibs=[_link_line_entry(d) for d in linked] or None,
         install_name=install_name,
         exports=exports,
         deps=dep_install,
@@ -27298,9 +27323,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                 obj_bytes,
                 external_syms=external_syms,
                 arch=arch,
-                dylibs=[{"install_name": d["install_name"],
-                          "path": d.get("path"),
-                          "symbols": d.get("symbols", set())} for d in linked] or None,
+                dylibs=[_link_line_entry(d) for d in linked] or None,
                 install_name=install_name,
                 exports=exports,
                 deps=dep_install,

@@ -2187,26 +2187,36 @@ def imported_callee_refusal(name: str, sym, fn_name: str,
 _UNBUILT_IMPORTS: frozenset = frozenset()
 
 
+#: …and the names of theirs that are bound at load time instead.
+_BOUND_LATER: frozenset = frozenset()
+
+
 @contextlib.contextmanager
-def unbuilt_imports(modules):
+def unbuilt_imports(modules, bound_later=()):
     """While compiling a library whose imports `modules`, as it spells them, are
     further up the build: an import cycle, so no library binds the edge."""
-    global _UNBUILT_IMPORTS
-    outer, _UNBUILT_IMPORTS = _UNBUILT_IMPORTS, frozenset(modules)
+    global _UNBUILT_IMPORTS, _BOUND_LATER
+    outer = _UNBUILT_IMPORTS, _BOUND_LATER
+    _UNBUILT_IMPORTS = frozenset(modules)
+    _BOUND_LATER = frozenset(bound_later)
     try:
         yield
     finally:
-        _UNBUILT_IMPORTS = outer
+        _UNBUILT_IMPORTS, _BOUND_LATER = outer
 
 
 def import_cycle_note(module: str) -> str:
     return (f"`{module}` imports this module in its turn, and a library is "
-            f"linked to the ones built before it, so nothing it defines can be "
-            f"bound from here")
+            f"linked to the ones built before it, so only a concrete function "
+            f"of plain words that the module compiles can be bound from here")
 
 
 def unbuilt_import_names() -> frozenset:
     return _UNBUILT_IMPORTS
+
+
+def bound_later_names() -> frozenset:
+    return _BOUND_LATER
 
 
 def import_cycle_refusal(fn_name: str, name: str, module: str) -> str:
