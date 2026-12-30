@@ -11579,7 +11579,7 @@ def _known_field_elem_type(gen, member: str) -> str | None:
         return None
     for _sn in gen.struct_field_types:
         _ft: dict = gen.struct_field_types[_sn]
-        if member in _ft and _ft[member] == 'MojoList *':
+        if member in _ft and gimple_ctypes.TypeLattice.is_list(_ft[member]):
             _em: dict = gen._field_elem_types.get(_sn, {})
             if member not in _em:
                 return None
