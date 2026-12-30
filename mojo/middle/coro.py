@@ -10255,10 +10255,13 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             tramp_params = list(inner.params)
             _dyn = []
             for _pn, _pa in tramp_params:
-                if _pa is None and not _pn.startswith('*') \
+                # `not _pa`, never `_pa is None`: on an inherited method's
+                # deep-copied params tuple an absent annotation does not
+                # answer `is None` compiled (test_set.py).
+                if not _pa and not _pn.startswith('*') \
                         and _pn in (c.get('param_kinds') or {}):
                     _dyn.append((_pn, c['param_kinds'][_pn]))
-                elif _pa is None and not _pn.startswith('*') and not _evidently_int_name(_pn, inner.body):
+                elif not _pa and not _pn.startswith('*') and not _evidently_int_name(_pn, inner.body):
                     _dyn.append((_pn, 'object'))
                 else:
                     _dyn.append((_pn, _pa))
