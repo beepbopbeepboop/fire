@@ -447,6 +447,22 @@ def _literal_exceeds_int64(digits: str, base: int) -> bool:
     return n > 19 or (n == 19 and d > '9223372036854775807')
 
 
+def _uint64_c_literal(text: str, base: int) -> str:
+    """The C constant for a decimal or hex literal `text` (underscores already
+    dropped) that fits `uint64_t`, else ''."""
+    if base == 10:
+        digits = text.lstrip('0')
+        if len(digits) > 20 or (len(digits) == 20 and digits > '18446744073709551615'):
+            return ''
+        return digits + 'ULL'
+    if base == 16:
+        digits = text[2:].lstrip('0')
+        if len(digits) > 16:
+            return ''
+        return '0x' + digits + 'ULL'
+    return ''
+
+
 def _lower_IntLiteral(gen, node) -> tuple[str, str]:
     value = _signed_int64(_as_intlit_node(node).value)
     # Check if the literal has raw source text that represents a value
@@ -474,6 +490,9 @@ def _lower_IntLiteral(gen, node) -> tuple[str, str]:
             _t = gen._call_expr('int64_t', 'mojo_make_int_base',
                                 [('char *', _cstr), ('int64_t', _base_val)])
             gen._word_mark_boxed(_t)  # mark as boxed (bignum)
+            _u64 = _uint64_c_literal(_text, _base)
+            if _u64:
+                gen._words.u64_literals[_t] = _u64
             return 'int64_t', _t
     if -0x80000000 <= value <= 0x7FFFFFFF:
         # `'%d'`, not `str(value)`: compiled, `str` of a word that equals a class
@@ -12777,6 +12796,17 @@ def _lower_percent_width_args(gen, rhs_exprs, arg_i: int, dyn: int) -> list:
     return out
 
 
+def _unsigned_word_pair(left_node, lt: str, right_node, rt: str) -> bool:
+    """Whether both operands of an integer operation are 64-bit unsigned: at
+    least one is `uint64_t`, and the other is too or is a literal (which takes
+    the other operand's type, as Mojo's does)."""
+    if lt == 'uint64_t':
+        return rt == 'uint64_t' or isinstance(right_node, gimple_ctypes.IntLiteral)
+    if rt == 'uint64_t':
+        return isinstance(left_node, gimple_ctypes.IntLiteral)
+    return False
+
+
 def _lower_floordiv(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     lt, lv = gen.lower_expr(node.left)
     rt, rv = gen.lower_expr(node.right)
@@ -12817,6 +12847,14 @@ def _lower_floordiv(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                             ('int', '1' if _ld else '0'),
                             ('int', '1' if _rd else '0')])
         return 'int64_t', t
+    if _unsigned_word_pair(node.left, lt, node.right, rt):
+        # `UInt64 // UInt64`: C's unsigned `/` is the floor. The signed helper
+        # below reads the top half of the range as negative.
+        _lu = gen._cast('uint64_t', f"{lv}")
+        _ru = gen._cast('uint64_t', f"{rv}")
+        _chk = gen._call_expr('int64_t', 'mojo_int_divisor',
+                              [('int64_t', gen._cast('int64_t', _ru))])
+        return 'uint64_t', gen._binop('uint64_t', _lu, '/', gen._cast('uint64_t', _chk))
     if lt in gimple_ctypes._FLOAT_TYPES or rt in gimple_ctypes._FLOAT_TYPES:
         td = gimple_ctypes.TypeLattice.join(lt, rt)
         t1 = gen._binop(td, f"{lv}", '/', f"{rv}")
