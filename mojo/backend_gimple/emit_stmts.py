@@ -2330,7 +2330,11 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             ggc._refuse_namedtuple_tuple_use(gen, vtype, 'unpacking')
             # CPython's unpack raises ValueError on a length mismatch instead of
             # reading past the end / dropping the excess (see _unpack_len_guard).
-            _unpack_len_guard(gen, vtype, v, len(targets))
+            # A tagged nested generator tuple packs [tag, word] pairs, so the
+            # guard must halve the physical list length before comparing
+            # (`pairs=True`) when the value is a tagged-gen-tuple box.
+            _unpack_len_guard(gen, vtype, v, len(targets),
+                              pairs=v in getattr(gen, '_tagged_gen_tuple_locals', ()))
             _slot_tags = gen._tuple_slot_tagged.get(v)
             if _slot_tags is None and isinstance(node.value, gimple_ctypes.CallExpr) \
                     and isinstance(node.value.func, gimple_ctypes.IdentExpr):
@@ -9891,7 +9895,7 @@ def _unpack_namedtuple_fields(gen, vtype, v, targets: list) -> bool:
 
 
 def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
-                      mode: int = 0) -> None:
+                      mode: int = 0, pairs: bool = False) -> None:
     """Emit CPython's `ValueError` when the iterable being unpacked has the
     wrong length: `mode` 0 = exactly `n_targets`, 2 = at least (starred target).
     The runtime picks the exact text from the two counts (see
@@ -9905,6 +9909,9 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     unpack itself. Emitted only for the containers whose length this runtime
     can ask; a generator or an erased word keeps the old behaviour rather than
     being materialized on a path that was never measured.
+
+    `pairs` is for a tagged nested generator tuple box ([tag, word] pairs):
+    the logical length is half the physical list length (see the list arm).
     """
     # The two literal arguments go through REAL temps each, at the top:
     # `_rt_void` takes VALUES, and an int64_t temp is what the WORD arm
@@ -9916,6 +9923,18 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     _m64 = gen._new_val('int64_t', str(mode))
     if gimple_ctypes.TypeLattice.is_list(vtype):
         ln = gen._rt_call('int64_t', 'mojo_list_len', [f"{v}"])
+        if pairs:
+            # A tagged nested generator tuple box packs [tag, word] pairs
+            # (`__mojo_tuple_box_tag_K`), so its physical length is TWICE
+            # the logical tuple length CPython counts. Halve before the
+            # compare (and before the error text reads `got`): comparing
+            # the physical length against the target count raised
+            # "too many values to unpack" on every well-formed tagged
+            # unpack (`nm, = args` over a 1-tuple whose box has 2 slots).
+            _half = gen._new_temp('int64_t')
+            _two = gen._new_val('int64_t', '2')
+            gen._binop_into(_half, ln, '/', _two)
+            ln = _half
     elif gimple_ctypes.TypeLattice.is_cstr(vtype):
         # A str unpacks its CHARACTERS, so the count is the codepoint count,
         # not strlen of a UTF-8 byte sequence.
