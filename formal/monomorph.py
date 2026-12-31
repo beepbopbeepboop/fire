@@ -2253,17 +2253,20 @@ def _scoped_node_walks(stmts):
             yield None, list(M.iter_nodes(st)), False
 
 
-def _open_parameter_names(fn) -> set:
-    """The bracket parameters of the function `fn`: what a bracket inside it
-    spells with one of them is bound only when `fn` is instantiated."""
+def _open_parameter_names(fn) -> tuple:
+    """`(all, values)`: the bracket parameters of the function `fn` — what a
+    bracket inside it spells with one of them is bound only when `fn` is
+    instantiated — and those of them that stand for a number or a flag."""
     if not isinstance(fn, F.FunctionDef):
-        return set()
+        return set(), set()
     from formal import template_overloads as TO   # lazy — cycle
     annotations = getattr(fn, "comptime_param_annotations", None) or {}
+    kinds = {str(n).lstrip("*"): TO._VALUE_BOUNDS.get(str(annotations.get(n, "")))
+             for n in getattr(fn, "comptime_params", None) or ()}
     # Not a string parameter: a callee over one is compiled with the string it
     # was instantiated with, and left uninstantiated compares a word.
-    return {str(n).lstrip("*") for n in getattr(fn, "comptime_params", None) or ()
-            if TO._VALUE_BOUNDS.get(str(annotations.get(n, ""))) != "str"}
+    return ({n for n, k in kinds.items() if k != "str"},
+            {n for n, k in kinds.items() if k not in (None, "str")})
 
 
 def _names_one_of(func, names) -> bool:
@@ -2315,24 +2318,30 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
         permissive: dict = {}
         bare_inferred: dict = {}
         tnames = set(demandable_template_names(consumer_src))    # once, not per call node
+        declared = [st.name for st in stmts
+                    if isinstance(st, (F.FunctionDef, F.StructDef))]
+        sole = {n for n in declared if declared.count(n) == 1}
         for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
             values = facts.scope_values(enclosing, in_fn)
             # The display-scope guard (round 9, W2-d): a display element
             # naming this scope's own template parameter is not a
             # closed spelling — see `_display_element_text`.
             display_scope = facts.display_scope(enclosing)
-            open_names = _open_parameter_names(enclosing)
+            open_names, open_values = _open_parameter_names(enclosing)
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
                 base = _callee_base(node)
                 if base is not None:
                     base = defining.get(base, base)
-                    if open_names and _names_one_of(node.func, open_names):
-                        # `g[T]()` inside `f[T: AnyType]` states no
-                        # instantiation: `T` is bound only when `f` is
-                        # instantiated, and the concrete demand is read from
-                        # that instantiated body.
+                    if _names_one_of(node.func, open_values) or (
+                            base not in sole
+                            and _names_one_of(node.func, open_names)):
+                        # `g[n]()` inside `f[n: Int]` states no
+                        # instantiation: a number is not yet there. Nor does
+                        # `g[T]()` with `g` imported or overloaded, where `T`
+                        # names no type to choose a template by; a `g` this
+                        # module declares once needs no choice.
                         continue
                     loose = _bracket_all_args(node.func, values,
                                               display_scope)
