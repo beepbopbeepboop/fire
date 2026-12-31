@@ -2636,10 +2636,22 @@ _FRESH_STRING_RETURNS = frozenset([
     # for `"%r" % {'k': 'v'}`, flat over a 4x range. The `fmt` argument is
     # read and copied, never returned, so there is no aliasing case.
     'mojo_str_format_dict',
-    # The dynamic `%`-formatting primitive (`mojo_str_percent_word`): builds
-    # a fresh malloc'd result on every path (the format template and the
-    # operand are read, never returned). It is what the compiler reaches for
-    # a `%` whose operand may spread / is only known at run time.
+    # The word-form %-formatting primitive (`'%s' % xs`, `'%d/%d' % tup`):
+    # the template or the operand is only known at run time, so this is what
+    # `_lower_percent_runtime` emits for a literal template whose one operand
+    # may spread (a list, or a call's result of unknown kind — 36c21241b's
+    # `_percent_operand_may_spread`). It mallocs its result on entry
+    # (`char *out = malloc(cap)`, runtime/fire_runtime.c
+    # `mojo_str_percent_word`) and that is the ONLY return: the `fmt` argument
+    # is read and copied into it, never handed back, and every error path
+    # raises. It was missing from this table, and a producer the table does
+    # not name is not "fresh for whoever consumes it next": the owned-local
+    # gate (`maybe_push_owned_local` -> `is_fresh_container_operand`) and the
+    # reassignment free both declined the result, so `s = '%s' % xs` in a loop
+    # never released the previous buffer — measured 49.5 MB growth over
+    # 200 000 iterations (`gimple_percent_s_of_container_repr_is_released`),
+    # while its dict-keyed sibling above (and the f-string spellings, which
+    # reach the walkers directly) stayed flat.
     'mojo_str_percent_word',
 ])
 

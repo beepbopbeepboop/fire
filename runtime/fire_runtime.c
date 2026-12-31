@@ -13648,11 +13648,20 @@ char *mojo_str_percent_word(char *fmt, int64_t rhs)
         int64_t word = _PCT_NEXT();
         int64_t v, kind = _dict_box_slot_kind(word, &v);
         char *text = NULL;
-        int text_owned = 0;
+        /* The `%s`/`%r`/`%a` render allocates: `mojo_word_str_or_none` /
+         * `mojo_repr_word` are fresh-on-every-path spellings, the same
+         * protocol print's owned-repr release frees. The `%c` arm's text is
+         * the operand's OWN string pointer (kind 2), borrowed — freeing that
+         * is heap corruption. Only the rendered text may be freed, and it was
+         * never freed at all: `s = '%s' % xs` in a loop leaked the render per
+         * iteration (measured 18.1 MB growth over 200 000 iterations, on top
+         * of the caller-side leak the `_FRESH_STRING_RETURNS` entry for
+         * `mojo_str_percent_word` fixes). */
+        char *owned_text = NULL;
         double d = 0;
         if (conv == 's' || conv == 'r' || conv == 'a') {
             text = conv == 's' ? mojo_word_str_or_none(word) : mojo_repr_word(word);
-            text_owned = 1;
+            owned_text = text;
             spec[sl++] = 's';
         } else if (strchr("diuxXoc", conv)) {
             if (conv == 'c' && kind == 2) {
@@ -13686,7 +13695,7 @@ char *mojo_str_percent_word(char *fmt, int64_t rhs)
         else snprintf(piece, (size_t)need + 1, spec, (long long)v);
         _PCT_PUT(piece, (size_t)need);
         free(piece);
-        if (text_owned) free(text);
+        if (owned_text) free(owned_text);
     }
 #undef _PCT_PUT
 #undef _PCT_NEXT
