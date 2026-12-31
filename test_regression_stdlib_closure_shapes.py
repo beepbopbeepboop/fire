@@ -339,6 +339,30 @@ def main():
 main()
 '''
 
+# A function (or closure) returning a str from one arm and a container literal
+# from another returns the tagged word, not `char *`.
+STR_OR_CONTAINER_RETURN = '''
+def k(n):
+    def g():
+        if n == 1:
+            return 'one'
+        if n == 2:
+            return ['a']
+        if n == 3:
+            return ('a', 'b')
+        return None
+    return g()
+
+def main():
+    for i in range(5):
+        r = k(i)
+        print(r, isinstance(r, str), isinstance(r, list))
+    a, b = k(3)
+    print(a + b)
+
+main()
+'''
+
 PROGRAMS = [
     ('subclass-retypes-an-inherited-word-field', SUBCLASS_RETYPES_AN_INHERITED_WORD_FIELD),
     ('coroutine-keyword-hole-takes-its-default', COROUTINE_KEYWORD_HOLE),
@@ -351,6 +375,7 @@ PROGRAMS = [
     ('property-generator', PROPERTY_GENERATOR),
     ('operator-keys', OPERATOR_KEYS),
     ('omitted-default-yield', OMITTED_DEFAULT_YIELD),
+    ('str-or-container-return', STR_OR_CONTAINER_RETURN),
     ('argparse-objects', ARGPARSE_OBJECTS),
     ('dict-view-and-percent', DICT_VIEW_AND_PERCENT),
 ]
