@@ -11576,6 +11576,38 @@ class Interpreter:
     def execute_ExprStmt(self, node):
         """Execute expression statement."""
         v = node.value
+        # Intercept String.write / String.write_string calls at the statement
+        # level: the compiled path rewrites `s.write(...)` into a rebinding
+        # `s = s + str(args...)`, so the interpreter must do the same instead
+        # of raising AttributeError.
+        if isinstance(v, N.CallExpr) and isinstance(v.func, N.MemberExpr):
+            member = v.func.member
+            if member in ('write', 'write_string'):
+                receiver = v.func.obj
+                if isinstance(receiver, (N.IdentExpr, N.MemberExpr)):
+                    # Build the right‑hand side as a chain of BinaryOp(
+                    # op='+', left=receiver, right=str(arg))
+                    # that mirrors _lmc_string_writer in the compiled backend.
+                    value = receiver
+                    for arg in v.args:
+                        str_call = N.CallExpr(
+                            func=N.IdentExpr(name='str'),
+                            args=[arg],
+                            line=v.line,
+                            col=v.col,
+                        )
+                        value = N.BinaryOp(
+                            op='+', left=value, right=str_call,
+                            line=v.line, col=v.col,
+                        )
+                    assign = N.AssignStmt(
+                        target=receiver,
+                        value=value,
+                        line=v.line,
+                        col=v.col,
+                    )
+                    self.execute_AssignStmt(assign)
+                    return None
         if isinstance(v, N.IdentExpr) and v.name == 'alias':
             # `alias NAME = VALUE` is not a keyword here: the parser leaves it as
             # a bare `ExprStmt(IdentExpr 'alias')` immediately followed by the
