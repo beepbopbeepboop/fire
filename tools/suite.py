@@ -5786,8 +5786,7 @@ test('linked-list-link-mode-builds', [PY, 'test_linked_list_link_mode_builds.py'
 test('linked-list-iteration', [PY, 'test_linked_list_iteration.py'], mem='tiny',
      extra=['test_linked_list_iteration.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode for-loop iteration over LinkedList[String/Float64/Bool/UInt64/Int]',
-     disabled='bugs/gate-linked-list-iteration.md')
+     desc='link-mode for-loop iteration over LinkedList[String/Float64/Bool/UInt64/Int]')
 # pop()/maybe_pop() return values: unsafe_take_pointee on a struct element
 # aliased the pointee, so _into_value read the freed node storage after
 # dealloc(nn) (1024-as-double garbage). One combined program through
