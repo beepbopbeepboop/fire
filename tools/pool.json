@@ -113,7 +113,10 @@
       "kind": "opencode",
       "recover_hours": 2.5,
       "long_recover_days": 15,
-      "class": "easy"
+      "class": "easy",
+      "also": [
+        "mid"
+      ]
     },
     {
       "name": "sonnet",
