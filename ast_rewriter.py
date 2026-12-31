@@ -38,7 +38,7 @@ from fire_compiler import (
     IdentExpr, BinaryOp, CallExpr, MemberExpr, SubscriptExpr, TernaryExpr,
     AssignStmt, ExprStmt, IntLiteral, FloatLiteral, StringLiteral, UnaryOp,
     StructDef, FunctionDef, ForStmt, Generator, Parser, py_tokenize,
-    BoolLiteral, VarDecl, ReturnStmt, RaiseStmt, LambdaExpr,
+    BoolLiteral, VarDecl, ReturnStmt, RaiseStmt, LambdaExpr, Comprehension, ImportStmt,
     _as_str, _as_list, _as_dict,
 )
 
@@ -951,12 +951,36 @@ def _build_re_dotall(b):     return IntLiteral(value=16)
 def _build_re_verbose(b):    return IntLiteral(value=64)
 
 
+# The local names `sys` is bound to (`import sys as _sys`), collected by
+# `rewrite` from each module it sees.
+_SYS_NAMES: set = {'sys'}
+
+
+def _collect_sys_aliases(node):
+    if not dataclasses.is_dataclass(node):
+        return
+    if isinstance(node, ImportStmt):
+        if _as_str(node.module) == 'sys' and node.alias:
+            _SYS_NAMES.add(_as_str(node.alias))
+        for pair in (node.extra or []):
+            if _as_str(pair[0]) == 'sys' and pair[1]:
+                _SYS_NAMES.add(_as_str(pair[1]))
+        return
+    for f in dataclasses.fields(node):
+        if f.name in _SKIP_FIELDS:
+            continue
+        val = getattr(node, f.name)
+        if isinstance(val, list):
+            for item in val:
+                _collect_sys_aliases(item)
+
+
 def _not_sys_stream(b):
     """Guard for the .stdout/.stderr rules: `sys.stdout`/`sys.stderr` (real
     Python file objects, used throughout this codebase as `file=sys.stderr`)
     must not be reinterpreted as a subprocess result's captured output."""
     obj = b['x']
-    return not (isinstance(obj, IdentExpr) and obj.name == 'sys')
+    return not (isinstance(obj, IdentExpr) and _as_str(obj.name) in _SYS_NAMES)
 
 
 RULES = [
@@ -1668,9 +1692,67 @@ def desugar_field_defaults(stmts: list) -> list:
     return stmts
 
 
+def _qualify_names(node, owner: str, names: set):
+    """`node` with each read of a name in `names` spelled `owner.<name>`. A
+    lambda or comprehension body does not see class-body names, so is left."""
+    if not dataclasses.is_dataclass(node) or isinstance(node, (LambdaExpr, Comprehension)):
+        return node
+    if isinstance(node, IdentExpr):
+        if _as_str(node.name) in names:
+            return MemberExpr(obj=IdentExpr(name=owner, line=node.line, col=node.col),
+                              member=node.name, line=node.line, col=node.col)
+        return node
+    for f in dataclasses.fields(node):
+        if f.name in _SKIP_FIELDS:
+            continue
+        val = getattr(node, f.name)
+        if dataclasses.is_dataclass(val):
+            setattr(node, f.name, _qualify_names(val, owner, names))
+        elif isinstance(val, list):
+            for i in range(len(val)):
+                item = val[i]
+                if dataclasses.is_dataclass(item):
+                    val[i] = _qualify_names(item, owner, names)
+                elif isinstance(item, tuple) and len(item) == 2:
+                    # dict pairs and keyword arguments
+                    k = item[0]
+                    v = item[1]
+                    if dataclasses.is_dataclass(k):
+                        k = _qualify_names(k, owner, names)
+                    if dataclasses.is_dataclass(v):
+                        v = _qualify_names(v, owner, names)
+                    val[i] = (k, v)
+    return node
+
+
+def qualify_class_body_refs(stmts: list) -> None:
+    """A class-body value may read an earlier attribute of the same body by
+    its bare name (`nowhitespace = '[^' + whitespace[1:]`, textwrap). No scope
+    holds those names where the value is evaluated, so they read as 0; spell
+    them `Cls.name`, which is what they mean."""
+    for st in (stmts or []):
+        if not isinstance(st, StructDef):
+            continue
+        owner = _as_str(st.name)
+        names: set = set()
+        for field in (st.fields or []):
+            if isinstance(field, AssignStmt) and isinstance(field.target, IdentExpr):
+                aname = _as_str(field.target.name)
+            elif isinstance(field, VarDecl) and field.value is not None:
+                aname = _as_str(field.name)
+            else:
+                continue
+            if names and field.value is not None:
+                field.value = _qualify_names(field.value, owner, names)
+            names.add(aname)
+
+
 def rewrite(stmts: list) -> list:
     """Entry point: run the full registered ruleset over a parsed module."""
     stmts = desugar_field_defaults(stmts)
+    qualify_class_body_refs(stmts)
+    for st in (stmts or []):
+        _collect_sys_aliases(st)
     return rewrite_module(stmts, TRIE)
 
 

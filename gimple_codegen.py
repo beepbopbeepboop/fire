@@ -2500,6 +2500,7 @@ class GimpleGen:
         # inner dict's value type fell back to a generic default and the
         # write lowered as `mojo_list_set_int`, SIGBUS. Confirmed via lldb.
         self._class_attrs: dict[str, dict[str, str]] = {}
+        self._regex_cattrs: set = set()    # _classattr_ globals holding a `re.compile(...)` result
         self._callable_cattr_globals: set = set()    # _classattr_ globals whose class-body value is a FUNCTION (module scope), so `Cls.attr(...)` calls through the global (emit_methods._class_attr_callable_call)
         # Nested-annotated for the same reason as `_class_attrs` just above:
         # bare `dict` left the inner value kind unknown, so the compiled
@@ -3862,6 +3863,9 @@ class GimpleGen:
         # level) `_link_needs_cxx = True` write keeps working exactly as
         # before even though it doesn't ALSO reach through this list.
         self._link_needs_cxx_box: list = [False]
+        # The program this unit belongs to links against the stdlib dylib (set
+        # on the link-mode root and every unit compiled for it).
+        self.link_program: bool = link_imports
         # Shared-by-reference mirror of "some companion .cpp on the link
         # line (this module's own, an imported sibling's, or one found at
         # any deeper nesting) includes <fire_async_runtime.h> and thus

@@ -605,6 +605,9 @@ def _excluded_platform(fname: str) -> bool:
 # dylib-linked binary aborted at load. It compiles under the real-Lib
 # relaxed rule in `compile_module_to_c` below (its one nested generator is
 # stubbed rather than refusing the whole module).
+# `textwrap` is argparse's help-text wrapper (`HelpFormatter._split_lines` and
+# `_fill_text` do `import textwrap`): without it `print_help` raised
+# module-not-compiled.
 # `shutil` is argparse's `HelpFormatter.__init__` width fallback
 # (`import shutil; shutil.get_terminal_size().columns` when width is
 # None — the default every `ArgumentParser(...)` construction reaches
@@ -617,7 +620,7 @@ def _excluded_platform(fname: str) -> bool:
 # the tree-local `runtime/dylib_members/shutil.py`, which provides only
 # `get_terminal_size` (the one entry point argparse calls).
 CPYTHON_DYLIB_MODULES = ('argparse', '_colorize', 'warnings', '_py_warnings',
-                         'shutil')
+                         'shutil', 'textwrap')
 
 
 def _cpython_lib_roots() -> list:
@@ -865,6 +868,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             if path.endswith('.py'):
                 import ast_rewriter as _ast_rewriter
                 _ast_rewriter._record_dataclass_noninit(_stmts)
+                _ast_rewriter.qualify_class_body_refs(_stmts)
                 if not _is_library_member(path):    # see `in_library_dylib`
                     _ast_rewriter.add_factory_methods(_stmts)
                 # The pipeline's own steps for a Python module (`_run_pipeline`): the A3

@@ -5676,6 +5676,8 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             t = gmp._cattr_read(gen, gname, gtype)
         else:
             t = gmp._cattr_instance_read(gen, ov, ot, node.member, gname, gtype)
+        if gname in gen._regex_cattrs:
+            gen._word_mark_dyn(t)
         return gtype, t
     elif (struct_name in class_attrs and node.member in class_attrs[struct_name]
             and gimple_ctypes.TypeLattice.ends_in_star(ot)):
@@ -12405,8 +12407,44 @@ def _lower_percent(gen, node: gimple_ctypes.BinaryOp):
     if isinstance(node.left, gimple_ctypes.StringLiteral):
         fmt_text, is_fstring = gen._decode_str_literal_text(node.left.value, gimple_ctypes._str_literal_interp_flag(node.left))
         if not is_fstring:
+            if _percent_operand_may_spread(gen, node.right, fmt_text):
+                return _lower_percent_runtime(gen, node)
             return gen._lower_percent_format(node, fmt_text)
+    elif gimple_ctypes.TypeLattice.is_cstr(gen._quick_type(node.left)):
+        return _lower_percent_runtime(gen, node)
     return None  # sentinel: caller falls through to generic numeric `%`
+
+
+def _percent_operand_may_spread(gen, rhs, fmt_text: str) -> bool:
+    """True when the one non-literal operand of a literal template may be a
+    tuple, which spreads over the specs: a tuple held in a name, or (for `%s`)
+    a call's result of unknown kind."""
+    if isinstance(rhs, gimple_ctypes.TupleExpr):
+        return False
+    _t = gen._quick_type(rhs)
+    if gimple_ctypes.TypeLattice.is_list(_t):
+        return True
+    return (isinstance(rhs, gimple_ctypes.CallExpr) and _t == 'int64_t'
+            and fmt_text.count('%') == fmt_text.count('%s') + fmt_text.count('%r'))
+
+
+def _lower_percent_runtime(gen, node):
+    """`template % operand` parsed at run time (`mojo_str_percent_word`)."""
+    lt, lv = gen.lower_expr(node.left)
+    fmt = gen._coerce_to_type(lt, 'char *', lv)
+    if lv.startswith('_slit_'):
+        fmt = gen._new_val('char *', lv)
+    rt, rv = gen.lower_expr(node.right)
+    if gimple_ctypes.TypeLattice.is_double(rt):
+        word = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
+    elif gimple_ctypes.TypeLattice.is_cstr(rt):
+        word = gen._call_expr('int64_t', 'mojo_box_from_str', [('char *', rv)])
+    elif rt == 'int64_t':
+        word = rv
+    else:
+        word = gen._to_int64(rt, rv)
+    return 'char *', gen._call_expr('char *', 'mojo_str_percent_word',
+                                    [('char *', fmt), ('int64_t', word)])
 
 
 def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
@@ -12567,7 +12605,8 @@ def _lower_percent_dict(gen, node: gimple_ctypes.BinaryOp):
     # there is still one implementation of "what a dict looks like". A NULL
     # is tolerated by the callee (it degrades to copying the spec through),
     # so a caller in a TU with no reflection block is not made worse by this.
-    t = gen._rt_call('char *', 'mojo_str_format_dict', [f"{lvs}", f"{rvs}", '_mojo_repr_dict'])
+    t = gen._rt_call('char *', 'mojo_str_format_dict',
+                     [f"{lvs}", f"{rvs}", ginf.elem_repr_operand(gen, '_mojo_repr_dict')])
     return 'char *', t
 
 
@@ -12594,8 +12633,10 @@ def _lower_percent_bytes_dict(gen, node: gimple_ctypes.BinaryOp):
     lvs = lv if gimple_ctypes.TypeLattice.is_bytes(lt) else gen._cast('MojoBytes *', lv)
     rvs = rv if gimple_ctypes.TypeLattice.is_dict(rt) else gen._cast('MojoDict *', rv)
     t = gen._rt_call('MojoBytes *', 'mojo_bytes_format_dict',
-                     [f"{lvs}", f"{rvs}", '_mojo_repr_dict', '_mojo_repr_list',
-                      '_mojo_repr_set'])
+                     [f"{lvs}", f"{rvs}",
+                      ginf.elem_repr_operand(gen, '_mojo_repr_dict'),
+                      ginf.elem_repr_operand(gen, '_mojo_repr_list'),
+                      ginf.elem_repr_operand(gen, '_mojo_repr_set')])
     return 'MojoBytes *', t
 
 
