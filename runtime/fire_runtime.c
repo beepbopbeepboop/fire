@@ -8462,6 +8462,33 @@ static int _cstr_region_eq_utf8(char *s, int64_t start, int64_t stop, char *need
     return memcmp(s + bstart, needle, needle_len) == 0;
 }
 
+/* The byte length of `s` when it is a big buffer of plain ASCII, -2 when it is
+ * a big buffer that is not, and -1 when it is not big. It is measured once (the big-string cache), so a scanner that compares short
+ * regions deep inside a long text does not rescan the prefix every time. */
+static int64_t _big_ascii_len(const char *s);
+
+/* The compare itself, for `s` of `slen` bytes whose offsets are byte offsets. */
+static int _region_eq_bytes(const char *s, int64_t slen, int64_t start,
+                            int64_t stop, const char *needle)
+{
+    if (start < 0 || stop < 0 || stop == MOJO_SLICE_STOP_OMITTED) {
+        /* The omitted marker first, before it can be taken for an offset. */
+        if (stop == MOJO_SLICE_STOP_OMITTED) stop = slen;
+        if (start < 0) start += slen;
+        if (stop  < 0) stop  += slen;
+    }
+    if (start < 0) start = 0;
+    if (stop > slen) stop = slen;
+    if (start >= stop) return needle[0] == '\0';
+    int64_t region_len = stop - start;
+    size_t needle_len = strlen(needle);
+    if ((size_t)region_len != needle_len) return 0;
+    return memcmp(s + start, needle, needle_len) == 0;
+}
+
+/* Offsets this far in are worth the cache lookup. */
+#define _REGION_CACHED_REACH 4096
+
 int mojo_cstr_region_eq(char *s, int64_t start, int64_t stop, char *needle)
 {
     if (!s || !needle) return s == needle;
@@ -8470,6 +8497,13 @@ int mojo_cstr_region_eq(char *s, int64_t start, int64_t stop, char *needle)
          * offset is negative or open-ended, else the first `stop` bytes. */
         int64_t reach = (start < 0 || stop < 0 || stop == MOJO_SLICE_STOP_OMITTED)
                             ? (int64_t)strlen(s) : stop;
+        if (reach >= _REGION_CACHED_REACH) {
+            int64_t n = _big_ascii_len(s);
+            if (n >= 0)
+                return _region_eq_bytes(s, n, start, stop, needle);
+            if (n == -2)
+                return _cstr_region_eq_utf8(s, start, stop, needle);
+        }
         if (!_prefix_is_plain_ascii(s, reach)
                 && mojo_str_codepoint_len(s) != (int64_t)strlen(s))
             return _cstr_region_eq_utf8(s, start, stop, needle);
@@ -11784,6 +11818,14 @@ int64_t mojo_str_codepoint_len(char *s) {
     if (!e) return _utf8_leads(s, 0, len);
     if (e->ncp < 0) e->ncp = _utf8_leads(s, 0, len);
     return e->ncp;
+}
+
+static int64_t _big_ascii_len(const char *s) {
+    int64_t len;
+    _BigStr *e = _bigstr_of(s, &len);
+    if (!e) return -1;
+    if (e->ncp < 0) e->ncp = _utf8_leads(s, 0, len);
+    return e->ncp == len ? len : -2;
 }
 
 /* Convert a codepoint index to a byte offset in a UTF-8 string. */
@@ -32284,18 +32326,7 @@ int mojo_cstr_region_eq_n(char *s, int64_t slen, int64_t start, int64_t stop,
                 && mojo_str_codepoint_len(s) != (int64_t)strlen(s))
             return _cstr_region_eq_utf8(s, start, stop, needle);
     }
-    if (start < 0 || stop < 0 || stop == MOJO_SLICE_STOP_OMITTED) {
-        if (start < 0) start += slen;
-        if (stop  < 0) stop  += slen;
-        if (stop == MOJO_SLICE_STOP_OMITTED) stop = slen;
-    }
-    if (start < 0) start = 0;
-    if (stop > slen) stop = slen;
-    if (start >= stop) return needle[0] == '\0';
-    int64_t region_len = stop - start;
-    size_t needle_len = strlen(needle);
-    if ((size_t)region_len != needle_len) return 0;
-    return memcmp(s + start, needle, needle_len) == 0;
+    return _region_eq_bytes(s, slen, start, stop, needle);
 }
 
 
