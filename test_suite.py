@@ -1849,6 +1849,20 @@ def test_formal_sys_is_registered_to_run():
           f'so the gate never runs it')
 
 
+def test_linked_list_iteration_is_registered_to_run():
+    """`linked-list-iteration` (test_linked_list_iteration.py) passes on HEAD
+    (String/Float64/Bool/UInt64/Int iteration, empty, sum, break/continue,
+    re-iteration), so it must not carry `disabled=`. Its disabled marker and
+    gate doc were left behind after b26eb7153 fixed all three iterator defects;
+    this pins the job as one the gate runs.
+    """
+    spec = suite.REGISTRY['linked-list-iteration']
+    check('linked-list-iteration: the registration runs (no disabled= marker)',
+          not suite.is_disabled(spec),
+          f"linked-list-iteration is still disabled="
+          f"{getattr(spec, 'disabled', '')!r}, so the gate never runs it")
+
+
 def test_runner_job_is_registered_to_run():
     """`runner` (test_runner.py) is a passing job, so it must not carry
     `disabled=`. The gate-runner bug is fixed: the job runs green, and the
@@ -3219,7 +3233,6 @@ def test_a_disabled_test_is_registered_but_never_runs():
         'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
-        'linked-list-iteration',
         'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
         'module-globals-compiled', 'nonlocal', 'rthdrscan', 'runtimedylib',
         'sqliteruntime', 'stdlib-dylib', 'stdlib-syntax', 'suite-self-test',
@@ -3450,7 +3463,6 @@ def test_the_disabled_markers_in_the_registry_are_honest():
         'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
-        'linked-list-iteration',
         'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
         'module-globals-compiled', 'nonlocal', 'rthdrscan', 'runtimedylib',
         'sqliteruntime', 'stdlib-dylib', 'stdlib-syntax', 'suite-self-test',
@@ -8454,6 +8466,7 @@ def main():
                test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it,
                test_formal_sys_is_registered_to_run,
+               test_linked_list_iteration_is_registered_to_run,
                test_formal_lean_proof_memory_ceiling_is_registered_to_run,
                test_dylib_generic_instances_is_registered_to_run,
                test_stdlib_dylib_is_registered_to_run,
