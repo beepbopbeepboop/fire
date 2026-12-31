@@ -2928,13 +2928,22 @@ static void _kinds_release_buf(_KindRow *r)
 }
 
 /* Restore the invariant for `addr`'s row, dropping it when nothing is left.
- * An all-'i' string is released (not kept: it is the fallback); a row left
- * with no kinds, no box cache and no element repr is forgotten. */
+ * A SHORT all-'i' string is released (not kept: it is the fallback); a row left
+ * with no kinds, no box cache and no element repr is forgotten.
+ *
+ * Only a short one, so that a write costs no scan of the whole list. A long
+ * all-'i' string is kept, and every reader takes it as it takes none.
+ * Releasing it was quadratic: the next append classified every slot again. The
+ * self-compiled solver's `queued` flags (append False, then set True) spent an
+ * hour of the bootstrap's second stage that way. */
+#define _KINDS_PRUNE_MAX 64
 static void _kinds_prune(uint64_t addr)
 {
     _KindRow *r = _kinds_row(addr);
     if (!r) return;
-    if (r->kinds && _kinds_all_int(r->kinds)) _kinds_release_buf(r);
+    if (r->kinds && strnlen(r->kinds, _KINDS_PRUNE_MAX + 1) <= _KINDS_PRUNE_MAX
+        && _kinds_all_int(r->kinds))
+        _kinds_release_buf(r);
     if (!r->kinds && !r->boxes && !r->repr_fn) _kinds_forget(addr);
 }
 
