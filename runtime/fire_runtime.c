@@ -6397,6 +6397,7 @@ typedef struct MojoGenSig {
     const int64_t *defaults;
     const unsigned char *has_default;
     const unsigned char *is_double;   /* per parameter: 1 = a double (travels in a float register) */
+    int star1, kwstar1;        /* 1 + the index of `*args` / `**kwargs`; 0 = none */
 } MojoGenSig;
 static MojoGenSig **_gsig_tab = 0; static size_t _gsig_cap = 0, _gsig_n = 0;
 static void **_ghnd_key = 0; static MojoGenSig **_ghnd_val = 0; static size_t _ghnd_cap = 0, _ghnd_n = 0;
@@ -6419,6 +6420,7 @@ void mojo_gen_sig_register(void *start, void *resume, void *value, void *destroy
     g->start = start; g->resume = resume; g->value = value; g->destroy = destroy;
     g->vkind = vkind; g->np = np; g->names = names; g->first_kwonly = first_kwonly;
     g->defaults = defaults; g->has_default = has_default; g->is_double = is_double;
+    g->star1 = 0; g->kwstar1 = 0;
     size_t j = _gh(start, _gsig_cap);
     while (_gsig_tab[j]) j = (j + 1) & (_gsig_cap - 1);
     _gsig_tab[j] = g; _gsig_n++;
@@ -6426,9 +6428,21 @@ void mojo_gen_sig_register(void *start, void *resume, void *value, void *destroy
 static MojoGenSig *_gen_sig_lookup(void *start)
 {
     if (!_gsig_cap) return 0;
+    /* A generator with `*args` / `**kwargs` travels as a value wrapped in its
+     * variadic-callable record; the signature is filed under the code address. */
+    if (mojo_is_vararg_fn(start)) start = ((MojoVarargFn *)start)->fn;
     size_t j = _gh(start, _gsig_cap);
     while (_gsig_tab[j]) { if (_gsig_tab[j]->start == start) return _gsig_tab[j]; j = (j + 1) & (_gsig_cap - 1); }
     return 0;
+}
+static void _gen_handle_put(void *h, MojoGenSig *sg);
+/* Mark which registered parameters are `*args` and `**kwargs` (-1: none); they
+ * receive the surplus positionals as a list and the unnamed keywords as a dict. */
+void mojo_gen_sig_star(void *start, int star, int kwstar)
+{
+    MojoGenSig *sg = _gen_sig_lookup(start);
+    if (!sg) return;
+    sg->star1 = star + 1; sg->kwstar1 = kwstar + 1;
 }
 static void _gen_handle_put(void *h, MojoGenSig *sg)
 {
@@ -6629,14 +6643,27 @@ static int64_t _gen_sig_call(MojoGenSig *sg, MojoList *args, MojoDict *kw)
     int np = sg->np > 8 ? 8 : sg->np;
     int64_t n = args ? mojo_list_len(args) : 0;
     int nposmax = sg->first_kwonly < np ? sg->first_kwonly : np;
-    if (n > nposmax) { mojo_raise_type_error((char *)"too many positional arguments"); return 0; }
+    int star = sg->star1 - 1, kwstar = sg->kwstar1 - 1;
+    if (star >= 0 && star < nposmax) nposmax = star;
+    if (kwstar >= 0 && kwstar < nposmax) nposmax = kwstar;
+    if (n > nposmax && star < 0) { mojo_raise_type_error((char *)"too many positional arguments"); return 0; }
+    MojoDict *rest = 0;
+    if (kwstar >= 0) rest = kw ? mojo_dict_copy(kw) : mojo_dict_new();
     for (int i = 0; i < np; i++) {
-        if (i < n) w[i] = mojo_list_get_int(args, i);
+        if (i == star) {
+            MojoList *extra = mojo_list_new();
+            for (int64_t j = nposmax; j < n; j++) mojo_list_append_int(extra, mojo_list_get_int(args, j));
+            w[i] = (int64_t)(intptr_t)extra;
+            continue;
+        }
+        if (i == kwstar) { w[i] = (int64_t)(intptr_t)rest; continue; }
+        if (rest && kw && mojo_dict_contains(kw, (char *)sg->names[i])) mojo_dict_del_item(rest, (char *)sg->names[i]);
+        if (i < n && i < nposmax) w[i] = mojo_list_get_int(args, i);
         else if (kw && mojo_dict_contains(kw, (char *)sg->names[i])) w[i] = mojo_dict_get_int(kw, (char *)sg->names[i]);
         else if (sg->has_default[i]) w[i] = sg->defaults[i];
         else { mojo_raise_type_error((char *)"missing a required argument"); return 0; }
     }
-    if (kw) {
+    if (kw && kwstar < 0) {
         /* The key TEXT of each keyword, walked in insertion order rather than
          * through `mojo_dict_keys`: a key view yields key OBJECTS (see
          * `mojo_dict_keys`), and what this needs is the name to compare and

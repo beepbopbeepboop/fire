@@ -675,6 +675,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_gen_note': ['int64_t', 'int64_t', 'void *'],
     'mojo_gen_note_a3': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_gen_sig_register': ['void', 'void *', 'void *', 'void *', 'void *', 'int', 'int', 'char **', 'int', 'int64_t *', 'uint8_t *', 'uint8_t *'],
+    'mojo_gen_sig_star': ['void', 'void *', 'int', 'int'],
     'mojo_gen_throw_set': ['void', 'int64_t', 'int64_t', 'char *', 'void *'],
     'mojo_gen_throw_take': ['int', 'int64_t', 'int64_t *', 'char **', 'void **'],
     'mojo_get_argv': ['MojoList *'],

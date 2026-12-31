@@ -42,6 +42,24 @@ word; `type(name, bases, {})` takes `name`/`bases` from parameters, so
 `email.headerregistry` compiles through `gcc -c` (compile only: its `str`
 subclass `BaseHeader` with `__new__` has not been run).
 
+## Status 2026-12-31
+
+Nested generators that capture and escape now compile in `mock_open`'s shape
+(`test_regression_stdlib_closure_shapes.py`, `closure-generators-late-bound`
+and `closure-generator-star-params`): a capture bound once further down
+(`coro.py::_late_binding_stmt`; the closure is built after that binding and
+nothing before it may mention the generator), `*args` / `**kwargs` on an
+escaping generator (`mojo_gen_sig_star`), delegation to a later-defined sibling
+(`_order_callees_first`), and in coroutine bodies an attribute, method call or
+iteration on an object held in a list slot (`cpp_core.py::
+_cpp_is_unknown_object_method_call`). Compile and reduced-program evidence
+only: `unittest.mock` itself still refuses the two async functions below, so it
+has not reached `gcc -c`.
+
+Still unbuilt from the old plan: a capture REBOUND after the `def` (it needs
+read-at-resume, i.e. a generator environment), and a `def` below the top level
+of the enclosing function with a late binding.
+
 ## Open
 
 0. **What argparse programs can still hit.** In a `repr` made inside the dylib,
@@ -56,17 +74,9 @@ subclass `BaseHeader` with `__new__` has not been run).
    receiver (`f = mk().g`) raises `AttributeError`. A closure or function
    mixing a str with a container that is not a literal in the `return` is
    still `char *`.
-2. **`unittest.mock`** refuses four functions, three separate features:
-   - `_iter_side_effect` / `_readline_side_effect` (in `mock_open`) read
-     `_state` / `handle`, and escape as VALUES (`handle.__iter__.side_effect =
-     _iter_side_effect`, and one is called from a sibling closure). Passing
-     captures as extra start arguments is therefore not enough: a generator
-     needs a closure value carrying its environment, the thing ordinary
-     lifted closures have (`_env` struct) and `coro.py::_lower_one` does not.
-     Plan: give `<base>_start` an optional leading env pointer, lift the
-     nested generator with the closure pass's env struct, and make the value
-     a bound (env, start) pair.
-   - `_execute_mock_call` (async) calls `_Call(...)`, a same-module class the
+2. **`unittest.mock`** refuses two async functions (`mock_open`'s two generators
+   compile since 2026-12-31):
+   - `_execute_mock_call` calls `_Call(...)`, a same-module class the
      coroutine body cannot construct, then awaits an arbitrary awaitable.
    - `patched` passes a non-word argument through a callable parameter.
 3. **`asyncio.base_events`** refuses 17 async functions. The blocker shared by

@@ -390,6 +390,79 @@ def main():
 main()
 '''
 
+# unittest.mock's `mock_open`: nested generators that read locals bound further
+# down, take `*args` / `**kwargs`, delegate to a later-defined sibling, call a
+# method with a spread on an object held in a list slot, and escape as values.
+CLOSURE_GENERATORS_LATE_BOUND = '''
+class Stream:
+    def __init__(self, lines):
+        self.lines = lines
+    def readline(self):
+        if self.lines:
+            return self.lines.pop(0)
+        return ""
+
+class Handle:
+    def __init__(self):
+        self.rv = None
+
+def mock_open(data):
+    state = [Stream(data), None]
+
+    def readline_side_effect(*args, **kwargs):
+        yield from iter_side_effect()
+        while True:
+            yield state[0].readline(*args, **kwargs)
+
+    def iter_side_effect():
+        if handle.rv is not None:
+            while True:
+                yield handle.rv
+        for line in state[0].lines:
+            yield line
+
+    handle = Handle()
+    state[1] = readline_side_effect()
+    g = state[1]
+    print(next(g))
+    print(next(g))
+    return iter_side_effect
+
+def main():
+    f = mock_open(["a", "b", "c"])
+    for v in f():
+        print(v)
+
+main()
+'''
+
+# The reduced pair: a capture bound after the `def`, and star parameters on an
+# escaping generator.
+CLOSURE_GENERATOR_STAR_PARAMS = '''
+def make(n):
+    def gen():
+        for i in range(k):
+            yield i + n
+    k = 3
+    return gen
+
+def star(base):
+    def gen(*args, **kwargs):
+        for a in args:
+            yield a + base
+        for key in kwargs:
+            yield kwargs[key] + base
+    return gen
+
+def main():
+    for v in make(10)():
+        print(v)
+    for v in star(100)(1, 2, x=3):
+        print(v)
+
+main()
+'''
+
 PROGRAMS = [
     ('subclass-retypes-an-inherited-word-field', SUBCLASS_RETYPES_AN_INHERITED_WORD_FIELD),
     ('coroutine-keyword-hole-takes-its-default', COROUTINE_KEYWORD_HOLE),
@@ -406,6 +479,8 @@ PROGRAMS = [
     ('str-or-container-return', STR_OR_CONTAINER_RETURN),
     ('argparse-objects', ARGPARSE_OBJECTS),
     ('dict-view-and-percent', DICT_VIEW_AND_PERCENT),
+    ('closure-generators-late-bound', CLOSURE_GENERATORS_LATE_BOUND),
+    ('closure-generator-star-params', CLOSURE_GENERATOR_STAR_PARAMS),
 ]
 
 
