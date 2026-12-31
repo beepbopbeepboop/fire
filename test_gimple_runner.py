@@ -8667,6 +8667,23 @@ def main():
     print(n)
 main()
 """, "1800000\n", 1)
+    # The `%r` spelling of the same word-form helper: its per-spec render comes
+    # from `mojo_repr_word`, a DIFFERENT fresh-text producer than the row above's
+    # `mojo_word_str_or_none`, and the helper releases each render through one
+    # ownership flag — so a fix that freed only the `%s` arm's text would still
+    # leak here. Before the release landed this row grew with the loop exactly
+    # like the one above (the render is copied into the spec piece and then
+    # died unreferenced).
+    test_gimple_bounded_memory("gimple_percent_r_of_container_repr_is_released", """\
+def main():
+    xs = [1, 2, 3]
+    n = 0
+    for i in range(200000):
+        s = "%r" % xs
+        n = n + len(s)
+    print(n)
+main()
+""", "1800000\n", 1)
     # The dict-keyed `%` primitive, which is a DIFFERENT runtime helper from
     # the repr walkers (`mojo_str_format_dict`, not `_mojo_repr_dict`) and so
     # a second row rather than a variant of the one above: it was missing from

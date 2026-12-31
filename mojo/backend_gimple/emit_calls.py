@@ -1627,8 +1627,7 @@ def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
 
 def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
                               fname_raw: str, arg_pairs: list,
-                              pnames: list, slot_ctypes: list = None,
-                              is_cpp: bool = False) -> list:
+                              pnames: list, slot_ctypes: list = None) -> list:
     """Box a generator construction's arguments exactly as an ordinary call's
     are, before `<base>_start(args...)` is emitted.
 
@@ -1656,28 +1655,7 @@ def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
     parameter `pnames[i]`; `_box_param_call_args` owns the keyword/spread
     alignment and the omitted-default arm. `arg_nodes` is the call site's own
     `node.args`, which the boxing needs to tell a literal `None`/`False` from
-    a value that merely lowered to the same word.
-
-    EXCEPT a C++-path generator (`is_cpp`): its `_start` ABI is the bare word
-    its declared ctype names, which is also what every other entry path
-    delivers -- dynamic dispatch (`mojo_gen_call_with`/`_gen_sig_call`) hands
-    the callee `mojo_list_get_int` words, never boxes. The C++ coroutine body
-    is lowered on that contract throughout: its `isinstance` arms ask
-    `mojo_boxed_is_str`/`mojo_is_registered_list` of the raw word, its
-    iteration casts the word to `MojoList *`, and its `is None` test accepts
-    BOTH conventions (`_cpp_none_compare`'s `w == 0 || mojo_word_is_none(w)`),
-    so a bare `None` 0 needs no box to be seen. Boxing a word slot here
-    therefore only ever broke it: `iter_files(root, suffix, ...)` boxed its
-    `str | list` parameters (`mojo_box_from_str`), the body's
-    `isinstance(suffix, str)` answered False for a real string, `tuple(suffix)`
-    fed the box to `mojo_iter_word` ("object is not iterable"), and the
-    `for r in roots` arm cast a box address to `MojoList *`. The plain
-    (`__mgco_`) body is the one written for tagged words -- its tests go
-    through `mojo_isinstance_p`/`mojo_word_is_none` and its value reads unbox
-    -- so it keeps the boxing above; a C++ generator's parameters pass
-    through exactly as lowered."""
-    if is_cpp:
-        return arg_pairs
+    a value that merely lowered to the same word."""
     # `pnames` is passed to the float boxer for the same reason it is passed
     # to `_box_param_call_args` below: the generator's SOURCE name has no
     # `_func_param_names` row (that table is keyed by the name as it was when
@@ -1864,8 +1842,7 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
             arg_pairs.append(gen.lower_expr(_cap_node2))
         arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
                                               arg_pairs, _gen_pnames,
-                                              _gen_expected,
-                                              is_cpp=_gen_is_cpp)
+                                              _gen_expected)
         ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
         return _finish_generator_start(gen, api, arg_pairs)
 
@@ -2017,8 +1994,7 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         arg_pairs.append(gen.lower_expr(_cap_node3))
     arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
                                           arg_pairs, _gen_pnames,
-                                          _gen_expected,
-                                          is_cpp=_gen_is_cpp)
+                                          _gen_expected)
     ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
     return _finish_generator_start(gen, api, arg_pairs)
 
