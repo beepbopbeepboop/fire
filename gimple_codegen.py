@@ -8350,6 +8350,14 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     # fall through to the gimple_cpp_* C++20-coroutine path unchanged.
     gimple_gen_coro._PY_SRC[0] = bool(filename) and str(filename).endswith('.py')
     stmts, _coro_meta = gimple_gen_coro.lower(stmts)
+    # `mut` value parameters of a void mutator reach the caller
+    # (bugs/CODEGEN_mut_value_params_are_passed_by_value.md): a function that
+    # rebinds one `mut` Int/String/List parameter and returns nothing becomes
+    # value-returning, and its statement-position calls assign the result
+    # back. Runs on the final AST (after every desugar/coro pass), before
+    # codegen, so the ordinary lowering sees normal functions and calls.
+    from mojo.middle.mut_params import lower_mut_value_param_returns
+    lower_mut_value_param_returns(stmts)
     gen = GimpleGen(do_imports=do_imports, link_imports=link_mode,
                     auto_gpu=auto_gpu, gpu_target=gpu_target)
     # The root's own call sites are what an imported module's generators are
