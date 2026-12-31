@@ -1553,8 +1553,18 @@ def cmd_refill(a):
             _rewrite_queued(it)
         blocked = claim_blocker(it["claims"], tasks)
         if blocked:
-            # Handoff: a queued continuation/rescue based on a dead holder's branch is blocked by that
-            # holder's still-held claims. Supersede the dead holder so the continuation can start.
+            # Handoff: a dead holder (no pid, no live session) blocking a finishing/continuation task.
+            # Supersede the dead holder so the queued work can start; its branch/commits remain.
+            def _dead_blockers(item, tasks, live_set):
+                out = []
+                for other, t in tasks.items():
+                    if not holds_claims(t):
+                        continue
+                    if pid_alive(t) or other in (live_set or frozenset()):
+                        continue
+                    if any(conflicts(c, oc) for c in item.get("claims", []) for oc in t.get("claims", [])):
+                        out.append(other)
+                return out
             base = it.get("base")
             handoff = None
             if base and base != "master":
@@ -1563,19 +1573,26 @@ def cmd_refill(a):
                         if any(conflicts(c, oc) for c in it.get("claims", []) for oc in t.get("claims", [])):
                             handoff = other
                             break
-            if handoff:
-                # only when the holder is truly dead (no pid, no live session)
-                ht = tasks.get(handoff, {})
-                if pid_alive(ht) or handoff in (live_set or frozenset()):
-                    handoff = None
-            if handoff:
+            dead = _dead_blockers(it, tasks, live_set)
+            # Allow handoff when it's a direct continuation, or when all blockers are dead.
+            take = []
+            if handoff and handoff in dead:
+                take = [handoff]
+            elif dead:
+                # only if there are no live blockers
+                live_blocked = [o for o,t in tasks.items() if holds_claims(t) and (pid_alive(t) or o in (live_set or frozenset())) and any(conflicts(c,oc) for c in it.get("claims",[]) for oc in t.get("claims",[]))]
+                if not live_blocked:
+                    take = dead
+            if take:
                 with registry() as reg:
-                    if handoff in reg:
-                        reg[handoff]["state"] = "superseded"
-                retire_task(handoff)
+                    for n in take:
+                        if n in reg:
+                            reg[n]["state"] = "superseded"
+                for n in take:
+                    retire_task(n)
                 tasks = load()
                 blocked = claim_blocker(it["claims"], tasks)
-                print("handoff: superseded dead holder %s -> %s" % (handoff, it["name"]), flush=True)
+                print("handoff: superseded dead holder(s) %s -> %s" % (",".join(take[:3]), it["name"]), flush=True)
             if blocked:
                 continue                      # a claim held elsewhere: the task waits, and takes no slot (see `queue`)
         fblocked = family_blocker(it["name"], it["claims"], tasks)
