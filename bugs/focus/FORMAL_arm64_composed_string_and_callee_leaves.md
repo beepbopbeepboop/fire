@@ -14,6 +14,13 @@ no word value).  The Fibonacci model is emitted only for that recurrence
 (`_tree_fib_pattern`).  Test: `test_formal_call_proof_gen.py -k
 composed_strings -k tree_model`.
 
+**Also open, found 2026-12-31 (same on master before this work):**
+`printf("%s", f"n={n}")` in a `.py` source generates an arm64 file Lean
+rejects: a `main_pre_arg_5` theorem (`_gen_extern_test`, argument taken from
+`_find_extern_call` by symbol name) is false under `native_decide`.  The
+"25." pin in `test_a_tstring_member_read_is_stated_as_a_readback` still expects
+a refusal there, so that test fails on master too.
+
 **Open: the two admitted leaves** (`_gen_unwalked_callee_theorem`).  Neither
 proof was attempted in Lean; what follows is the plan from the emitted code.
 

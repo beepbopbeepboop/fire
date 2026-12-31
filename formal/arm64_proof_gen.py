@@ -9045,14 +9045,17 @@ def _ast_model_cannot_state(fn, str_addrs=None) -> str:
             return ("a t-string literal (`MojoExpr` has no Template form; "
                     "the model states the binding as a `Template` term "
                     "instead)")
-        if (str_addrs is not None and isinstance(node, F.StringLiteral)
-                and not M.is_interpolated_literal(node)
-                and F.decoded_literal(node) not in str_addrs):
+        if (str_addrs is not None and isinstance(node, F.CallExpr)
+                and _call_name(node) == "print"
+                and any(isinstance(a, F.StringLiteral)
+                        and not M.is_interpolated_literal(a)
+                        and F.decoded_literal(a) not in str_addrs
+                        for a in node.args)):
             # `print(f"n={n}")` arrives as `print("n=", n, ...)` with the
             # piece folded into the call's format string, so the image holds
             # no `"n="` and `_str_addr_term` has no address to state.
-            return ("a string literal the image does not intern (it is folded "
-                    "into another string)")
+            return ("a `print` piece the image does not intern (it is folded "
+                    "into the call's format string)")
     return ""
 
 
