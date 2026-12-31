@@ -1,3 +1,5 @@
+SPLIT: gate-bootstrap-stage2-cc-part1
+
 # Gate: bootstrap-stage2-cc is red on master
 
 **Job:** `bootstrap-stage2-cc`. Filed by the full gate at `d0c0a1cc57`.
