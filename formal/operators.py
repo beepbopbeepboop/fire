@@ -202,6 +202,19 @@ class Unit:
             self._framed[st.name] = M.struct_is_framed(st)
         return self._framed[st.name]
 
+    def instantiation(self, template, ann):
+        """The instantiation of the generic struct `template` that the
+        annotation `ann` (`Box[Int]`) names, when the unit holds it."""
+        params = [str(name).lstrip("*") for name, *_ in
+                  getattr(template, "bracket_param_info", None) or ()]
+        args = [a.strip() for a in M._split_type_args(str(ann))] \
+            if params else []
+        if len(args) != len(params) or not args:
+            return template
+        import monomorphize                       # lazy — middle tier
+        return self.structs.get(monomorphize.mangle(
+            template.name, dict(zip(params, args))), template)
+
     def declared(self, ann, owner=None):
         """The type an annotation states, or None."""
         if ann is None:
@@ -214,7 +227,7 @@ class Unit:
             return Items(self.obj(elem)) if elem is not None else None
         st = self.structs.get(base) if base else None
         if st is not None:
-            return self.obj(st)
+            return self.obj(self.instantiation(st, ann))
         if base and (M.type_constructor_kind(base) is not None
                      or base in ("Bool", "bool", "String", "str")):
             return WORD

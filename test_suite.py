@@ -2538,6 +2538,7 @@ STALE_PER_CHILD_BUDGETS = {
     'test_formal_last_words.py': 1,
     'test_formal_none_zero.py': 2,
     'test_formal_template_overloads.py': 2,
+    'test_formal_writable_print.py': 2,
     'test_gimple_enumerate_single_target.py': 1,
     'test_gimple_enumerate_wrapper_for_over_var.py': 1,
     'test_gimple_iter_bool_elements_kind.py': 1,

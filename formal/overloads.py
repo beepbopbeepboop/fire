@@ -34,6 +34,7 @@ instantiation is its symbol, and `formal/monomorph.py` publishes those.
 """
 
 import os
+import functools
 import re
 
 import fire_compiler as F
@@ -323,6 +324,7 @@ class _Resolver:
         self._returns: dict = {}      # id(call) -> _Type of a selected call
         self._templates: dict = {}    # spelling -> (path, [Decl, …])
         self._bracket_names: dict = {}   # enclosing bracket parameters
+        self._declared_here: set = set()  # types of the statements rewritten
         self._modules: dict = {}      # path -> template_overloads.Module
         self._bindings = I.imported_bindings(self.stmts)
         for local, (module, name) in self._bindings.items():
@@ -659,6 +661,10 @@ class _Resolver:
         """Rewrite every call in `stmts`; imports the rewrite needs are added
         to `sink` (the same list, or a throwaway)."""
         self._added: dict = {}
+        # Instantiated structs exist only in the statements being rewritten.
+        self._declared_here = {
+            st.name for st in stmts
+            if isinstance(st, (F.StructDef, F.TraitDef))}
         self._refuse = refuse
         self._leave_out = leave_out
         self._body = None               # the outermost function being visited
@@ -686,15 +692,19 @@ class _Resolver:
             return
         inner = scope
         if isinstance(node, F.FunctionDef):
-            # Defaults and decorators belong to the enclosing scope.
-            self._visit([node.param_defaults, node.decorators], scope, fn)
+            # Decorators belong to the enclosing scope.
+            self._visit(node.decorators, scope, fn)
             # A template's own body is compiled per instantiation, and each
             # instantiated body comes through here again with its types known.
             generic = not is_concrete(node)
             self._generic += generic
-            outer, self._body = self._body, self._body or node
             names, self._bracket_names = self._bracket_names, {
                 **self._bracket_names, **self._bracket_kinds(node)}
+            # A default's names are resolved in the enclosing scope, but the
+            # function's own bracket parameters are in scope there too
+            # (`alignment: Int = align_of[type]()`).
+            self._visit(node.param_defaults, scope, fn)
+            outer, self._body = self._body, self._body or node
             self._visit(node.body, _Scope(self, node.body, scope,
                                           params=node.params), node)
             self._bracket_names = names
@@ -709,8 +719,12 @@ class _Resolver:
                 for p in (node.params or [])])
         generic = isinstance(node, F.StructDef) and bool(node.bracket_params)
         self._generic += generic
+        names = self._bracket_names
+        if isinstance(node, F.StructDef):
+            self._bracket_names = {**names, **self._struct_bracket_kinds(node)}
         for name in node.__dataclass_fields__:
             self._visit(getattr(node, name), inner, fn)
+        self._bracket_names = names
         self._generic -= generic
         if isinstance(node, F.CallExpr):
             self._call(node, scope, fn)
@@ -806,7 +820,53 @@ class _Resolver:
         hit = self._modules.get(path)
         if hit is None:
             hit = self._modules[path] = TO.Module(I.module_statements(path))
+            hit.elsewhere = functools.partial(self._kind_elsewhere, path=path)
+            hit.declared_elsewhere = functools.partial(
+                self._struct_elsewhere, path=path)
         return hit
+
+    def _struct_elsewhere(self, name, path):
+        """`(module, name there)` of the struct the module at `path` imports as
+        `name`, or None."""
+        from formal import imports as I
+        target = I.imported_bindings(I.module_statements(path)).get(name)
+        found = target and self.definer(target[0], target[1], path)
+        if not found:
+            return None
+        module = self._module(found[0])
+        return (module, found[1]) if found[1] in module.structs else None
+
+    def _kind_elsewhere(self, name, path, seen=()) -> str:
+        """The kind of a bracket argument `name` that the module at `path`
+        neither declares as a type nor as a constant.
+
+        An imported name answers for its declaration. A name nothing declares
+        or imports is a type: a value a bracket can name is a `comptime`
+        constant or a value parameter, and both are declared; what is left is
+        a prelude type (`Byte`) or the name an instantiation gave one."""
+        from formal import imports as I
+        if name in self._declared_here:
+            return "type"
+        target = I.imported_bindings(I.module_statements(path)).get(name)
+        if target is None:
+            return "type"
+        found = self.definer(target[0], target[1], path)
+        if not found or found in seen:
+            return ""
+        for st in I.module_statements(found[0]):
+            if isinstance(st, (F.StructDef, F.TraitDef)) and st.name == found[1]:
+                return "type"
+            if isinstance(st, F.ComptimeVarStmt) and st.target == found[1]:
+                literal = TO.Module([st]).constants[found[1]]
+                if literal or not isinstance(st.value, F.IdentExpr):
+                    return literal
+                alias = st.value.name
+                there = TO.Module(I.module_statements(found[0]))
+                there.elsewhere = functools.partial(
+                    self._kind_elsewhere, path=found[0],
+                    seen=(*seen, found))
+                return there.argument_kind(alias, {})
+        return ""
 
     def _bracket_kinds(self, fn) -> dict:
         """`{name: kind of value or "type"}` for `fn`'s bracket parameters and
@@ -819,6 +879,12 @@ class _Resolver:
             out[str(n).lstrip("*")] = module.bound_kind(
                 str(annotations.get(n, "")))
         return out
+
+    def _struct_bracket_kinds(self, struct) -> dict:
+        """The bracket parameters of a generic struct, as `_bracket_kinds`."""
+        module = self._module(self.path)
+        return {str(name).lstrip("*"): module.bound_kind(str(ann or ""))
+                for name, ann, _default in struct.bracket_param_info or []}
 
     def _bracketed_template(self, spelled, call, scope, fn):
         """`name[…](…)` where `name` has several templates: check it means one,
@@ -859,7 +925,10 @@ class _Resolver:
         else:
             # An instantiation is made from the declaration the brackets alone
             # select (`monomorph._fn_template_source`).
-            made, _r = TO.select(decls, args, module, names)
+            # `monomorph` sees only the source text, so ask what it sees.
+            from formal import imports as I
+            made, _r = TO.select(
+                decls, args, TO.Module(I.module_statements(path)))
             if made != chosen:
                 why = (f"means an overloaded template its brackets do not tell "
                        f"apart from another ({listed}), and the instantiation "
