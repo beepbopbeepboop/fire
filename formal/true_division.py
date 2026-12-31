@@ -1494,11 +1494,16 @@ class _Unit:
         bound = set()
         for n in nodes:
             bound.update(self._target_names(getattr(n, "target", None)))
-        out, todo = _EMPTY, [n.value for n in nodes
-                             if isinstance(n, F.ReturnStmt)]
-        if not M.returns_on_every_path(fn.body) or any(
-                isinstance(n, (F.FunctionDef, F.MultiAssignStmt))
-                for n in nodes):
+        if any(isinstance(n, (F.FunctionDef, F.MultiAssignStmt))
+               for n in nodes):
+            return None
+        if isinstance(fn, F.LambdaExpr):
+            # A lambda's body is the one expression it returns, not statements.
+            out, todo = _EMPTY, [fn.body]
+        elif M.returns_on_every_path(fn.body):
+            out, todo = _EMPTY, [n.value for n in nodes
+                                 if isinstance(n, F.ReturnStmt)]
+        else:
             return None
         actual = actual or {}
         while todo:

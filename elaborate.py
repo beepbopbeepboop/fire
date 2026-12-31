@@ -145,7 +145,10 @@ def _bracket_depth_by_line(module_src: str) -> tuple[int, ...]:
                 if c == in_str:
                     in_str = None
             if c == '\n':
-                depths.append(depth)
+                # A line that starts inside a triple-quoted string is not at
+                # top level whatever its indentation: count the string as one
+                # more level, so no reader ends a block or finds a header there.
+                depths.append(depth + (1 if in_str in ('"""', "'''") else 0))
             i += 1
             continue
         if c == '#':
@@ -264,6 +267,8 @@ def extract_fn_sources(module_src: str, fn_name: str) -> list:
         i: int = at[k]
         if i < past:            # inside the block just taken
             continue
+        if i < len(depths) and depths[i]:
+            continue            # a `def` written in a docstring
         base = len(lines[i]) - len(lines[i].lstrip())
         end = _find_block_end(lines, depths, i, base)
         out.append(''.join(lines[i:end]))
