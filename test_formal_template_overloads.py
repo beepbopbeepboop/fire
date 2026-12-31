@@ -176,6 +176,26 @@ def make(x: Int) -> P:
 '''
         self.runs({'m.mojo': lib}, '')
 
+    def test_a_library_compiles_an_optimiser_hint(self):
+        lib = '''def expect[T: TrivialRegisterPassable, //, expected_val: T](val: T) -> T:
+    if __is_run_in_comptime_interpreter:
+        return val
+    return llvm_intrinsic["llvm.expect", T, has_side_effect=False](
+        val, expected_val
+    )
+
+def unlikely(val: Bool) -> Bool:
+    return expect[False](val)
+'''
+        main = '''from lib import unlikely
+
+def main():
+    var x = True
+    if unlikely(x):
+        print(1)
+'''
+        self.runs({'lib.mojo': lib, 'm.mojo': main}, '1\n')
+
 
 if __name__ == '__main__':
     unittest.main()

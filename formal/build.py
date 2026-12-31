@@ -16940,6 +16940,24 @@ def _dialect_allocation_replacement(node, ctx: dict):
     return libc("aligned_alloc", "Int", [raised(), rounded])
 
 
+def _is_expectation_hint(node) -> bool:
+    """`llvm_intrinsic["llvm.expect", …](val, expected)`: a hint to the
+    optimiser whose value is `val`."""
+    func = node.func
+    if not (isinstance(func, F.SubscriptExpr)
+            and isinstance(func.obj, F.IdentExpr)
+            and func.obj.name == "llvm_intrinsic"):
+        return False
+    items = func.index
+    items = items.elements if isinstance(items, (F.TupleExpr, F.ListExpr)) \
+        else [items]
+    return (bool(items) and isinstance(items[0], F.StringLiteral)
+            and items[0].value in ("llvm.expect",
+                                   "llvm.expect.with.probability")
+            and len(node.args) >= 2 and not node.kwargs
+            and all(M.is_pure_expression(a) for a in node.args[1:]))
+
+
 def _dialect_select_replacement(node, bools: set):
     """The node `node` becomes, or None when this pass does not answer it.
 
@@ -16957,9 +16975,15 @@ def _dialect_select_replacement(node, bools: set):
     path cannot read, and an argument-count that differs is a different
     operation spelled the same way.
     """
+    if isinstance(node, F.IdentExpr) \
+            and node.name == "__is_run_in_comptime_interpreter":
+        # This is run-time code: every image this backend emits executes it.
+        return F.BoolLiteral(value=False, line=node.line, col=node.col)
     if not isinstance(node, F.CallExpr):
         return None
     func = node.func
+    if _is_expectation_hint(node):
+        return node.args[0]
     if not isinstance(func, F.MemberExpr):
         return None
     if func.member == MLIR_BOOL_METHOD:
