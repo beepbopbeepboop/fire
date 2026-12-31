@@ -3204,16 +3204,15 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # -- stack-switch await through a callable word now constructs via
     # the ordinary dyn call; pinned by test_await_callable_param_gimple.py
     # and the job itself), its gate doc deleted with the re-enable, so
-    # the census is eleven. `bootstrap-stage2-dumps` stays (its fire.py
-    # and myinterpreter.py items still fail in the compiled binary; the
-    # a20bv eligibility-refusal/companion mechanism composes with the
-    # dyn-call construction -- see part5-part2 Status).
+    # the census is eleven. `bootstrap-stage2-dumps` leaves it on 2026-12-31
+    # (its fire.py/myinterpreter.py compiled dumps are fixed on master and its
+    # gate doc deleted with the re-enable), so the census is ten.
     # `gimple` leaves it the same way on 2026-12-14 (a20n385): the suite
     # job and a direct test_gimple.py run are both green (501 passed,
     # 0 failed), its gate doc deleted with the re-enable, so the census
     # is ten.
     expected_disabled = [
-        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
+        'bootstrap-stage1-transitive',
         'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
         'formal-doc-truth', 'formal-optional',
         'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
@@ -3444,7 +3443,7 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # `gimple` leaves it the same way on 2026-12-14 (a20n385, ten names):
     # test_gimple.py green 501/0, gate doc deleted with the re-enable.
     expected_disabled = [
-        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
+        'bootstrap-stage1-transitive',
         'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
         'formal-doc-truth', 'formal-optional',
         'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
