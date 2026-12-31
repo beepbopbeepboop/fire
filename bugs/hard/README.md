@@ -16,7 +16,6 @@ deleted in the same commit, as for any bug.
 | `FORMAL_elf_runtime_not_built-part4-part2-part2.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part1-part3.md` | see doc | workers |
 | `CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md` | see doc | workers |
-| `FORMAL_PEP750_tstring_proof_model.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | see doc | workers |
 | `GATE_red_recover-land_2026-11-02-part5-part2.md` | see doc | workers |
 | `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)` | see doc | workers |

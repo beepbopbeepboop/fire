@@ -43,13 +43,18 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
+| `bugs/FORMAL_arm64_composed_string_and_callee_leaves.md` | **unclaimed** | arm64 — two admitted callee leaves, and composed strings with no model |
 
-### `formal/build` — 2 documents, 0 claimed
+### `formal/back_edges` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/focus/FORMAL_library_export_remainders.md` | **unclaimed** | Formal module libraries: what is left of the export refusals |
+
+### `formal/build` — 1 document, 0 claimed
+
+| doc | claim | what it is (its own title) |
+|---|---|---|
 | `bugs/hard/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
 
 ### `formal/key_text` — 2 documents, 0 claimed
