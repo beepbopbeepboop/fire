@@ -276,6 +276,31 @@ def main():
 main()
 '''
 
+# A str default no call site overrides types the generator's parameter, so
+# `list()` of a method or plain generator yielding it keeps a string (it
+# printed the address).
+OMITTED_DEFAULT_YIELD = '''
+class C:
+    def g(self, a, tag='m'):
+        yield tag
+
+def gi(a, tag='m', n=7, x=2.5):
+    yield tag
+
+def gn(a, n=7):
+    yield n
+
+def main():
+    print(list(C().g(1)))
+    print(list(C().g(1, 'zz')))
+    print(list(gi(1)))
+    print(list(gn(1)))
+    for x in C().g(1):
+        print(x, x + 'q')
+
+main()
+'''
+
 PROGRAMS = [
     ('subclass-retypes-an-inherited-word-field', SUBCLASS_RETYPES_AN_INHERITED_WORD_FIELD),
     ('coroutine-keyword-hole-takes-its-default', COROUTINE_KEYWORD_HOLE),
@@ -287,6 +312,7 @@ PROGRAMS = [
     ('returned-generator', RETURNED_GENERATOR),
     ('property-generator', PROPERTY_GENERATOR),
     ('operator-keys', OPERATOR_KEYS),
+    ('omitted-default-yield', OMITTED_DEFAULT_YIELD),
 ]
 
 
