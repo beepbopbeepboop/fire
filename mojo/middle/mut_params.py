@@ -6,7 +6,7 @@ Real Mojo's `mut` parameters are REFERENCES: an assignment in the callee is
 visible in the caller. This codegen passes a `mut` parameter whose C value is
 the thing itself BY VALUE, so a rebind in the callee (`n += 1`, `s += "y"`,
 `xs = [9]`, `w.write("x")`) lands on the callee's local and the caller never
-sees it -- bugs/CODEGEN_mut_value_params_are_passed_by_value.md. Container and
+sees it -- CODEGEN_mut_value_params_are_passed_by_value.md (deleted). Container and
 struct MUTATION already reaches the caller (`xs.append(..)`, `c.n += 1`: the
 value is a shared pointer); only REBINDING the name needs the copy-out.
 

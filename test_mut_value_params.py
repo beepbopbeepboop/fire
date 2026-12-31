@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Regression: a `mut` parameter of a value type is a REFERENCE in real Mojo,
-so a rebind in the callee reaches the caller -- bugs/CODEGEN_mut_value_params_
-are_passed_by_value.
+so a rebind in the callee reaches the caller -- CODEGEN_mut_value_params_are_passed_by_value.md (deleted).
 
 This codegen passed such a parameter BY VALUE, so `n += 1`, `s += "y"`,
 `xs = [9]` and `w.write("x")` inside the callee landed on the callee's local

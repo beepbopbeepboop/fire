@@ -8351,7 +8351,7 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     gimple_gen_coro._PY_SRC[0] = bool(filename) and str(filename).endswith('.py')
     stmts, _coro_meta = gimple_gen_coro.lower(stmts)
     # `mut` value parameters of a void mutator reach the caller
-    # (bugs/CODEGEN_mut_value_params_are_passed_by_value.md): a function that
+    # (CODEGEN_mut_value_params_are_passed_by_value.md (deleted)): a function that
     # rebinds one `mut` Int/String/List parameter and returns nothing becomes
     # value-returning, and its statement-position calls assign the result
     # back. Runs on the final AST (after every desugar/coro pass), before
