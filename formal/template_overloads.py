@@ -52,6 +52,10 @@ _BUILTIN_CONFORMANCE = {
 }
 
 
+#: Bounds that make a bracket parameter a type.
+TYPE_BOUNDS = _IMPLICIT_TRAITS | _DECLARED_TRAITS
+
+
 class Decl:
     """One top-level `def name[…]`: its text, its node, and the bracket
     parameters a source bracket fills (those after `//`, when there is one)."""
@@ -125,7 +129,12 @@ def declarations(src: str, name: str) -> list:
 
 
 class Module:
-    """The type names a module declares, and its literal comptime constants."""
+    """The type names a module declares, and its literal comptime constants.
+
+    `elsewhere(name)`, when given, is the kind of a name this module's own
+    declarations do not decide (an import, a prelude name)."""
+
+    elsewhere = None
 
     def __init__(self, stmts):
         self.structs = {s.name: list(s.bases or []) for s in stmts
@@ -163,9 +172,16 @@ class Module:
         if arg in names:
             return names[arg]
         if arg in _NUMERIC_TYPES or arg in _STRING_TYPES or arg == "Bool" \
-                or arg in self.structs:
+                or arg in self.structs or arg in self.traits:
             return "type"
-        return self.constants.get(arg, "")
+        if arg in self.constants:
+            return self.constants[arg]
+        head = arg.split("[", 1)[0]
+        if head != arg:
+            return "type" if self.argument_kind(head, names) == "type" else ""
+        if self.elsewhere is None or not arg.isidentifier():
+            return ""
+        return self.elsewhere(arg)
 
     def conforms(self, type_name: str, bound: str):
         """Whether `type_name` meets `bound`: True, False, or None."""

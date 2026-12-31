@@ -2253,6 +2253,24 @@ def _scoped_node_walks(stmts):
             yield None, list(M.iter_nodes(st)), False
 
 
+def _type_parameter_names(fn) -> set:
+    """The bracket parameters of the function `fn` that stand for a TYPE (a
+    value parameter is bound by name where the value is specialized)."""
+    if not isinstance(fn, F.FunctionDef):
+        return set()
+    from formal import template_overloads as TO   # lazy — cycle
+    annotations = getattr(fn, "comptime_param_annotations", None) or {}
+    return {str(n).lstrip("*") for n in getattr(fn, "comptime_params", None) or ()
+            if str(annotations.get(n, "")).split("&")[0].strip()
+            in TO.TYPE_BOUNDS}
+
+
+def _names_one_of(func, names) -> bool:
+    """Whether a bracket argument of the callee `func` is one of `names`."""
+    return any(isinstance(e, F.IdentExpr) and e.name in names
+               for e in bracket_items(func))
+
+
 def _bracketed_calls_pair(consumer_src: str) -> tuple:
     """`(type-arg map, permissive map, bare-inferred map)` for
     `consumer_src`, derived once.  The third map is the bare-INFERRED subset
@@ -2302,12 +2320,19 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
             # naming this scope's own template parameter is not a
             # closed spelling — see `_display_element_text`.
             display_scope = facts.display_scope(enclosing)
+            open_types = _type_parameter_names(enclosing)
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
                 base = _callee_base(node)
                 if base is not None:
                     base = defining.get(base, base)
+                    if open_types and _names_one_of(node.func, open_types):
+                        # `g[T]()` inside `f[T: AnyType]` states no
+                        # instantiation: `T` is bound only when `f` is
+                        # instantiated, and the concrete demand is read from
+                        # that instantiated body.
+                        continue
                     loose = _bracket_all_args(node.func, values,
                                               display_scope)
                     if loose:
