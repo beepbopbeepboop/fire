@@ -70,6 +70,7 @@ from formal import module_variables as MV
 from formal import true_division as TD
 from formal import unasked as UA
 from formal import wide_literals as WL
+from formal import writable_print as WP
 from formal.named_results import lower_named_results
 
 
@@ -2781,6 +2782,9 @@ def compile_formal(source_path: str, output: str = None,
     # `--link-dylib` and no import statement is the only way its struct
     # declarations reach this file at all.
     linked = load_dylib_manifests(link_dylibs)
+    # Here, while a `write_to` nothing calls by name is still in its struct.
+    if str(source_path or "").endswith(".mojo"):
+        WP.lower(stmts)
     # Each call to an imported OVERLOADED function names the overload it
     # selects before anything reads a callee by name. Twice, because
     # `_imported_structs` both rewrites template uses, which must not take a
@@ -5282,7 +5286,8 @@ def _check_one_word_formatting(functions: list, structs_by_name: dict) -> None:
             if not (isinstance(node, F.CallExpr)
                     and isinstance(node.func, F.IdentExpr)
                     and (node.func.name in M.FORMATTING_BUILTIN_CALLS
-                         or getattr(node, "_formats_fields", False))):
+                         or getattr(node, "_formats_fields", False))) \
+                    or getattr(node, "_prints_a_field", False):
                 continue
             callee = ("an interpolated literal"
                       if getattr(node, "_formats_fields", False)

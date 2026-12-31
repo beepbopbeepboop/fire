@@ -4679,6 +4679,11 @@ test('formal-template-overloads', [PY, 'test_formal_template_overloads.py'],
             'formal/build.py', 'formal/overloads.py',
             'formal/template_overloads.py'] + FORMAL_BUILD_INPUTS,
      desc='two templates of one name, told apart by their bracket parameters')
+test('formal-writable-print', [PY, 'test_formal_writable_print.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_writable_print.py', 'formal/build.py',
+            'formal/writable_print.py'] + FORMAL_BUILD_INPUTS,
+     desc='print of a struct that writes its own text, on both arches')
 test('formal-frame-call-operands', [PY, 'test_formal_frame_call_operands.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_frame_call_operands.py', 'formal/build.py']
@@ -6657,6 +6662,7 @@ BUCKETS = {
 'formal-external-call', 'formal-json', 'formal-pathlib',
                 'formal-method-param-field', 'formal-receiver-position',
                 'formal-small-hosts', 'formal-specialization', 'formal-template-overloads', 'formal-frame-call-operands',
+                'formal-writable-print',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-simd-vectors',
                 'formal-kept-blocks',
