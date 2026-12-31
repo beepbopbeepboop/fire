@@ -8615,8 +8615,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # not resolve through the caller's names. A site that DOES pass the
         # parameter records its own evidence beside this one, so a default
         # contradicted anywhere still classifies as a conflict.
-        if _star_i is None and not _has_kwargs_spread \
-                and _star_cov is None and _kw_cov is None and fd is not None:
+        if _star_i < 0 and not _has_kwargs_spread \
+                and not _have_star_cov and not _have_kw_cov and _have_fd:
             _bound = set()
             for _bi in range(min(len(node.args), _n_positional)):
                 if _bi < len(pinfo):

@@ -276,6 +276,120 @@ def main():
 main()
 '''
 
+# A str default no call site overrides types the generator's parameter, so
+# `list()` of a method or plain generator yielding it keeps a string (it
+# printed the address).
+OMITTED_DEFAULT_YIELD = '''
+class C:
+    def g(self, a, tag='m'):
+        yield tag
+
+def gi(a, tag='m', n=7, x=2.5):
+    yield tag
+
+def gn(a, n=7):
+    yield n
+
+def main():
+    print(list(C().g(1)))
+    print(list(C().g(1, 'zz')))
+    print(list(gi(1)))
+    print(list(gn(1)))
+    for x in C().g(1):
+        print(x, x + 'q')
+
+main()
+'''
+
+# Objects made inside a dylib member print through their own `__repr__`
+# (they printed their address), str values they hold are quoted, and a field
+# name the member also uses (`items`) still reads the program's list.
+ARGPARSE_OBJECTS = '''
+import argparse
+
+def main():
+    p = argparse.ArgumentParser(prog='x')
+    p.add_argument('--items', nargs='*')
+    p.add_argument('pos', nargs='+')
+    ns = p.parse_args(['u', 'v', '--items', 'a', 'b'])
+    print(ns.items)
+    print(ns)
+
+main()
+'''
+
+# `obj.__dict__` lists `setattr` attributes as `vars(obj)` does, and a
+# template with two conversions spreads a tuple held in a word of unknown kind.
+DICT_VIEW_AND_PERCENT = '''
+class O:
+    pass
+
+def pick(x):
+    return x
+
+def main():
+    o = O()
+    setattr(o, 'k', 1)
+    o.z = 2
+    print(sorted(o.__dict__))
+    print(sorted(vars(o)))
+    print('%d/%d' % pick((3, 4)))
+    print('%s and %s' % pick(('a', 'b')))
+
+main()
+'''
+
+# A function (or closure) returning a str from one arm and a container literal
+# from another returns the tagged word, not `char *`.
+STR_OR_CONTAINER_RETURN = '''
+def k(n):
+    def g():
+        if n == 1:
+            return 'one'
+        if n == 2:
+            return ['a']
+        if n == 3:
+            return ('a', 'b')
+        return None
+    return g()
+
+def main():
+    for i in range(5):
+        r = k(i)
+        print(r, isinstance(r, str), isinstance(r, list))
+    a, b = k(3)
+    print(a + b)
+
+main()
+'''
+
+# `type(name, bases, {})` where the name and the bases tuple arrive as
+# parameters (email.headerregistry's `_reconstruct_header`).
+RUNTIME_CLASS_FROM_PARAMS = '''
+class Base:
+    def hi(self):
+        return 'base'
+
+class Mix:
+    def yo(self):
+        return 'mix'
+
+def rec(name, bases):
+    return type(name, bases, {})
+
+def main():
+    c = rec('_M', (Mix, Base))
+    print(c.__name__)
+    o = c()
+    print(o.hi(), o.yo())
+    try:
+        rec('x', 5)
+    except TypeError:
+        print('TypeError')
+
+main()
+'''
+
 PROGRAMS = [
     ('subclass-retypes-an-inherited-word-field', SUBCLASS_RETYPES_AN_INHERITED_WORD_FIELD),
     ('coroutine-keyword-hole-takes-its-default', COROUTINE_KEYWORD_HOLE),
@@ -287,6 +401,11 @@ PROGRAMS = [
     ('returned-generator', RETURNED_GENERATOR),
     ('property-generator', PROPERTY_GENERATOR),
     ('operator-keys', OPERATOR_KEYS),
+    ('omitted-default-yield', OMITTED_DEFAULT_YIELD),
+    ('runtime-class-from-params', RUNTIME_CLASS_FROM_PARAMS),
+    ('str-or-container-return', STR_OR_CONTAINER_RETURN),
+    ('argparse-objects', ARGPARSE_OBJECTS),
+    ('dict-view-and-percent', DICT_VIEW_AND_PERCENT),
 ]
 
 
@@ -316,7 +435,7 @@ def run_one(name: str, source: str) -> bool:
 # `email.message` needs a box-keeping local copied into a `MojoBytes *` name
 # (`bpayload = payload`), a subclass field that stays the word its base holds
 # (`MIMEPart._payload`), and the spread arm above.
-HOST_MODULES = ['email.message', 'email._header_value_parser']
+HOST_MODULES = ['email.message', 'email._header_value_parser', 'email.headerregistry']
 
 GIMPLE_COMPILE = r'''
 import os, subprocess, sys, sysconfig, tempfile
