@@ -6620,6 +6620,17 @@ def _lcx_fromkeys_callee(gen, node: gimple_ctypes.CallExpr, fname_raw: str) -> t
     return None
 
 
+def _optional_ctor_box_ctype(gen, node) -> str:
+    """The boxed C type of an `Optional[T](...)` construction, or '' when `T`
+    is not a value scalar."""
+    func = node.func
+    if isinstance(func, gimple_ctypes.SubscriptExpr):
+        payload = func.index
+        if isinstance(payload, gimple_ctypes.IdentExpr):
+            return gimple_ctypes.opt_box_ctype_of(_as_str(payload.name))
+    return ''
+
+
 def _lcx_generic_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | None:
     """`List[T]()` / `Dict[K, V]()` / `Set[T]()` with no arguments: an empty container literal, built in the stack storage the solver reserved for the statement or in a fresh heap one.
 
@@ -6879,6 +6890,12 @@ def _lcx_generic_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | No
             # pre-fix behavior), not a guess at a nonexistent call.
         return 'MojoSet *', t
     if base == 'Optional':
+        boxed = _optional_ctor_box_ctype(gen, node)
+        if boxed:
+            if not node.args:
+                return boxed, gen._new_val(boxed, '(' + boxed + ')0')
+            at, av = gen.lower_expr(node.args[0])
+            return boxed, gen._coerce_to_type(at, boxed, av)
         if node.args:
             at, av = gen.lower_expr(node.args[0])
             t = gen._new_val('int64_t', f'(int64_t){av}' if gimple_ctypes.TypeLattice.ends_in_star(at) else av)
@@ -7261,7 +7278,14 @@ def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # The operand NODE as well as its lowered type: a bool's C type here
     # is a plain `int`, so `repr(b)` for a `b = True` printed `1` unless
     # the node is consulted too (see is_python_bool_expr).
-    rtext = gen._repr_value(rat, rav, node.args[0])
+    # Mojo spells scalars and strings its own way; a `!r` / `%r` conversion
+    # keeps Python's.
+    rtext = None
+    if _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo'):
+        from mojo.backend_gimple.emit_resolve import _mojo_repr_value
+        rtext = _mojo_repr_value(gen, rat, rav, node.args[0])
+    if rtext is None:
+        rtext = gen._repr_value(rat, rav, node.args[0])
     # The repr reads its operand and keeps nothing of it (the result is a
     # new string), so a fresh operand (`repr(s[1:4])`, `repr(s.split(","))`)
     # is released behind that read.
@@ -24623,6 +24647,13 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
 
     ot, ov = gen.lower_expr(node.obj)
     _refuse_namedtuple_tuple_use(gen, ot, 'indexing')
+
+    # `opt[]` on a boxed `Optional` is its value.
+    if (gimple_ctypes.is_opt_box(ot) and isinstance(node.index, gimple_ctypes.IntLiteral)
+            and _as_str(node.index.raw) == ''):
+        from mojo.backend_gimple.emit_methods import _opt_box_load
+        cell = gen._call_expr('void *', 'mojo_opt_deref', [('void *', gen._cast('void *', ov))])
+        return _opt_box_load(gen, ot, gen._cast(ot, cell))
 
     # A POINTER element designator: `p[unsafe_offset=n]` and the dereference
     # `p[]`. `unsafe_offset=` is an ELEMENT index (its own bracket keyword,

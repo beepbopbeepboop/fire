@@ -3197,6 +3197,19 @@ def _rt_args(gen, fname: str, args: list) -> list:
     return parts
 
 
+def _note_opt_element(gen, dst: str, fname: str, args: list) -> None:
+    """A word read out of a container of boxed `Optional`s is the cell itself,
+    not a payload to box again."""
+    if not (fname.startswith('mojo_list_get') or fname.startswith('mojo_list_pop')
+            or fname.startswith('mojo_dict_get')) or len(args) == 0:
+        return
+    container = _as_str(args[0])
+    held = (gen._dict_val_of(container) if fname.startswith('mojo_dict_')
+            else gen._elem_of(container))
+    if gimple_ctypes.is_opt_box(held):
+        gen._actual_types[dst] = _as_str(held)
+
+
 def _rt_call(gen, ret_type: str, fname: str, args: list) -> str:
     """`t = fname (args);` for a runtime function; returns the new temp.
 
@@ -3210,6 +3223,7 @@ def _rt_call(gen, ret_type: str, fname: str, args: list) -> str:
     t: str = gen._new_temp(ret_type)
     ginf.note_call_result(gen, t, fname)
     build.call_into(gen, t, fname, fixed)
+    _note_opt_element(gen, t, fname, args)
     return t
 
 
@@ -3217,6 +3231,7 @@ def _rt_into(gen, dst: str, fname: str, args: list) -> None:
     """`dst = fname (args);` for a runtime function, into an existing temp."""
     ginf.note_call_result(gen, _as_str(dst).strip(), fname)
     build.call_into(gen, _as_str(dst), fname, _rt_args(gen, fname, args))
+    _note_opt_element(gen, _as_str(dst), fname, args)
 
 
 def _rt_void(gen, fname: str, args: list) -> None:
@@ -3293,6 +3308,11 @@ def _cast(gen, ctype: str, val: str) -> str:
     could say one type and declare another).  Do not spell a cast as text
     inside `gen._new_val(...)` (GIR stage 2)."""
     ctype = gimple_ctypes._elem_name(ctype)
+    _vty = gimple_ctypes._elem_name(gen.var_types.get(_as_str(val)))
+    if gimple_ctypes.is_opt_box(ctype) or gimple_ctypes.is_opt_box(_vty):
+        _ot = gen._new_temp(ctype)
+        _cast_opt_box(gen, ctype, _as_str(val), _ot)
+        return _ot
     val = _subclass_word_for_container(gen, ctype, val)
     val = _ptr_cast_widen(gen, ctype, val)
     _vs: str = _as_str(val)
@@ -3337,6 +3357,8 @@ def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     """`dst = (ctype) val;` into an existing temp, which must be declared
     `ctype`."""
     _ct = gimple_ctypes._elem_name(ctype)
+    if _cast_opt_box(gen, _ct, _as_str(val), _as_str(dst)):
+        return
     if gimple_ctypes.TypeLattice.is_uword(_ct) and _as_str(val) in gen._words.u64_literals:
         build.assign(gen, _as_str(dst), gen._new_val(
             'uint64_t', gen._words.u64_literals[_as_str(val)]))
@@ -3519,6 +3541,8 @@ def _copy(gen, dst: str, src: str) -> None:
     src = _as_str(src)
     dt = _elem_name(gen.var_types.get(dst))
     st = _elem_name(gen.var_types.get(src))
+    if dt is not None and _cast_opt_box(gen, _as_str(dt), src, dst):
+        return
     if dt is not None and st is None and _is_int_literal_for_word(_as_str(dt), src):
         src = gen._new_val(_as_str(dt), src)
         st = _elem_name(gen.var_types.get(src))
@@ -3599,6 +3623,69 @@ def _strided_data_ptr(gen, pt: str, pv: str) -> str:
     return gen._cast('int64_t *', vp)
 
 
+def _cast_opt_box(gen, ctype: str, val: str, lhs: str) -> bool:
+    """`lhs = (ctype) val;` when either side is a boxed `Optional`: emit the
+    conversion and answer True. False when neither is."""
+    src = _declared_ctype(gen, _as_str(val)) or 'int64_t'
+    if not (gimple_ctypes.is_opt_box(ctype) or gimple_ctypes.is_opt_box(src)):
+        return False
+    if src == ctype:
+        build.assign(gen, lhs, val)
+        return True
+    _safe_coerce_emit(gen, src, ctype, val, lhs)
+    return True
+
+
+def _declared_ctype(gen, val: str) -> str:
+    """The C type `val` is declared with: a variable's, or a field's for a
+    `p->f` component ref; '' for literal text and anything else."""
+    cut = val.find('->')
+    if cut < 0:
+        ct = gimple_ctypes._elem_name(gen.var_types.get(val))
+        return _as_str(ct) if isinstance(ct, str) else ''
+    base = _declared_ctype(gen, val[:cut])
+    if not base.endswith(' *'):
+        return ''
+    ct = gen.struct_field_types.get(base[:-2], {}).get(val[cut + 2:])
+    return _as_str(ct) if isinstance(ct, str) else ''
+
+
+def _store_opt_box(gen, src: str, dst: str, val: str, lhs: str) -> None:
+    """`lhs = val` where `lhs` is a boxed `Optional` and `val` is not typed as
+    one: a payload value is boxed, None stays NULL, and a word that already is
+    the cell (read back from an erased slot) is cast."""
+    cell = gen._new_temp('void *')
+    actual = gen._actual_types.get(val)
+    declared = _declared_ctype(gen, _as_str(val))
+    if declared:
+        src = declared
+    payload = gimple_ctypes.opt_box_payload(dst)
+    if val.endswith('*)0'):
+        # `(T *)0` is how a None already lowered for a pointer slot is spelled.
+        build.assign(gen, cell, '(void *)0')
+    elif gimple_ctypes.TypeLattice.ends_in_star(src) or gimple_ctypes.is_opt_box(actual):
+        build.assign(gen, cell, f'(void *){val}')
+    elif payload in ('double', 'float', '__fp16'):
+        if gimple_ctypes.TypeLattice.is_int_word(src):
+            # None, or an integer literal or boxed number for a float slot.
+            gen._rt_into(cell, 'mojo_opt_some_float_word', [val])
+        else:
+            num = gen._new_temp('double')
+            build.assign(gen, num, f'(double){val}')
+            gen._rt_into(cell, 'mojo_opt_some_double', [num])
+    elif gimple_ctypes.TypeLattice.is_int_word(src):
+        gen._rt_into(cell, 'mojo_opt_some_word', [val])
+    else:
+        word = gen._new_temp('int64_t')
+        build.assign(gen, word, f'(int64_t){val}')
+        gen._rt_into(cell, 'mojo_opt_some', [word])
+    # Through a temp: the destination may be a field, which GIMPLE will not
+    # take a cast into.
+    boxed = gen._new_temp(dst)
+    build.cast_into(gen, boxed, dst, cell)
+    build.assign(gen, lhs, boxed)
+
+
 def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
     """Emit `lhs = val` coercing src→dst; routes struct-field LHS and literal RHS
     through register temps as required by GIMPLE."""
@@ -3615,6 +3702,29 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
         src = 'int64_t'
     if not dst:
         dst = 'int64_t'
+
+    # Into or out of a boxed `Optional` slot (`types.opt_box_ctype_of`).
+    if src != dst and gimple_ctypes.is_opt_box(dst):
+        _store_opt_box(gen, src, dst, val, lhs)
+        return
+    if src != dst and gimple_ctypes.is_opt_box(src):
+        _cell = gen._new_temp('void *')
+        build.assign(gen, _cell, f'(void *){val}')
+        if dst == 'void *':
+            build.assign(gen, lhs, _cell)
+            return
+        _word = gen._new_temp('int64_t')
+        build.assign(gen, _word, f'(int64_t){_cell}')
+        # The word IS the cell, so casting it back must not box it again.
+        gen._actual_types[_word] = src
+        if dst == 'int64_t':
+            build.assign(gen, lhs, _word)
+            gen._actual_types[lhs] = src
+            return
+        _narrow = gen._new_temp(dst)
+        build.cast_into(gen, _narrow, dst, _word)
+        build.assign(gen, lhs, _narrow)
+        return
 
     # A store OUT of a float8 dtype this compiler has no conversion rule for
     # (`mojo.middle.float8_dtype`) is Modular's "not implemented" diagnostic,
@@ -4090,6 +4200,45 @@ def _split_expr_format(src: str) -> str:
 
 
 
+def _is_int_arithmetic(node) -> bool:
+    """A negation or an arithmetic operator: what its integer result is."""
+    if isinstance(node, gimple_ctypes.UnaryOp):
+        return _as_str(node.op) == '-'
+    if isinstance(node, gimple_ctypes.BinaryOp):
+        return _as_str(node.op) in ('+', '-', '*', '//', '%')
+    return False
+
+
+def _mojo_repr_value(gen, rat: str, rav: str, enode) -> str | None:
+    """The `repr()` builtin of a `.mojo` source on a scalar or a `String`, which differs from Python's:
+    `Int(3)`, `Float32(2.5)`, and a single-quoted string whose `'` is always
+    escaped. None for anything else (an integer word of unknown kind too)."""
+    if gimple_ctypes.TypeLattice.is_cstr(rat):
+        return gen._call_expr('char *', 'mojo_repr_mojo_str', [('char *', rav)])
+    spelled = ''
+    if rat in _MOJO_SCALAR_NAMES:
+        spelled = _MOJO_SCALAR_NAMES[rat]
+    elif (isinstance(enode, gimple_ctypes.IntLiteral)
+          or (rat in ('int64_t', 'int') and (_is_int_arithmetic(enode)
+                                    or ginf._proven_plain_number(gen, rav)))):
+        spelled = 'Int'
+    if spelled == '' or (enode is not None
+                         and gimple_exprtypes.is_python_bool_expr(gen, enode)):
+        return None
+    head = gen._new_val('char *', gen._intern_string(spelled + '('))
+    body = gen._stringify_value(rat, rav)
+    text = gen._call_expr('char *', 'mojo_str_cat', [('char *', head), ('char *', body)])
+    tail = gen._new_val('char *', gen._intern_string(')'))
+    return gen._call_expr('char *', 'mojo_str_cat', [('char *', text), ('char *', tail)])
+
+
+_MOJO_SCALAR_NAMES = {
+    'int8_t': 'Int8', 'int16_t': 'Int16', 'int32_t': 'Int32',
+    'uint8_t': 'UInt8', 'uint16_t': 'UInt16', 'uint32_t': 'UInt32',
+    'uint64_t': 'UInt64', 'float': 'Float32', 'double': 'Float64',
+}
+
+
 def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     """Convert an already-lowered (type, value) pair into a `char *` per
     Python `repr()` semantics. Shared by the `repr()` builtin, `%r` and an
@@ -4103,6 +4252,8 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # answers this; `repr` did not, so `'%r' % None` printed `0`).
     if enode is not None and gen._is_none_literal(enode):
         return gen._new_val('char *', gen._intern_string('None'))
+    if gimple_ctypes.is_opt_box(rat):
+        return ginf.opt_box_repr(gen, rat, rav)
     if gimple_ctypes.TypeLattice.is_tstr_template(rat):
         return gen._call_expr('char *', 'mojo_template_repr', [('MojoTStrTemplate *', rav)])
     if gimple_ctypes.TypeLattice.is_tstr_interpolation(rat):

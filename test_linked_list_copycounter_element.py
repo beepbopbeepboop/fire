@@ -10,7 +10,7 @@ the keyword copy constructor). Measured on current master (2026-12-13,
 a20n97): the bare construction `CopyCounter(10)` materializes the plain
 `CopyCounter` struct (`_alloc_CopyCounter()` + the value overload), NOT an
 undefined bare extern -- the shape the `std.datatypes` spelling produced
-(round-4 Status in bugs/CODEGEN_linked_list_reflection_and_struct_elements).
+(round 4 of the LinkedList reflection work).
 That spelling imports a module that does not exist in the current stdlib
 checkout (the real definition lives in `test_utils/types.mojo`). The
 IMPORTED half (a20n474): with the compiled file anchored IN the stdlib test

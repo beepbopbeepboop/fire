@@ -187,6 +187,8 @@ def _reset_func(gen, body: list = None, params: list = None,
     # -> `int64_t`), so a reader deciding whether the VALUE can be None must
     # ask this map, not the ctype (see emit_exprs._declared_scalar_int_param).
     gen._cur_param_decl_ann = {}
+    # Locals declared a `Dict` of value scalars: what their `.get` answers.
+    gen._opt_dict_locals = {}
     # BUG-2026-035 (residual D): the fixed-width provenance tables are
     # per-function — a name's fw status is a fact about THIS body's stores,
     # and a lifted closure's body gets its own fresh pair. `_fw_block_frames`
@@ -1211,6 +1213,7 @@ class FuncState:
         self.fs_cur_param_ann: dict = {}
         self.fs_cur_param_defaults: dict = {}
         self.fs_cur_param_decl_ann: dict = {}
+        self.fs_opt_dict_locals: dict = {}
         self.fs_cur_bigint_params: set = set()
         # BUG-2026-035 (residual D): the fixed-width provenance tables are
         # per-function state that crosses the lifted-closure boundary (a
@@ -1376,6 +1379,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_cur_param_ann = gen._cur_param_ann
     st.fs_cur_param_defaults = gen._cur_param_defaults
     st.fs_cur_param_decl_ann = gen._cur_param_decl_ann
+    st.fs_opt_dict_locals = gen._opt_dict_locals
     st.fs_cur_bigint_params = gen._cur_bigint_params
     st.fs_fw_locals = gen._fw_locals
     st.fs_fw_temps = gen._fw_temps
@@ -1525,6 +1529,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._cur_param_ann = st.fs_cur_param_ann
     gen._cur_param_defaults = st.fs_cur_param_defaults
     gen._cur_param_decl_ann = st.fs_cur_param_decl_ann
+    gen._opt_dict_locals = st.fs_opt_dict_locals
     gen._cur_bigint_params = st.fs_cur_bigint_params
     gen._fw_locals = st.fs_fw_locals
     gen._fw_temps = st.fs_fw_temps
@@ -4368,7 +4373,10 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
         if (gimple_ctypes.TypeLattice.is_word(atype)
                 and (gen._word_may_be_box(aval) or gen._word_is_dyn(aval))
                 and (gimple_ctypes.TypeLattice.ends_in_star(ptype)
-                     or _is_pointer_view_helper(fname))):
+                     or _is_pointer_view_helper(fname))
+                # A boxed Optional opens its argument itself: unwrapping a
+                # None first would turn it into Some(0).
+                and not gimple_ctypes.is_opt_box(ptype)):
             # `_as_dict(t[1])` / `_as_list(...)` / `_as_set(...)` / `_as_str(...)`
             # exist to put a pointer-typed STATIC view on a value the compiled
             # backend erased to int64_t -- and a slot read out of a
@@ -4410,6 +4418,7 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
         if (gimple_ctypes.TypeLattice.is_word(atype) and gen._word_may_be_box(aval)
                 and not _is_pointer_view_helper(fname)
                 and not rt_call.is_runtime_function(_as_str(fname))
+                and not gimple_ctypes.is_opt_box(ptype)
                 and aval not in _tagged_args
                 and not _keep_tagged_arg(gen, _as_str(fname), i, aval)
                 and not _as_str(fname).startswith('__mojo_tuple_box_')):
@@ -4736,7 +4745,8 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             ip = gen._new_temp('int64_t')
             pp = gen._new_temp(ptype)
             if (gimple_ctypes.TypeLattice.is_word(atype)
-                    and (gen._word_may_be_box(aval) or gen._word_is_dyn(aval))):
+                    and (gen._word_may_be_box(aval) or gen._word_is_dyn(aval))
+                    and not gimple_ctypes.is_opt_box(ptype)):
                 # A word of UNKNOWN KIND may be a TAGGED box, and the pointer
                 # the callee wants is the box's PAYLOAD. `struct.unpack('<if',
                 # buf[0])` on an untyped list parameter passed the kind-'s'
@@ -11296,6 +11306,27 @@ def _struct_union_str(gen, word: str) -> str:
     return _sv
 
 
+def opt_box_str(gen, ct: str, val: str) -> str:
+    """`str()` of a boxed `Optional`: "None" or its value, freshly allocated."""
+    cell = gen._cast('void *', val)
+    kind = gen._new_val('int', str(gimple_ctypes.opt_box_kind(ct)))
+    res = gen._call_expr('char *', 'mojo_opt_str', [('void *', cell), ('int', kind)])
+    gen._note_fresh_result(res)
+    return res
+
+
+def opt_box_repr(gen, ct: str, val: str) -> str:
+    """Mojo's `repr` of a boxed `Optional`:
+    `Optional[SIMD[DType.int, 1]](Int(0))` / `...(None)`."""
+    cell = gen._cast('void *', val)
+    kind = gen._new_val('int', str(gimple_ctypes.opt_box_kind(ct)))
+    name = gen._new_val('char *', gen._intern_string(gimple_ctypes.opt_box_payload(ct)))
+    res = gen._call_expr('char *', 'mojo_opt_repr',
+                         [('void *', cell), ('int', kind), ('char *', name)])
+    gen._note_fresh_result(res)
+    return res
+
+
 def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     """Convert an already-lowered (type, value) pair into a `char *` per
     Python `str()` semantics. Shared by f-string interpolation, `%`
@@ -11309,6 +11340,8 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     `str(b)` all printed `1` for a `b = True` at module scope while the same
     value inside a `def` (where the name's inferred type IS `_Bool`) printed
     `True`. See `is_python_bool_expr`."""
+    if gimple_ctypes.is_opt_box(et):
+        return opt_box_str(gen, et, ev)
     # `str(None)` / `f'{None}'` / `'%s' % None` is "None", not the decimal of
     # the integer word the literal lowers to.
     if enode is not None and gen._is_none_literal(enode):
@@ -15758,8 +15791,6 @@ def writable_str_call(gen, struct_name: str, cval: str):
     where `write_to` is an ordinary method name."""
     if not _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo'):
         return None
-    if '_1_T_' in struct_name:      # carries a hidden parameter
-        return None
     wto = _as_str(gen._struct_method_csym(struct_name, 'write_to', ''))
     if wto not in (gen.func_return_types or {}):
         return None
@@ -16116,6 +16147,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
         # are answered by their runtime reprs before any kind dispatch.
         # Both helpers return a fresh heap string, released with the other
         # owned reprs after the print.
+        if gimple_ctypes.is_opt_box(atype):
+            _ov_s = opt_box_str(gen, atype, aval)
+            _owned_reprs.append(_ov_s)
+            resolved_parts.append(('char *', _ov_s))
+            continue
         if gimple_ctypes.TypeLattice.is_tstr_template(atype):
             _tr = gen._call_expr('char *', 'mojo_template_repr',
                                  [('MojoTStrTemplate *', aval)])

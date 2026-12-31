@@ -10539,6 +10539,20 @@ def _lbt_bytes_mixed_concat(gen, left_node, lt: str, lv: str, right_node, rt: st
     return 'MojoBytes *', _bres
 
 
+def _lower_opt_box_compare(gen, op: str, lt: str, lv: str, rt: str,
+                           rv: str) -> tuple[str, str]:
+    """`==` / `!=` with a boxed `Optional` operand compares the values, and
+    None only equals None. A plain value on the other side is boxed first."""
+    ct = lt if gimple_ctypes.is_opt_box(lt) else rt
+    a = gen._cast('void *', gen._coerce_to_type(lt, ct, lv))
+    b = gen._cast('void *', gen._coerce_to_type(rt, ct, rv))
+    kind = gen._new_val('int', str(gimple_ctypes.opt_box_kind(ct)))
+    eq = gen._call_expr('int', 'mojo_opt_eq',
+                        [('void *', a), ('void *', b), ('int', kind)])
+    zero = gen._new_val('int', '0')
+    return '_Bool', gen._cmp(eq, '!=' if op == '==' else '==', zero)
+
+
 def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                         right_node, rt: str, rv: str) -> tuple[str, str]:
     """The rest of BinaryOp lowering once both operands are already
@@ -10558,6 +10572,11 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # BinaryOp (`a + b`, any comparison) and a chained comparison, which
     # calls this per link — and AugAssign lowers through a synthetic BinaryOp,
     # so `a += b` is refused by the same rule.
+    if ((op == '==' or op == '!=')
+            and (gimple_ctypes.is_opt_box(lt) or gimple_ctypes.is_opt_box(rt))
+            and not gen._is_none_literal(left_node)
+            and not gen._is_none_literal(right_node)):
+        return _lower_opt_box_compare(gen, op, lt, lv, rt, rv)
     _f8_l = _float8_dtype.float8_spelling_of_ctype(lt)
     _f8_r = _float8_dtype.float8_spelling_of_ctype(rt)
     if _f8_l is not None or _f8_r is not None:

@@ -1536,6 +1536,37 @@ int64_t     mojo_dictsub_word(int64_t w);
  * and an int 0 shares that word, so the kind is read from the box itself).
  * Returns 1 only for that box; any other word answers 0, which is what the
  * constant comparison answered before this existed. */
+/* `Optional[T]` of a value scalar T: a pointer to a one-word cell holding the
+ * value, NULL for None (mojo/middle/types.py `opt_box_ctype_of`). The typedef
+ * name carries the payload type for the code generator. */
+typedef struct MojoOpt_int64_t MojoOpt_int64_t;
+typedef struct MojoOpt_uint64_t MojoOpt_uint64_t;
+typedef struct MojoOpt_int32_t MojoOpt_int32_t;
+typedef struct MojoOpt_uint32_t MojoOpt_uint32_t;
+typedef struct MojoOpt_int16_t MojoOpt_int16_t;
+typedef struct MojoOpt_uint16_t MojoOpt_uint16_t;
+typedef struct MojoOpt_int8_t MojoOpt_int8_t;
+typedef struct MojoOpt_uint8_t MojoOpt_uint8_t;
+typedef struct MojoOpt_float MojoOpt_float;
+typedef struct MojoOpt_double MojoOpt_double;
+typedef struct MojoOpt___fp16 MojoOpt___fp16;
+typedef struct MojoOpt__Bool MojoOpt__Bool;
+typedef struct MojoOpt_socklen_t MojoOpt_socklen_t;
+void *      mojo_opt_some(int64_t bits);
+void *      mojo_opt_some_word(int64_t w);   /* a word that may be None */
+void *      mojo_opt_some_double(double v);
+void *      mojo_opt_some_float_word(int64_t w);
+int64_t     mojo_opt_word(void *cell);       /* aborts on None */
+/* `opt[]`: the cell, raising `EmptyOptionalError` for None. */
+void       *mojo_opt_deref(void *cell);
+double      mojo_opt_double(void *cell);     /* aborts on None */
+/* `kind` is the payload: 'i' signed, 'u' unsigned, 'd' Float64, 'f' Float32,
+ * 'b' Bool. */
+char *      mojo_opt_str(void *cell, int kind);      /* "None" or the value */
+int         mojo_opt_eq(void *a, void *b, int kind);
+/* Mojo's `repr`, with `ctype` naming the payload for the type parameter. */
+char *      mojo_opt_repr(void *cell, int kind, const char *ctype);
+char *      mojo_repr_mojo_str(const char *s);       /* Mojo's `repr(String)` */
 int         mojo_word_is_none(int64_t v);
 int         mojo_word_is_bool(int64_t v, int64_t want);   /* `v is True`/`v is False` on a tagged word: a bool box with that payload */
 int64_t     mojo_unbox_plain(int64_t v);
