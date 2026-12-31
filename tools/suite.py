@@ -7095,7 +7095,7 @@ for _bucket, _members in BUCKETS.items():
 # Environment variables forwarded to `make` for driver='make' tests, so
 # `BOOTSTRAP_OPT=-O2 tools/suite.py bootstrap` keeps working through the
 # runner instead of having to be re-implemented on this side.
-MAKE_VARS = ['MEMLIMIT_GB', 'BOOTSTRAP_OPT', 'MOJO_OPT', 'GCC_MP15']
+MAKE_VARS = ['MEMLIMIT_GB', 'BOOTSTRAP_OPT', 'BOOTSTRAP_RT_OPT', 'MOJO_OPT', 'GCC_MP15']
 
 
 # ── Screen vs. log ───────────────────────────────────────────────────────────

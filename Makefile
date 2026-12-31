@@ -75,6 +75,10 @@ BOOTSTRAP_CC = $(shell command -v gcc-15 >/dev/null 2>&1 && echo gcc-15 || (test
 GXX_MP15     = /opt/local/bin/g++-mp-15
 BOOTSTRAP_GXX = $(shell command -v g++-15 >/dev/null 2>&1 && echo g++-15 || (test -x $(GXX_MP15) && echo $(GXX_MP15)) || echo g++)
 BOOTSTRAP_OPT ?= -O0
+# The C runtime linked into stage2/mojo. Optimised although the generated C is
+# not: the self-built compiler spends much of its time in the runtime's small
+# pointer and type checks, and -O2 there halves the whole-closure compile.
+BOOTSTRAP_RT_OPT ?= -O2
 MOJO_OPT ?= -O2 -g0
 # The `python3` that builds everything here. Overridable so the memcap wrapper
 # below cannot end up in a different interpreter than the recipe it wraps.
@@ -518,7 +522,7 @@ stage2/mojo: stage1/fire.ci $(RUNTIME_SRC) $(RUNTIME_HDR) $(CORO_RUNTIME_SRC)
 	@_done=""; \
 	if [ -s stage1/fire_gen.cpp ]; then \
 	  echo "=== Compiling stage1/fire_gen.cpp companion (C++20 coroutine units) ==="; \
-	  $(call memslot,stage2/mojo,small) sh -c '$(BOOTSTRAP_GXX) -std=c++20 $(BOOTSTRAP_OPT) -fPIC -I runtime -c stage1/fire_gen.cpp -o stage1/fire_gen.o && $(BOOTSTRAP_GXX) -std=c++20 $(BOOTSTRAP_OPT) -fPIC -I runtime -c runtime/fire_async_runtime.cpp -o stage1/fire_async_runtime.o && $(BOOTSTRAP_CC) $(BOOTSTRAP_OPT) -fgimple -ftrivial-auto-var-init=zero -I runtime -c -x c stage1/fire.ci -o stage1/fire.o && for _src in $(RUNTIME_SRC) $(CORO_RUNTIME_SRC); do $(BOOTSTRAP_CC) $(BOOTSTRAP_OPT) -I runtime -c $$_src -o stage1/rt_$$(basename $$_src).o || exit 1; done' || exit 1; \
+	  $(call memslot,stage2/mojo,small) sh -c '$(BOOTSTRAP_GXX) -std=c++20 $(BOOTSTRAP_OPT) -fPIC -I runtime -c stage1/fire_gen.cpp -o stage1/fire_gen.o && $(BOOTSTRAP_GXX) -std=c++20 $(BOOTSTRAP_OPT) -fPIC -I runtime -c runtime/fire_async_runtime.cpp -o stage1/fire_async_runtime.o && $(BOOTSTRAP_CC) $(BOOTSTRAP_OPT) -fgimple -ftrivial-auto-var-init=zero -I runtime -c -x c stage1/fire.ci -o stage1/fire.o && for _src in $(RUNTIME_SRC) $(CORO_RUNTIME_SRC); do $(BOOTSTRAP_CC) $(BOOTSTRAP_RT_OPT) -I runtime -c $$_src -o stage1/rt_$$(basename $$_src).o || exit 1; done' || exit 1; \
 	  _rtobjs="stage1/fire.o"; \
 	  for _src in $(RUNTIME_SRC) $(CORO_RUNTIME_SRC); do \
 	    _rtobjs="$$_rtobjs stage1/rt_$$(basename $$_src).o"; \
