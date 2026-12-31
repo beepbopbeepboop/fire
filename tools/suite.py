@@ -4646,8 +4646,7 @@ test('formal-receiver-position', [PY, 'test_formal_receiver_position.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_receiver_position.py', 'formal/build.py',
             'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='a frame address at a specialization\'s argument position, refused',
-     disabled='bugs/gate-formal-receiver-position.md')
+     desc='a frame address at a specialization\'s argument position, refused')
 # `io` and `typing`: four numeric constants and one function, which is the
 # measurement behind why `typing` is one function — the formal backends ERASE
 # annotations, so `from typing import Optional` resolves as soon as the module

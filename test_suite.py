@@ -1849,6 +1849,24 @@ def test_formal_sys_is_registered_to_run():
           f'so the gate never runs it')
 
 
+def test_formal_receiver_position_is_registered_to_run():
+    """`formal-receiver-position` (test_formal_receiver_position.py) is a
+    passing job, so it must not carry `disabled=`. It went red at gate
+    `6dbfea49f4` under load, because its child runs were bounded by a wall
+    clock (`RUN_TIMEOUT = 60`) that a starved child can reach with nothing
+    wrong with the receiver-position rules; `6be146f66` moved every run onto
+    `exec_budget.run_captured`'s CPU bound, and `test_budget_regression_pin.py`
+    plus `exec_budget.py --check` keep it there. The disabled= switch and its
+    gate doc were left behind, so the gate spent no time on a job that now
+    passes green. This pins the job as one the gate runs.
+    """
+    spec = suite.REGISTRY['formal-receiver-position']
+    check('formal-receiver-position: the registration runs (no disabled= marker)',
+          not suite.is_disabled(spec),
+          f"formal-receiver-position is still disabled="
+          f"{getattr(spec, 'disabled', '')!r}, so the gate never runs it")
+
+
 def test_formal_optional_is_registered_to_run():
     """`formal-optional` (test_formal_optional.py) is a passing job, so it must
     not carry `disabled=`. It went red at gate 6dbfea49f4 under load, because
@@ -3244,7 +3262,7 @@ def test_a_disabled_test_is_registered_but_never_runs():
         'bootstrap-stage1-transitive',
         'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
         'formal-doc-truth',
-        'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
+        'formal-os', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
         'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
@@ -3474,7 +3492,7 @@ def test_the_disabled_markers_in_the_registry_are_honest():
         'bootstrap-stage1-transitive',
         'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
         'formal-doc-truth',
-        'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
+        'formal-os', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
         'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
@@ -8480,6 +8498,7 @@ def main():
                test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it,
                test_formal_sys_is_registered_to_run,
+               test_formal_receiver_position_is_registered_to_run,
                test_formal_optional_is_registered_to_run,
                test_linked_list_iteration_is_registered_to_run,
                test_formal_lean_proof_memory_ceiling_is_registered_to_run,
