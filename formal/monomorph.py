@@ -2258,7 +2258,12 @@ def _open_parameter_names(fn) -> set:
     spells with one of them is bound only when `fn` is instantiated."""
     if not isinstance(fn, F.FunctionDef):
         return set()
-    return {str(n).lstrip("*") for n in getattr(fn, "comptime_params", None) or ()}
+    from formal import template_overloads as TO   # lazy — cycle
+    annotations = getattr(fn, "comptime_param_annotations", None) or {}
+    # Not a string parameter: a callee over one is compiled with the string it
+    # was instantiated with, and left uninstantiated compares a word.
+    return {str(n).lstrip("*") for n in getattr(fn, "comptime_params", None) or ()
+            if TO._VALUE_BOUNDS.get(str(annotations.get(n, ""))) != "str"}
 
 
 def _names_one_of(func, names) -> bool:
@@ -4718,7 +4723,9 @@ def _scoped_arg_text(item, values, display_scope) -> str:
     """`type_arg_text`, with a name the reading scope gives a closed spelling
     (`comptime k = 3`) spelled by it: the instantiation is compiled where
     `k` does not exist."""
-    if isinstance(item, F.IdentExpr) and item.name in display_scope:
+    # A template parameter has no spelling here ("") and keeps its own name.
+    if isinstance(item, F.IdentExpr) and item.name in display_scope \
+            and display_scope[item.name]:
         return display_scope[item.name]
     return type_arg_text(item, values, display_scope)
 
