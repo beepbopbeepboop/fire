@@ -1188,6 +1188,26 @@ def _name_lifted_lambda_values(functions) -> None:
         swap(getattr(fn, "body", None))
 
 
+def _runnable_entry(functions: list) -> list:
+    """`functions` behind an empty `main` when the entry it would have is one
+    nothing can call.
+
+    A file with no `main` and no module body is a library: its entry is only
+    the first function written, taken so that `-n` has something to reach. A
+    function returning a frame cannot be that (its caller is the C runtime,
+    which reserves no block), and running such a file does nothing."""
+    if (functions and functions[0].name != "main"
+            and getattr(functions[0], "_returns_frame_struct", None) is not None
+            and not M.module_body_functions(functions[:1])):
+        entry = _synthetic_main()
+        for attr in ("_image_returns_frame", "_image_structs",
+                     "_frame_candidates"):
+            if hasattr(functions[0], attr):
+                setattr(entry, attr, getattr(functions[0], attr))
+        return [entry, *functions]
+    return functions
+
+
 def _extract_functions(stmts: list, synthetic: bool = True,
                        symbols: dict = None, body: list = None) -> list:
     """The function list the codegen compiles, entry first.
@@ -2919,6 +2939,7 @@ def compile_formal(source_path: str, output: str = None,
     # output, so a parked refusal has to end the build here.
     if parked_prepare_refusal is not None:
         raise FormalBuildError(parked_prepare_refusal)
+    ordered = functions = _runnable_entry(functions)
     # HERE and not inside `_prepare_functions`, which ran before the imports
     # resolved: a file that imports a host module is out of reach whatever its
     # codegen says, and this check fires on a third of the repository, so

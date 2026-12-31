@@ -114,6 +114,68 @@ def main():
     print(a)
 ''')), '`pick[Int]` is ambiguous between overloaded templates')
 
+    def test_an_enclosing_type_parameter_in_a_default(self):
+        other = '''def pick[n: Int](x: Int) -> Int:
+    return 7
+'''
+        main = '''def outer[T: AnyType](x: Int, y: Int = pick[T](1)) -> Int:
+    return y
+
+def main():
+    print(1)
+'''
+        # A default the bracket parameter leaves open is not asked which
+        # template it means until the function is instantiated.
+        self.runs({'m.mojo': '\n\n'.join((TYPE, other, main))}, '1\n')
+
+    def test_an_imported_alias_is_a_type(self):
+        other = '''def pick[n: Int](x: Int) -> Int:
+    return 7
+'''
+        lib = 'comptime Byte = UInt8\n'
+        main = '''from lib import Byte
+
+def main():
+    var r: Int = pick[Byte](1)
+    print(r)
+'''
+        self.runs({'lib.mojo': lib,
+                   'm.mojo': '\n\n'.join((TYPE, other, main))}, '100\n')
+
+    def test_max_of_a_method_call_that_returns_an_int(self):
+        main = '''struct S:
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def less(self, x: Int) -> Int:
+        print(x)
+        return self.n - x
+
+def main():
+    var s = S(10)
+    var head = 3
+    head = max(head, s.less(2))
+    print(head)
+    print(max(s.less(1), s.less(4)))
+'''
+        self.runs({'m.mojo': main}, '2\n8\n1\n4\n9\n')
+
+    def test_a_file_with_no_main_whose_first_function_returns_a_struct(self):
+        lib = '''struct P:
+    var a: Int
+    var b: Int
+
+    def __init__(out self, a: Int, b: Int):
+        self.a = a
+        self.b = b
+
+def make(x: Int) -> P:
+    return P(x, x)
+'''
+        self.runs({'m.mojo': lib}, '')
+
 
 if __name__ == '__main__':
     unittest.main()
