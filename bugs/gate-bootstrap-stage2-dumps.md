@@ -125,3 +125,39 @@ half and leaves the fanout disabled under this doc.
 - **First known not working:** not bisected: the run at c883fd525e did not report this job green (it did not run there), so there is no last_good to bisect from
 - **Seen red in the full gate at:** `6c7a854115` (log `/Users/mrs/net/chatgpt/claude/work-verify/verify-6c7a8541.log`)
 - **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/gate-bootstrap-stage2-dumps.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.
+
+## Status 2026-12-31 (both remaining items fixed on master; the doc is the switch)
+
+The 2026-12-13 remaining per-item failures are gone on master. The latest
+remaining blockers (`fire.py`: the genexp capture refusal and
+`object is not subscriptable`; `myinterpreter.py`: `object is not an
+iterator`) were fixed in the Dec 29 self-host batch: `27b300cb4` (a NULL
+pointer arm beside a literal None arm of a ternary is None — the
+subscripted miss in `gen_stmt_WithStmt`), `db06a88d0` (`next(iter(word))`
+on an untyped word), `0f5bd0c24` (the generator-argument drain's call
+parameter), `fe6f0b84a` (the two generator refusals) and `48d71767f`
+(genexp desugar not capturing a builtin); the surrounding self-built
+divergences from the same campaign are pinned by `tools/ratchet_cases/`.
+
+Measured evidence on master: `tools/ratchet_files.txt` is empty after
+`dc1d652fc` and `f803592bb` — the sh27 self-built compiler dumps every
+module in `fire.py`'s import closure (including `fire.py`,
+`myinterpreter.py` and `fire_compiler.py`) and every root `.py`/corpus
+program byte-identically to the reference, with exit 0. All 42
+`BOOTSTRAP_INPUTS` except `fire_main.py` are in that closure/corpus, and
+`fire_main.py` is the reference-dump case already pinned by
+`test_bootstrap_stage2_dumps_t_print.py`.
+
+The job stays `disabled=` only because this doc is the switch; the
+upstream full-closure dump is still tracked by
+`bugs/gate-bootstrap-stage1-transitive.md`, and the gate chain skips
+`bootstrap-stage2-dumps` behind it. Removing the marker turns the fanout
+back on for when that upstream doc clears.
+
+## Done when
+
+    python3 tools/memslot.py --gb 8 --label x -- python3 test_bootstrap_stage2_dumps_t_print.py
+
+passes with this doc deleted and the fanout enabled (the test asserts the
+doc is gone, the fanout has no `disabled=` marker, and the reference dump
+for `fire_main.py` still writes all four non-empty artifacts).
