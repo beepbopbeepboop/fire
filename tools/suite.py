@@ -504,7 +504,8 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py formal-time, 2 tests, 2026-12-31, master b3422b6c3')
+MEASURED_RUN = ('tools/suite.py type-string-ratchet, 1 test, 2026-12-31, master '
+                'b4fc993b5')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -941,7 +942,6 @@ MEASURED_PEAK_GB = {
     'rthdrscan':                              (0.11, 'measured'),  # 0.7 s
     'tsolve':                                 (0.05, 'estimated'),  # pure unit tests, no compile
     'gimple-lint':                            (0.50, 'measured'),  # 10 s; four --dump children, the largest (myinterpreter.py) 0.5 GB
-    'type-string-ratchet':                    (0.05, 'estimated'),  # a text scan, well under 1 s
     'gir-builder':                            (0.06, 'measured'),  # 2026-12-10 first registration run: one small compile in a single python process (maxRSS 57.8 MB, memcap peak 0.0 GB)
     'pydiff-ratchet':                         (2.30, 'measured'),  # ~3 min; 8 compiles at a time (peak measured 2026-12-13, the run that made the job green again)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
@@ -1070,6 +1070,8 @@ MEASURED_PEAK_GB = {
     'scalar-conv-frees-fresh-operand':        (0.2, 'measured'),
     'returns-fresh-bytes-credit':             (0.2, 'measured'),
     'gir-part8-vararg-slot-empty-pack':       (0.2, 'measured'),
+    # Added by --apply-peaks (see MEASURED_RUN for the run).
+    'type-string-ratchet':                    (0.2, 'measured'),  # a text scan, well under 1 s; first measurement of the job this landing re-enables
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
