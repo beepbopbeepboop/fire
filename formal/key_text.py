@@ -373,7 +373,17 @@ def note(stmts, whole) -> None:
     keys = _Keys(unit, nodes)
     computed = keys.computed()
     for held, key, _at in keys.sites:
-        if keys.is_text(key) or keys.holds_text(held):
+        # A dict's keys being text means this key is text. A LIST's elements
+        # being text does not mean its index is text — `xs[0]` into a list of
+        # strings is an integer index, and marking it `_is_text` makes the
+        # codegen refuse it as a "string index on unstated-shape base"
+        # (gate-formal-os, 2026-12-31). The d3ae3de369 shortcut (note a key as
+        # text when its container holds only strings) is right for a string
+        # key in a string-keyed dict, wrong for a numeric index into a
+        # string-element list: only a non-numeric key can be a text key.
+        if keys.is_text(key) or (
+                keys.holds_text(held)
+                and not isinstance(key, (F.IntLiteral, F.FloatLiteral, F.BoolLiteral))):
             M.note_text(key)
     for held in [s[0] for s in keys.sites] + [
             x for pair in keys.pairs for x in pair]:

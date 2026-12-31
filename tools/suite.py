@@ -504,7 +504,8 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py formal-time, 2 tests, 2026-12-31, master b3422b6c3')
+MEASURED_RUN = ('tools/suite.py gimple-async-runner, 2 tests, 2026-12-23, master '
+                'e5da3eab3')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -601,7 +602,7 @@ MEASURED_PEAK_GB = {
     # `memslot --gb 8`, memcap peak 0.2 GB — the measured row stands.
     'formal-doc-truth': (0.15, 'measured'),
     'formal-sys':       (0.06, 'measured'),
-    'formal-time':      (0.2, 'measured'),
+    'formal-time':      (0.06, 'measured'),
     'formal-frame-len': (0.05, 'measured'),
     'formal-toplevel':  (0.04, 'measured'),
     # The four that arrived after that count, measured the same way the same
@@ -2128,8 +2129,7 @@ test('selfhost', [PY, 'test_selfhost.py'], mem='module', cache=True,
             + MEM_DEBT_DOC,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'fire_main.py', 'test_selfhost.py'],
-     desc='the compiler compiles itself to a linked binary, cleanly',
-     disabled='bugs/gate-selfhost.md')
+     desc='the compiler compiles itself to a linked binary, cleanly')
 # Red on master 2026-11-21: `ComptimeVarStmt.comptime_params` was declared in
 # fire_compiler.py but had no row in module_gen.py's hardcoded
 # struct_field_types map, so the emitted C struct would define no such member
@@ -2243,7 +2243,8 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code')
+     desc='interpreter vs JIT: identical stdout and exit code',
+     disabled='bugs/gate-runtimediff.md')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2315,8 +2316,7 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
-     disabled='bugs/mid/gate-type-string-ratchet.md')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -3285,10 +3285,9 @@ test('coro-nested-capture', [PY, 'test_coro_nested_async_capture.py'], cache=Tru
 # Two pure-Python pins the estate check reported as run by nothing (bug:
 # SUITE_estate_two_test_files_unregistered). Neither compiles anything.
 # This is the fanout's REGISTERED pin, so it carries what the gate must notice:
-# the parent doc and the fanout's `disabled=` marker were removed 2026-12-31
-# after the compiled fire.py/myinterpreter.py dumps were fixed (not by a
-# disabled producer any more — 54a69ed1c lifted that marker), and the per-item
-# docs filed by the c0182fd365 cascade stay deleted. It also runs `fire.py --dump fire_main.py`
+# the fanout is disabled under its parent doc (not by a disabled producer any
+# more — 54a69ed1c lifted that marker), and the per-item docs filed by the
+# c0182fd365 cascade stay deleted. It also runs `fire.py --dump fire_main.py`
 # (the job measured 1.7 s at 0.2 GB end to end, 0.7 s on a cache replay) so a
 # per-file dump regression is a red in `check` rather than another per-item
 # gate doc; `**/*.py` is that dump's input closure (the reference path imports
@@ -3381,8 +3380,7 @@ test('mojoc', ['mojoc'], driver='make', mem='module', excl=True,
             '`module` (24) is the next rung up; over the 4 GB line and therefore a '
             'debt, not a fact -- see ' + MEM_DEBT_DOC,
      artifact='mojoc', inputs=[MOJO_MAIN] + PY_FILES + RUNTIME_INPUTS,
-     desc='build the one managed native compiler (-O2 -g0)',
-     disabled='bugs/gate-mojoc.md')
+     desc='build the one managed native compiler (-O2 -g0)')
 # The A/B native corpus (`test_ab_native.py`) is ENABLED: registered with no
 # `disabled=` and no `expect=`, in the `native` and `gate` buckets, and run in
 # every gate that reaches it. Its marker went on 2026-11-13, when the campaign's
@@ -3542,7 +3540,8 @@ test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'],
      # cap, not a day.
      deps=['preflight'], timeout=1200,
      desc='optional-unit link mechanism: derivation, probe, and every '
-          'GIMPLE test_sqlite3*.mojo fixture built+linked+RUN on both pipelines')
+          'test_sqlite3*.mojo built+linked+RUN on both pipelines',
+     disabled='bugs/gate-sqliteruntime.md')
 
 # `mem='tiny'` (4 GB), down from `program` (55), and the aggregate is what the
 # ceiling is still for: the per-file gcc here is small (a snippet-sized
@@ -3680,7 +3679,8 @@ fanout('bootstrap-stage2-dumps',
               'does not run — see CODEGEN_bootstrap_resource_blowup for that one',
        deps=['bootstrap-stage2-cc'], reject=SELFHOST_DUMP_REJECT,
        items_are_files=True,
-       desc='stage2: the compiled binary dumps every source')
+       desc='stage2: the compiled binary dumps every source',
+     disabled='bugs/gate-bootstrap-stage2-dumps.md')
 # Same ordering constraint as stage1's: the per-file loop writes fire.ci into
 # stage2/ from a single-module dump, so the closure dump has to go last or
 # `verify` compares a full closure against a skeleton.
@@ -4058,7 +4058,8 @@ test('formal-sweep-truth', [PY, 'test_formal_sweep_truth.py'],
             'check it mostly is. The 1.5 GB warm peak is its table row and is '
             'NOT what may size this class; see '
             'a cold store (MEASURED_PEAK_GB["prooflib"]). See ' + MEM_DEBT_DOC,
-     desc='the sweep, measured against the interpreter: no invented coverage')
+     desc='the sweep, measured against the interpreter: no invented coverage',
+     disabled='bugs/gate-formal-sweep-truth.md')
 test('formal-link-accounting', [PY, 'test_formal_link_accounting.py'],
      deps=['preflight'], mem='tiny',
      desc='every bound symbol is accounted for, on every container format')
@@ -4296,8 +4297,7 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
 # the inputs you tried.
 test('formal-os', [PY, 'test_formal_os.py'], mem='tiny', deps=['preflight'],
      extra=['test_formal_os.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='os and os.path built, run, and diffed against CPython\'s posixpath',
-     disabled='bugs/gate-formal-os.md')
+     desc='os and os.path built, run, and diffed against CPython\'s posixpath')
 # `sys`, and with it the module-call lowering: a dotted name crossing a dylib
 # boundary, a `str` coming back as a string rather than as a pointer's own
 # value, and a module calling another module. 6.8 s.
@@ -4324,7 +4324,8 @@ test('formal-frame-len', [PY, 'test_formal_frame_len.py'], mem='tiny',
 test('formal-time', [PY, 'test_formal_time.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_time.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='time: clocks as relations, and the ns->double conversion exactly')
+     desc='time: clocks as relations, and the ns->double conversion exactly',
+     disabled='bugs/gate-formal-time.md')
 # `argparse`, where the oracle is CPython's own argparse on 63 cases across 11
 # parsers, each built as an arm64 image and run. The most expensive of the
 # eight (43 s, and the only one over 0.1 GB) because it is the only one that
@@ -4646,7 +4647,8 @@ test('formal-receiver-position', [PY, 'test_formal_receiver_position.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_receiver_position.py', 'formal/build.py',
             'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='a frame address at a specialization\'s argument position, refused')
+     desc='a frame address at a specialization\'s argument position, refused',
+     disabled='bugs/gate-formal-receiver-position.md')
 # `io` and `typing`: four numeric constants and one function, which is the
 # measurement behind why `typing` is one function — the formal backends ERASE
 # annotations, so `from typing import Optional` resolves as soon as the module
@@ -5200,7 +5202,8 @@ test('formal-optional', [PY, 'test_formal_optional.py'], mem='tiny',
      extra=['test_formal_optional.py', 'formal/model', 'formal/build.py',
             'formal/arm64_codegen.py', 'formal/x86_64_codegen.py',
             'lib/ProofLib.lean'] + FORMAL_BUILD_INPUTS,
-     desc="Optional[T]'s niche: truthiness, unwrap and the calls that refuse")
+     desc="Optional[T]'s niche: truthiness, unwrap and the calls that refuse",
+     disabled='bugs/gate-formal-optional.md')
 
 # ── the five the estate check named on the formal6 merge, 2026-10-03 ─────────
 # The same check, the same hole, and the largest it has named at once: the eleven
@@ -5293,8 +5296,7 @@ test('formal-host-import-shapes', [PY, 'test_formal_host_import_shapes.py'],
      extra=['test_formal_host_import_shapes.py', 'tools/formal_host_import_shapes.py',
             'tools/formal_host_import_wall.py',
             'formal/imports.py', 'tools/formal_sweep_causes.py'] + FORMAL_BUILD_INPUTS,
-     desc='the host-import shapes instrument: which shapes each reader maps to',
-     disabled='bugs/mid/gate-formal-host-import-shapes.md')
+     desc='the host-import shapes instrument: which shapes each reader maps to')
 # The other file the same estate check named on the same day, registered on
 # the same reasoning rather than excused: seven assertions that a per-STRUCT
 # predicate (`struct_is_framed`, `struct_is_one_field`, `struct_field_names`) is
@@ -5777,7 +5779,8 @@ test('linked-list-hash-values', [PY, 'test_linked_list_hash_values.py'], mem='ti
 test('linked-list-link-mode-builds', [PY, 'test_linked_list_link_mode_builds.py'], mem='tiny',
      extra=['test_linked_list_link_mode_builds.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList builds link for String/Float/Bool/narrow/UInt64/Int32')
+     desc='link-mode LinkedList builds link for String/Float/Bool/narrow/UInt64/Int32',
+     disabled='bugs/gate-linked-list-link-mode-builds.md')
 # Link-mode `for x in l` iteration over LinkedList[T]: the struct-iter
 # dispatch gate (signature table, ref __iter__ overload), the
 # return-position generic ctor in __iter__'s body, and the `-> Self.Element`
@@ -5786,7 +5789,8 @@ test('linked-list-link-mode-builds', [PY, 'test_linked_list_link_mode_builds.py'
 test('linked-list-iteration', [PY, 'test_linked_list_iteration.py'], mem='tiny',
      extra=['test_linked_list_iteration.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode for-loop iteration over LinkedList[String/Float64/Bool/UInt64/Int]')
+     desc='link-mode for-loop iteration over LinkedList[String/Float64/Bool/UInt64/Int]',
+     disabled='bugs/gate-linked-list-iteration.md')
 # pop()/maybe_pop() return values: unsafe_take_pointee on a struct element
 # aliased the pointee, so _into_value read the freed node storage after
 # dealloc(nn) (1024-as-double garbage). One combined program through

@@ -9,17 +9,21 @@ fifty per-item docs (`bootstrap_test_edge_cases.mojo`,
 `bootstrap_test_classes.mojo`, `bootstrap_test_expressions.mojo`, ...).
 
 `54a69ed1c` (2026-11-29) lifted the producer's `disabled=` marker so the
-bootstrap chain runs under the gate. The fanout later carried its own `disabled=` doc (deleted 2026-12-31)
-while the compiled-binary fire.py/myinterpreter.py dumps were red; the 2026-12-29 self-host batch
-fixed those and `tools/ratchet_files.txt` is empty on the sh27 binary, so
-on 2026-12-31 the parent doc was deleted and the fanout re-enabled (the
-remaining upstream whole-closure blocker lives in the separate
-`bugs/gate-bootstrap-stage1-transitive.md` doc).
+bootstrap chain runs under the gate (the t-print pin was updated there;
+this pin was missed and kept asserting the old state). The fanout itself
+now carries `disabled='bugs/gate-bootstrap-stage2-dumps.md'`: that parent
+doc records `bootstrap_test_classes.mojo` dumping with exit 0 under a
+hand-built stage2 binary, and the remaining blockers are whole-fanout
+ones, not this item. So the item today is covered by the fanout's own
+DISABLED state, and is not red. (2026-12-13: the stage1 closure is stub-
+free and stage2-cc links again, but the fanout's fire.py/myinterpreter.py
+items still fail in the compiled binary -- see the parent doc's Status.)
 
 This pins the resolved state on the REAL registry, without spawning
-anything: the fanout depends on the enabled producer, the fanout itself
-is enabled (no `disabled=` marker) and its parent doc is deleted, a
-disabled dep is still not a satisfied dep, and the per-item docs that
+anything: the fanout still depends on the (enabled) producer, the fanout
+itself is disabled under its parent doc — the switch — a disabled dep is
+not a satisfied dep (so a doc'd-off producer blocks the fanout rather
+than releasing it into a missing binary), and the per-item docs that
 were cleared are gone. The mechanism itself — a dependent, and every
 item of a fanout dependent, SKIPs naming the doc — is pinned on a
 synthetic registry by
@@ -27,8 +31,8 @@ synthetic registry by
 file is the estate half, so it names the real edges rather than a Sandbox.
 
 Adding a per-item doc for this fanout is not a fix: the item's red is the
-fanout's. When one is cleared, add it to DELETED_DOCS so the deletion
-cannot be undone silently.
+fanout's, tracked by the parent doc above. When one is cleared, add it
+to DELETED_DOCS so the deletion cannot be undone silently.
 """
 import os
 import sys
@@ -41,9 +45,9 @@ import suite
 
 PRODUCER = 'bootstrap-stage2-cc'
 FANOUT = 'bootstrap-stage2-dumps'
-# The parent doc was the fanout's disabled= switch; deleted 2026-12-31 once
-# the compiled-binary per-item failures were fixed on master.
-FANOUT_DOC = 'bugs/gate-bootstrap-' + 'stage2-dumps.md'  # deleted
+# The fanout's own switch: while this parent doc is open the whole fanout
+# (this item included) is DISABLED and reserves 0, so no per-item red exists.
+FANOUT_DOC = 'bugs/gate-bootstrap-stage2-dumps.md'
 
 # Per-item gate docs this fanout produced at c0182fd3 and that are now
 # deleted: the item was never the bug — first the disabled producer was,
@@ -75,7 +79,6 @@ DELETED_DOCS = [
     EDGE_CASES_DOC,
     VALIDATE_DOC,
     FIRE_MAIN_DOC,
-    FANOUT_DOC,
 ]
 
 # A land doc is a question ("should this branch land?"); answering DROP deletes
@@ -139,17 +142,16 @@ class TestBootstrapStage2DumpsSkip(unittest.TestCase):
         self.producer = suite.REGISTRY.get(PRODUCER)
         self.assertTrue(self.producer is not None, '%s not registered' % PRODUCER)
 
-    def test_fanout_depends_on_enabled_producer_and_is_enabled_itself(self):
-        """Producer enabled (54a69ed1c); the fanout is enabled too (2026-12-31).
+    def test_fanout_depends_on_enabled_producer_and_is_disabled_itself(self):
+        """Producer enabled (54a69ed1c); the fanout is the disabled job.
 
         The fanout must still depend on the producer, so it can only run
         after stage2/mojo is built. The producer's marker was lifted to
-        run the bootstrap chain under the gate. The fanout's own marker
-        under its parent doc was removed with the doc when the compiled
-        fire.py/myinterpreter.py dumps were fixed; with the doc gone the
-        registry refuses a leftover marker and with the marker gone the
-        fanout is a live job again (it still SKIPs behind the disabled
-        upstream `bootstrap-stage1-transitive` doc, not behind its own).
+        run the bootstrap chain under the gate — the same fact
+        `test_bootstrap_stage2_dumps_t_print.py` pins for its item. What
+        keeps every item off the gate today is the fanout's own marker,
+        whose switch is the parent doc: deleting that doc (the fix for
+        the whole-fanout blockers it records) turns the fanout back on.
         """
         self.assertIn(PRODUCER, self.fanout.deps,
                       '%s must depend on %s' % (FANOUT, PRODUCER))
@@ -157,11 +159,14 @@ class TestBootstrapStage2DumpsSkip(unittest.TestCase):
             suite.is_disabled(self.producer),
             '%s must not carry a disabled marker (lifted by 54a69ed1c)'
             % PRODUCER)
-        self.assertFalse(suite.is_disabled(self.fanout),
-                         '%s must not carry a disabled marker' % FANOUT)
-        self.assertFalse(self.fanout.disabled)
-        self.assertFalse(os.path.exists(os.path.join(HERE, FANOUT_DOC)),
-                         '%s was deleted with the fix' % FANOUT_DOC)
+        self.assertTrue(suite.is_disabled(self.fanout),
+                        '%s must stay disabled under its parent doc' % FANOUT)
+        self.assertEqual(self.fanout.disabled, FANOUT_DOC,
+                         'the parent doc is the fanout\'s switch')
+        self.assertTrue(os.path.exists(os.path.join(HERE, FANOUT_DOC)),
+                        '%s must exist while the fanout is disabled'
+                        % FANOUT_DOC)
+        self.assertIn(FANOUT_DOC, suite.disabled_reason(self.fanout))
 
     def test_a_disabled_producer_is_not_a_satisfied_dependency(self):
         """`DISABLED` is not a verdict a dependent can run on.

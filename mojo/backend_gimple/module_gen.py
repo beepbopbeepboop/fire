@@ -5138,21 +5138,6 @@ def _emit_reflection_dispatch(self, parts):
                 "     * tag, which is the only thing that can print a list of AST nodes --\n"
                 "     * an `IfStmt.elifs` pair `(cond, [ReturnStmt, ...])` printed its body\n"
                 "     * as a bare pointer decimal through the runtime walker. */\n"
-                "    /* The ABSENT row is itself a kind statement, though: a\n"
-                "     * row whose bytes are all 'i' is pruned by the runtime\n"
-                "     * (be2d55e0e: no _KindRow for a list whose slots are all\n"
-                "     * int), so `pk == NULL` here means every slot was recorded\n"
-                "     * int -- the same fallback `mojo_repr_list_kinds` walks\n"
-                "     * (an undescribed slot reads as 'i'). A zero word in\n"
-                "     * slot 1 with no row is therefore the integer 0, and must\n"
-                "     * NOT fall to the generic reader below, whose null-word\n"
-                "     * heuristic answers \"None\" for it: `yield i, i * 2` at\n"
-                "     * i=0 printed `(0, None)` once the all-int row was\n"
-                "     * pruned away. A genuine None in slot 1 is never\n"
-                "     * row-less: every producer that stores one records 'n'\n"
-                "     * (`mojo_dict_items`' per-slot row, `mojo_list_append_word`\n"
-                "     * for a None box), and 'n' is not all-'i', so that row is\n"
-                "     * kept and `mojo_repr_slot_kind` answers \"None\" above. */\n"
                 "    char *_sk = (pk && pk[_i] == 'l') ? NULL : mojo_repr_slot_kind(pk ? pk[_i] : 0, _v);\n"
                 "    /* A class word in either slot spells `<class 'NAME'>`\n"
                 "     * before the small-word/int shortcut below. */\n"
@@ -22792,15 +22777,6 @@ def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list,
         gen._global_to_module[_cell] = _mod
         if _mod not in gen._module_globals:
             gen._module_globals[_mod] = []
-        # The paired inits table must gain the module too: creating only
-        # `_module_globals[mod]` here makes `gen_module_impl`'s guard
-        # (`if mod not in _module_globals`) skip creating
-        # `_module_global_inits[mod]`, and `_gmp_fill_missing_global_decls`
-        # then dies with `KeyError: '<mod>'` on the first global it fills
-        # (reached by any top-level mutable-container default in a module
-        # whose globals block runs after this registration).
-        if _mod not in gen._module_global_inits:
-            gen._module_global_inits[_mod] = {}
         gen._module_globals[_mod].append((_cell, _ctype, _ctype))
         gen._dflt_cells[id(_dv)] = (_ctype, f"_{_safe}_globals.{_cell}")
         _ln = getattr(fd, 'line', 0)
@@ -34493,11 +34469,6 @@ def gen_module_impl(self, stmts: list):
     current_mod_name = self.module_name if len(self.module_name) > 0 else "root"
     if current_mod_name not in self._module_globals:
         self._module_globals[current_mod_name] = []
-    # Independent of the guard above: `_gmi_register_mutable_default_cells`
-    # can pre-create the `_module_globals` entry for this module (a mutable
-    # container default cell), and the chained inits write in
-    # `_gmp_fill_missing_global_decls` needs its pair present regardless.
-    if current_mod_name not in self._module_global_inits:
         self._module_global_inits[current_mod_name] = {}
     # Set of composite "name\0ctype\0mtype" strings mirroring
     # `_module_globals[mod]`, so the registration loop below can test

@@ -309,7 +309,7 @@ test_codegen_module_alias_function_value.py`, 18 shapes):
    (agent policy: no `make bootstrap`/gate). It is also currently blocked
    upstream independent of this doc: `bootstrap-stage1-transitive` (its
    gate doc was DELETED with its fix) and `bootstrap-stage2-dumps`
-   (under `the deleted stage2-dumps gate doc`) are `disabled=` in
+   (under `bugs/gate-bootstrap-stage2-dumps.md`) are `disabled=` in
    `tools/suite.py` (the latter's current blockers:
    `myinterpreter.py` segfault history, `fire.py` dump timeout,
    `ownership_destruct.py:1446 names |= n` gcc error at HEAD per its
@@ -385,7 +385,7 @@ Measured this round, on this tree:
 - Criterion 2 (`make bootstrap` past `bootstrap-stage2-dumps`,
   `bootstrap-verify` byte-identical) is still blocked upstream,
   independent of this doc: `bootstrap-stage2-dumps` is `disabled=`
-  in `tools/suite.py` under `the deleted stage2-dumps gate doc`
+  in `tools/suite.py` under `bugs/gate-bootstrap-stage2-dumps.md`
   (its 2026-12-13 status: `fire.py` and `myinterpreter.py` still
   fail in the compiled binary). Not attempted here (no gate work).
 
@@ -403,7 +403,7 @@ Exact integrator steps, in order:
    (`MOJO_DEBUG` note in `_tuple_slot_kind`, find the boxed read);
    do NOT re-land a `.get(k, 'int64_t')` fallback at the lookup.
 3. Full criterion 2 only via the gate owner once
-   `the deleted stage2-dumps gate doc` clears: `make bootstrap`
+   `bugs/gate-bootstrap-stage2-dumps.md` clears: `make bootstrap`
    past `bootstrap-stage2-dumps`, then `bootstrap-verify`
    byte-identical stage1 == stage2. Delete this doc only in the
    commit where that chain goes green (the pin passing does not
@@ -569,7 +569,7 @@ byte-identical remains the gate owner's (agent policy: no
 gate/bootstrap/native here). It is also blocked upstream
 independent of this doc: `bootstrap-stage2-dumps` is `disabled=`
 in `tools/suite.py` (`:3557`) under
-`the deleted stage2-dumps gate doc`, whose current measured
+`bugs/gate-bootstrap-stage2-dumps.md`, whose current measured
 blockers in the stage2 binary are `fire.py` (`compile_to_gimple
 failed: object is not subscriptable`) and `myinterpreter.py`
 (`object is not an iterator`). No verdict is claimed for it here.
@@ -597,7 +597,7 @@ failed: object is not subscriptable`) and `myinterpreter.py`
    covers. This is the binary clause Done-when criterion 2 needs
    from this lane.
 5. Gate owner runs the full chain once
-   `the deleted stage2-dumps gate doc` clears: `make bootstrap`
+   `bugs/gate-bootstrap-stage2-dumps.md` clears: `make bootstrap`
    past `bootstrap-stage2-dumps`, then `bootstrap-verify`
    byte-identical stage1 == stage2.
 6. Only in the commit where step 5 goes green: delete this doc,
@@ -658,9 +658,9 @@ value in the per-file compile (18 shapes)"), peak 0.3 GB, exit 0.
 This closes the a20n457 Locus-1 red (FAIL 2/18, empty str-pool ctor)
 at the post-landing base; no production code is changed here.
 
-Step 5 precondition checked: `the deleted stage2-dumps gate doc`
+Step 5 precondition checked: `bugs/gate-bootstrap-stage2-dumps.md`
 lives in `bugs/` root (NOT `bugs/focus/`), and `bootstrap-stage2-dumps`
-is still `disabled='the deleted stage2-dumps gate doc'` in
+is still `disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` at this base (its 2026-12-13 status: `fire.py`
 `object is not subscriptable`, `myinterpreter.py` `object is not an
 iterator` in the stage2 binary). Per the lane directive, that single
@@ -747,7 +747,7 @@ CLEARED at the build stage; binary locus blocked by the
 named external conflicting-types block owned by
 `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`).
 Step 5's gate clause remains separately external under
-`the deleted stage2-dumps gate doc` (bugs/ root, still
+`bugs/gate-bootstrap-stage2-dumps.md` (bugs/ root, still
 `disabled=` in `tools/suite.py`). This doc is NOT deleted:
 Done-when criterion 2 (full bootstrap chain) is unmet and
 criterion 1's binary half is unmeasured.
@@ -760,7 +760,7 @@ build, absolute out dir — binary must appear as
 `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts;
-(e) gate owner clears `the deleted stage2-dumps gate doc`
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
 and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit and run
@@ -833,7 +833,7 @@ reference half stays CLEAN at `fe0e2e9a3c`.
 
 Gate clause (criterion 2), checked without editing anything
 outside `bugs/focus/`: `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py:3606`, and that doc (bugs/ root) still records
 its 2026-12-13 blockers (`fire.py`: `object is not subscriptable`;
 `myinterpreter.py`: `object is not an iterator` in the stage2
@@ -858,7 +858,7 @@ then-base first — do not duplicate `class_name: str` here;
 must appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`, plus
 `selfhost_probe.py probe` `identical` verdicts; (e) gate owner
-clears `the deleted stage2-dumps gate doc` and runs
+clears `bugs/gate-bootstrap-stage2-dumps.md` and runs
 `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this doc
 in the same commit and run
@@ -963,7 +963,7 @@ Locus 3's reference half stays CLEAN at `f1e74b1f8`.
 
 Gate clause (criterion 2), checked without editing anything
 outside `bugs/focus/`: `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py:3608`, and that doc (bugs/ root) still
 records its 2026-12-13 blockers (`fire.py`:
 `object is not subscriptable`; `myinterpreter.py`:
@@ -1000,7 +1000,7 @@ after (a), do not reuse this round's binary as proof);
 (d) binary `--dump fire_compiler.py` exit 0 + no `KeyError`
 + non-empty `.ci`, plus `selfhost_probe.py probe` `identical`
 verdicts; (e) gate owner clears
-`the deleted stage2-dumps gate doc` and runs
+`bugs/gate-bootstrap-stage2-dumps.md` and runs
 `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit and run
@@ -1077,7 +1077,7 @@ sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -1119,7 +1119,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -1200,7 +1200,7 @@ binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -1242,7 +1242,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -1333,7 +1333,7 @@ sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -1376,7 +1376,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -1459,7 +1459,7 @@ binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -1503,7 +1503,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -1583,7 +1583,7 @@ binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -1626,7 +1626,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -1710,7 +1710,7 @@ sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -1753,7 +1753,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -1839,7 +1839,7 @@ as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -1882,7 +1882,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -1980,7 +1980,7 @@ sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -2027,7 +2027,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -2116,7 +2116,7 @@ sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -2164,7 +2164,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -2255,7 +2255,7 @@ sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -2303,7 +2303,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -2404,7 +2404,7 @@ sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3598`, disabled at
 `:3608` — the same lines on master `e2ede796b`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -2454,7 +2454,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -2562,7 +2562,7 @@ as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3601`, disabled at
 `:3611` — the same lines on master `41213fef9`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -2612,7 +2612,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -2719,7 +2719,7 @@ and no sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3601`, disabled at
 `:3611`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -2768,7 +2768,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -2874,7 +2874,7 @@ built here, and no sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3601`, disabled at
 `:3611`), and that doc (bugs/ root) still records its
 2026-12-13 blockers (`fire.py`: `object is not
@@ -2923,7 +2923,7 @@ tools/selfhost_probe.py build <ABS-out>`) \u2014 binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -3037,7 +3037,7 @@ and no sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3601`, disabled at
 `:3611` — the same lines on master `9c424ef19`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -3086,7 +3086,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -3201,7 +3201,7 @@ and no sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3601`, disabled at
 `:3611` — the same lines on master `b6f87cf0e`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -3251,7 +3251,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -3364,7 +3364,7 @@ and no sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3601`, disabled at
 `:3611` — the same lines on master `a8cf9671c`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -3414,7 +3414,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -3527,7 +3527,7 @@ and no sibling/CAS binary is claimed as proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3602`, disabled at
 `:3612` — the same lines on master `30bbdeaae`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -3577,7 +3577,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -3694,7 +3694,7 @@ proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3602`, disabled at
 `:3612` — the same lines on master `7204a34dd`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -3744,7 +3744,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -3860,7 +3860,7 @@ proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3602`, disabled at
 `:3612` — the same lines on master `6b7292089`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -3910,7 +3910,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -4031,7 +4031,7 @@ proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3602`, disabled at
 `:3612` — the same lines on master `52e989302`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -4081,7 +4081,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -4218,7 +4218,7 @@ proof.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3602`, disabled at
 `:3612` — the same lines on master `829953c7a`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/ root)
@@ -4271,7 +4271,7 @@ tools/selfhost_probe.py build <ABS-out>`) — binary must
 appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts; (e)
-gate owner clears `the deleted stage2-dumps gate doc` and
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -4368,7 +4368,7 @@ stays CLEAN at `c0b473824`.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout registration at `:3602`, disabled at
 `:3612` — on moved master `83d96eed4` the same registration is at
 `:3611`, disabled at `:3621`, checked via
@@ -4422,7 +4422,7 @@ do not reuse this round's binary as proof; (d) binary `--dump
 fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
 plus `selfhost_probe.py probe` `identical` verdicts (all corpus
 shapes, not 10/18); (e) gate owner clears
-`the deleted stage2-dumps gate doc` and runs `make bootstrap`
+`bugs/gate-bootstrap-stage2-dumps.md` and runs `make bootstrap`
 past `bootstrap-stage2-dumps` + `bootstrap-verify` byte-identical;
 (f) only then delete this doc in the same commit, fix the
 then-live citers above, and run
@@ -4521,7 +4521,7 @@ stays CLEAN at `efe31c446`.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3611`, disabled at `:3621` on
 HEAD; on moved master `51b6f4ec3` disabled at `:3620`, checked
 via `git show master:tools/suite.py`), and that doc (bugs/
@@ -4579,7 +4579,7 @@ after (a); do not reuse a20n619's binary as proof; (d) binary
 `.ci`, plus `selfhost_probe.py probe` `identical` verdicts
 (all corpus shapes, not 10/18) and the a20n620 shapes
 (funcs/26 refuse, funcs/41+43 print-sep) now `identical`;
-(e) gate owner clears `the deleted stage2-dumps gate doc`
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
 and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -4681,7 +4681,7 @@ stays CLEAN at `7d6ef6f1c`.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3610`, disabled at `:3620` on
 both HEAD and moved master `9f4fd38fb`, checked via
 `git show <rev>:tools/suite.py`), and that doc (bugs/ root)
@@ -4739,7 +4739,7 @@ after (a); do not reuse a20n619's binary as proof; (d) binary
 `.ci`, plus `selfhost_probe.py probe` `identical` verdicts
 (all corpus shapes, not 10/18) and the a20n620 shapes
 (funcs/26 refuse, funcs/41+43 print-sep) now `identical`;
-(e) gate owner clears `the deleted stage2-dumps gate doc`
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
 and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -4839,7 +4839,7 @@ stays CLEAN at `a6244a93d`.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3610`, disabled at `:3620` on
 both HEAD and master `a6244a93d`, checked via
 `git show <rev>:tools/suite.py`), and that doc (bugs/ root)
@@ -4897,7 +4897,7 @@ after (a); do not reuse a20n619's binary as proof; (d) binary
 `.ci`, plus `selfhost_probe.py probe` `identical` verdicts
 (all corpus shapes, not 10/18) and the a20n620 shapes
 (funcs/26 refuse, funcs/41+43 print-sep) now `identical`;
-(e) gate owner clears `the deleted stage2-dumps gate doc`
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
 and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -5008,7 +5008,7 @@ reference half stays CLEAN at `783fd86c2`.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3610`, disabled at `:3620` on
 both HEAD and master `3e223df04`, checked via
 `git show <rev>:tools/suite.py`), and that doc (bugs/ root)
@@ -5066,7 +5066,7 @@ after (a); do not reuse a20n619's binary as proof; (d) binary
 `.ci`, plus `selfhost_probe.py probe` `identical` verdicts
 (all corpus shapes, not 10/18) and the a20n620 shapes
 (funcs/26 refuse, funcs/41+43 print-sep) now `identical`;
-(e) gate owner clears `the deleted stage2-dumps gate doc`
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
 and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -5179,7 +5179,7 @@ lines only). Locus 3's reference half stays CLEAN at
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3610`, disabled at `:3620` on
 both HEAD `4babe220d` and master `cdf95f7ef`
 (`tools/suite.py` diff 0 lines between them), checked via
@@ -5238,7 +5238,7 @@ after (a); do not reuse a20n619's binary as proof; (d) binary
 `.ci`, plus `selfhost_probe.py probe` `identical` verdicts
 (all corpus shapes, not 10/18) and the a20n620 shapes
 (funcs/26 refuse, funcs/41+43 print-sep) now `identical`;
-(e) gate owner clears `the deleted stage2-dumps gate doc`
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
 and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -5346,7 +5346,7 @@ lines only). Locus 3's reference half stays CLEAN at
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3610`, disabled at `:3620` on
 both HEAD and master `856d23dcd`), and that doc (bugs/ root)
 still records its 2026-12-13 blockers (`fire.py`:
@@ -5403,7 +5403,7 @@ after (a); do not reuse a20n619's binary as proof; (d) binary
 `.ci`, plus `selfhost_probe.py probe` `identical` verdicts
 (all corpus shapes, not 10/18) and the a20n620 shapes
 (funcs/26 refuse, funcs/41+43 print-sep) now `identical`;
-(e) gate owner clears `the deleted stage2-dumps gate doc`
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
 and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -5505,7 +5505,7 @@ stays CLEAN at `2cd36ceb4`.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3610`, disabled at `:3620` on
 both HEAD and master `2cd36ceb4`), and that doc (bugs/ root)
 still records its 2026-12-13 blockers (`fire.py`:
@@ -5562,7 +5562,7 @@ after (a); do not reuse a20n619's binary as proof; (d) binary
 `.ci`, plus `selfhost_probe.py probe` `identical` verdicts
 (all corpus shapes, not 10/18) and the a20n620 shapes
 (funcs/26 refuse, funcs/41+43 print-sep) now `identical`;
-(e) gate owner clears `the deleted stage2-dumps gate doc`
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
 and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -5690,7 +5690,7 @@ half stays CLEAN at `37c6a0628`.
 
 Gate clause (criterion 2), state-checked read-only (nothing
 outside bugs/focus edited): `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3610`, disabled at `:3620` on
 HEAD `37c6a0628`; fanout at `:3607`, disabled at `:3617` on
 master `323e7aec6`, checked via `git show master:tools/suite.py`),
@@ -5750,7 +5750,7 @@ after (a); do not reuse a20n619's binary as proof; (d) binary
 `.ci`, plus `selfhost_probe.py probe` `identical` verdicts
 (all corpus shapes, not 10/18) and the a20n620 shapes
 (funcs/26 refuse, funcs/41+43 print-sep) now `identical`;
-(e) gate owner clears `the deleted stage2-dumps gate doc`
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
 and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete this
 doc in the same commit, fix the then-live citers above, and
@@ -5869,7 +5869,7 @@ base: no binary was built here.
 Gate clause (criterion 2), state-checked read-only
 (nothing outside bugs/focus edited):
 `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3607`, disabled at `:3617`
 on both HEAD and master `6306681e4`, checked via
 `git show master:tools/suite.py`), and that doc (bugs/
@@ -5928,7 +5928,7 @@ proof; (d) binary `--dump fire_compiler.py` exit 0 + no
 `selfhost_probe.py probe` `identical` verdicts (all corpus
 shapes, not 10/18) and the a20n620 shapes (funcs/26
 refuse, funcs/41+43 print-sep) now `identical`; (e) gate
-owner clears `the deleted stage2-dumps gate doc` and
+owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete
 this doc in the same commit, fix the then-live citers
@@ -5980,7 +5980,7 @@ touched, read as proof, or waited on.
   refuse_multi` — print-separator/`_slit` rc0 (funcs/41/43)
   has no landed fix on master either.
 - Gate clause: `bootstrap-stage2-dumps` still
-  `disabled='the deleted stage2-dumps gate doc'` in
+  `disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
   `tools/suite.py:3617` (fanout `:3607`). Ratchet pre-edit
   rc=0 (539 `bugs/`-prefixed across 130 files, 90 bare
   across 46 files, at/below baseline).
@@ -6068,7 +6068,7 @@ base: no binary was built here.
 Gate clause (criterion 2), state-checked read-only
 (nothing outside bugs/focus edited):
 `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3607`, disabled at `:3617`
 on master `57721fa6d`), and that doc (bugs/ root) still
 records its 2026-12-13 blockers (`fire.py`:
@@ -6126,7 +6126,7 @@ proof; (d) binary `--dump fire_compiler.py` exit 0 + no
 `selfhost_probe.py probe` `identical` verdicts (all corpus
 shapes, not 10/18) and the a20n620 shapes (funcs/26
 refuse, funcs/41+43 print-sep) now `identical`; (e) gate
-owner clears `the deleted stage2-dumps gate doc` and
+owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete
 this doc in the same commit, fix the then-live citers
@@ -6181,7 +6181,7 @@ inspected.
   refuse_multi` — no subscript or print-separator/`_slit`
   (funcs/41/43) fix has landed on master either.
 - Gate clause: `bootstrap-stage2-dumps` still
-  `disabled='the deleted stage2-dumps gate doc'` in
+  `disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
   `tools/suite.py:3617` (fanout `:3607`). Ratchet pre-edit
   rc=0 (539 `bugs/`-prefixed across 130 files, 90 bare
   across 46 files, at/below baseline).
@@ -6272,7 +6272,7 @@ base: no binary was built here.
 Gate clause (criterion 2), state-checked read-only
 (nothing outside bugs/focus edited):
 `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3607`, disabled at `:3617`
 on master `5a01d21b6`), and that doc (bugs/ root) still
 records its 2026-12-13 blockers (`fire.py`:
@@ -6330,7 +6330,7 @@ proof; (d) binary `--dump fire_compiler.py` exit 0 + no
 `selfhost_probe.py probe` `identical` verdicts (all corpus
 shapes, not 10/18) and the a20n620 shapes (funcs/26
 refuse, funcs/41+43 print-sep) now `identical`; (e) gate
-owner clears `the deleted stage2-dumps gate doc` and
+owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
 runs `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete
 this doc in the same commit, fix the then-live citers
@@ -6392,7 +6392,7 @@ inspected here).
   peak 17.0 GB, no binary. No locus addressing them has
   landed since `7489e4820` by the grep above.
 - Gate clause: `bootstrap-stage2-dumps` still
-  `disabled='the deleted stage2-dumps gate doc'` in
+  `disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
   `tools/suite.py:3618` (fanout `:3608`) on both HEAD and
   `master`. Ratchet pre-edit rc=0 (539 `bugs/`-prefixed
   across 130 files, 73 bare across 38 files, at/below
@@ -6485,7 +6485,7 @@ base: no binary was built here.
 Gate clause (criterion 2), state-checked read-only
 (nothing outside bugs/focus edited):
 `bootstrap-stage2-dumps` is still
-`disabled='the deleted stage2-dumps gate doc'` in
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
 `tools/suite.py` (fanout at `:3608`, disabled at `:3618`
 on both HEAD and master `73c93b4ca`), and that doc
 (bugs/ root) still records its 2026-12-13 blockers
@@ -6540,7 +6540,7 @@ memcap, no sibling/CAS binary as proof, no `--no-cache`)
 fire_compiler.py` exit 0 + no `KeyError` + non-empty
 `.ci`, plus `selfhost_probe.py probe` `identical`
 verdicts; (e) gate owner clears
-`the deleted stage2-dumps gate doc` and runs
+`bugs/gate-bootstrap-stage2-dumps.md` and runs
 `make bootstrap` past `bootstrap-stage2-dumps` +
 `bootstrap-verify` byte-identical; (f) only then delete
 this doc in the same commit, fix the then-live citers

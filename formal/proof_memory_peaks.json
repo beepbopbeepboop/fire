@@ -26,11 +26,11 @@
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
     "peak_rss_mb": 2970,
-    "ran_at": "2026-12-31T16:16:37+00:00",
+    "ran_at": "2026-12-25T12:17:32+00:00",
     "returncode": 0,
     "stem": "wide_expr",
-    "text_sha256": "edd0e6dfde43391eaeab0ddb8ddd58c2e07e0fadfd952132a14f9c130875f633",
-    "wall_s": 30.88
+    "text_sha256": "369348b7f231ca75a88897b33951dbbef95078531fc296084d87e7a119faa6a3",
+    "wall_s": 34.09
   },
   "wide_recv": {
     "error": null,
