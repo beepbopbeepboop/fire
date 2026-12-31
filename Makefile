@@ -75,10 +75,12 @@ BOOTSTRAP_CC = $(shell command -v gcc-15 >/dev/null 2>&1 && echo gcc-15 || (test
 GXX_MP15     = /opt/local/bin/g++-mp-15
 BOOTSTRAP_GXX = $(shell command -v g++-15 >/dev/null 2>&1 && echo g++-15 || (test -x $(GXX_MP15) && echo $(GXX_MP15)) || echo g++)
 BOOTSTRAP_OPT ?= -O0
-# The C runtime linked into stage2/mojo. Optimised although the generated C is
-# not: the self-built compiler spends much of its time in the runtime's small
-# pointer and type checks, and -O2 there halves the whole-closure compile.
-BOOTSTRAP_RT_OPT ?= -O2
+# The C runtime linked into stage2/mojo. -O2 halves the self-built compiler's
+# run time but is NOT safe yet: with it, whole-closure compiles fail on a
+# module with "unsupported operand type(s) for +: 'str' and 'int'", a
+# different module from run to run, which -O0 has not shown. The likely cause
+# is the collector missing a live block in optimised code.
+BOOTSTRAP_RT_OPT ?= -O0
 MOJO_OPT ?= -O2 -g0
 # The `python3` that builds everything here. Overridable so the memcap wrapper
 # below cannot end up in a different interpreter than the recipe it wraps.
