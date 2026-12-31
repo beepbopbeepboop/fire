@@ -3178,6 +3178,44 @@ def _cpp_callee_is_dynamic_word(gen, func) -> bool:
         or name in getattr(gen, '_cpp_unpacked_call_words', ()))
 
 
+def _cpp_is_unknown_object_slot(gen, obj) -> bool:
+    """`obj` is a container slot read whose element kind nothing here names."""
+    if not isinstance(obj, gimple_ctypes.SubscriptExpr):
+        return False
+    ct = _cpp_expr_static_ctype(gen, obj)
+    return ct is None or gimple_ctypes.TypeLattice.is_word(ct)
+
+
+# Method names of the builtin containers and strings: a call of one of these on
+# an unknown slot keeps the typed lowerings.
+_CPP_BUILTIN_VALUE_METHODS = frozenset({
+    'append', 'add', 'clear', 'copy', 'count', 'decode', 'discard', 'encode',
+    'endswith', 'extend', 'find', 'format', 'get', 'index', 'insert', 'isdigit',
+    'items', 'join', 'keys', 'lower', 'lstrip', 'pop', 'popleft', 'remove',
+    'replace', 'reverse', 'rfind', 'rsplit', 'rstrip', 'setdefault', 'sort',
+    'split', 'splitlines', 'startswith', 'strip', 'update', 'upper', 'values',
+})
+
+
+def _cpp_is_unknown_object_method_call(gen, e) -> bool:
+    """A method of an object of unknown kind, called as a value: mock_open's
+    `_state[0].readline(*args, **kwargs)`. There is no signature to type the
+    call with, so it is a dynamic call on the bound method. The receiver is a
+    container slot, or (only when the call spreads `*` / `**`, which the
+    fixed-arity dispatch cannot carry) a local or parameter held as a bare
+    word; a module or a statically typed receiver keeps its own lowering."""
+    if gen._cpp_declared is None or not isinstance(e.func, gimple_ctypes.MemberExpr):
+        return False
+    obj = e.func.obj
+    if _cpp_is_unknown_object_slot(gen, obj):
+        return e.func.member not in _CPP_BUILTIN_VALUE_METHODS
+    if not any(isinstance(a, gimple_ctypes.UnaryOp) and a.op in ('*', '**')
+               for a in e.args):
+        return False
+    return (isinstance(obj, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_word(gen._cpp_declared.get(obj.name)))
+
+
 def _cpp_dyn_call_expr(gen, e):
     """A call through a VALUE this unit holds as a bare word — a callable-valued
     parameter (`onempty(items)`, `_walk(root)`, `get_files(root, suffix=suffix)`,
@@ -3204,9 +3242,13 @@ def _cpp_dyn_call_expr(gen, e):
     pointer) can refuse it (`mojo_dyn_call`) instead of reading garbage, while
     a registered generator signature (`mojo_gen_sig_register`) routes it to a
     float register. A `*x` / `**x` spread cannot be a double."""
-    if not _cpp_callee_is_dynamic_word(gen, e.func):
+    _method = _cpp_is_unknown_object_method_call(gen, e)
+    if _method:
+        _fname = e.func.member
+    elif _cpp_callee_is_dynamic_word(gen, e.func):
+        _fname = e.func.name
+    else:
         return None
-    _fname = e.func.name
     # A string argument is packed STRING-kinded below (`mojo_list_append_str`
     # / `mojo_dict_set_str`, the same pointer bits under kind 'p'), never as
     # an int word: it used to travel int-kinded, and the callee that takes
@@ -3310,7 +3352,10 @@ def _cpp_dyn_call_expr(gen, e):
         _cpp_note_str_literal(gen, _kn)
         parts.append(f'mojo_dict_set_int(_k, (char *)"{_kn}", '
                      f"(int64_t)(intptr_t)({_kv_txt})); ")
-    if _cpp_global_callable_word(gen, _fname):
+    if _method:
+        # The attribute read yields the bound method as a callable word.
+        _callee_txt = gen._cpp_expr(e.func)
+    elif _cpp_global_callable_word(gen, _fname):
         # A module-global callable word has no bare-name C++ spelling in
         # this TU — read it through the module-globals mirror field the
         # ordinary `_cpp_expr` IdentExpr global arm emits (which also
@@ -5057,6 +5102,11 @@ def _cpx_member_expr(gen, e) -> Ex:
     # as a read off a struct-pointer local.
     if _cpp_is_struct_ctor_call(gen, e.obj):
         return _field_ex(ex_text(obj_expr), gimple_ctypes._safe_field(e.member), True)
+    if _cpp_is_unknown_object_slot(gen, e.obj):
+        # An attribute of an object held in a container slot: ask the run time.
+        return _cpp_call_ex('mojo_getattr_any', [
+            f"(void *)(intptr_t)({gen._cpp_expr(e.obj)})",
+            f'(char *)"{gimple_ctypes._safe_field(e.member)}"'])
     return _field_ex(ex_text(obj_expr), gimple_ctypes._safe_field(e.member), False)
 
 
@@ -15793,6 +15843,14 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
                           else (gimple_ctypes.TypeLattice.join(
                               _lit_etype, _lit_ect) or 'int64_t'))
         _iter_elem = _lit_etype
+    elif (isinstance(s.iterable, gimple_ctypes.MemberExpr)
+            and _cpp_is_unknown_object_slot(gen, s.iterable.obj)
+            and isinstance(target, str) and not for_target_is_tuple(target)):
+        # `for line in state[0].lines:` -- an attribute of an object held in
+        # a container slot, so its iterable kind is only known at run time.
+        _iter_list_expr = _cpp_call_ex('mojo_iter_word', [
+            _cpp_cast_ex('int64_t', _paren_ex(gen._cpp_expr_ex(s.iterable)))])
+        _iter_elem = 'int64_t'
     elif isinstance(s.iterable, gimple_ctypes.StringLiteral):
         # `for c in "abc":` -- a string LITERAL used directly as the
         # loop iterable. It is the same string iteration as the

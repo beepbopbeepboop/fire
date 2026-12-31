@@ -2193,8 +2193,14 @@ def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value
     _isd = ['1' if gimple_ctypes.TypeLattice.is_double(_ct) else '0' for _pn, _ct in param_ctypes]
     if len(_isd) - _isd.count('1') > 6:
         return []
-    if any(_n.startswith('*') for _n in _names):
-        return []
+    # The one `*args` and `**kwargs` slot, by index; `-1` when there is none.
+    _star = _kwstar = -1
+    for _i, (_pn1, _pa1) in enumerate(fn.params or []):
+        _spelled = gimple_ctypes._as_str(_pn1)
+        if _spelled.startswith('**'):
+            _kwstar = _i
+        elif _spelled.startswith('*'):
+            _star = _i
     _defs = getattr(fn, 'param_defaults', None) or {}
     _kwonly = [gimple_ctypes._as_str(_k) for _k in (getattr(fn, 'kwonly', None) or [])]
     _fk = len(_names)
@@ -2228,6 +2234,8 @@ def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value
         out.append(f"    _df[{_i}] = {_w};")
     out.append(f"    mojo_gen_sig_register((void *){base}_start, (void *){base}_resume, "
                f"(void *){base}_value, (void *){base}_destroy, {_vk}, {_np}, _nm, {_fk}, _df, _hd, _id);")
+    if _star >= 0 or _kwstar >= 0:
+        out.append(f"    mojo_gen_sig_star((void *){base}_start, {_star}, {_kwstar});")
     out.append("}")
     return out
 

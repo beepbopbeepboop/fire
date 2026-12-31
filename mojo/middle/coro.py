@@ -9896,6 +9896,83 @@ def _desugar_attr_tuple_assign(stmts: list) -> None:
                         _walk_ast_invalidate(n)
 
 
+def _order_callees_first(moved: list, start: int) -> None:
+    """Reorder `moved[start:]` so a generator follows the ones it calls
+    (mock_open's `_readline_side_effect` delegates to the later-defined
+    `_iter_side_effect`): a consumed generator must be registered first."""
+    pending = moved[start:]
+    names = set()
+    for fd in pending:
+        names.add(fd.name)
+    done: list = []
+    seen = set()
+
+    def _visit(fd):
+        if fd.name in seen:
+            return
+        seen.add(fd.name)
+        for n in _walk(fd):
+            if (isinstance(n, N.CallExpr) and isinstance(n.func, N.IdentExpr)
+                    and n.func.name in names):
+                for other in pending:
+                    if other.name == n.func.name:
+                        _visit(other)
+        done.append(fd)
+
+    for fd in pending:
+        _visit(fd)
+    moved[start:] = done
+
+
+def _late_binding_stmt(outer: N.FunctionDef, c: dict, name: str,
+                       late: list, cand: dict):
+    """The statement of `outer.body` after which a moved generator's closure can
+    be built when it reads `late`, names bound below its `def` -- or None.
+
+    Each name must be bound exactly once in `outer` (not a parameter, not
+    `nonlocal` anywhere), by a top-level assignment, and nothing up to the last
+    such statement may mention the generator: then every start and resume sees
+    the one value the name ever has."""
+    if len(c['path']) != 1:
+        return None
+    params = set()
+    for pn, _pa in outer.params:
+        params.add(pn.lstrip('*'))
+    for n in _walk(outer):
+        if isinstance(n, N.NonlocalStmt):
+            for cn in late:
+                if cn in n.names:
+                    return None
+    last = -1
+    for cn in late:
+        if cn in params:
+            return None
+        sites = 0
+        for n in gimple_exprtypes._walk_own_body(outer.body):
+            if cn in gimple_exprtypes._binding_node_names(n):
+                sites += 1
+        if sites != 1:
+            return None
+        found = -1
+        for i in range(len(outer.body)):
+            st = outer.body[i]
+            if isinstance(st, (N.AssignStmt, N.VarDecl)) \
+                    and cn in gimple_exprtypes._binding_node_names(st):
+                found = i
+        if found < 0:
+            return None
+        if found > last:
+            last = found
+    for i in range(last + 1):
+        st = outer.body[i]
+        if isinstance(st, N.FunctionDef) and st.name in cand:
+            continue
+        for n in _walk(st):
+            if isinstance(n, N.IdentExpr) and n.name == name:
+                return None
+    return outer.body[last]
+
+
 def _collect_scoped_inner_gens(body: list) -> list:
     """Every sync generator `def` in `body`'s OWN scope, at any block depth
     (inside `if`/`for`/`try`/`with`/`match` statement lists, but not inside
@@ -10032,11 +10109,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
         # level of `path`.
         allgens = {}
         for _cont, ix, inner, _path in _collect_scoped_inner_gens(outer.body):
-            _starred = False
-            for _pn, _pa in inner.params:
-                if _pn.startswith('*'):
-                    _starred = True
-            if inner.decorators or inner.kwonly or _starred:
+            if inner.decorators or inner.kwonly:
                 continue
             if any(isinstance(n, N.NonlocalStmt) for n in _walk(inner)):
                 continue
@@ -10170,10 +10243,18 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             # follows the enclosing blocks in `outer`): a rebinding at any
             # of them would make the trampoline's snapshot stale.
             after = [s for _lst, _ix in c['path'] for s in _lst[_ix + 1:]]
-            rebound = False
+            late: list = []
             for cn in caps:
                 if any(cn in gimple_exprtypes._binding_node_names(n) for n in gimple_exprtypes._walk_ast(after)):
-                    rebound = True
+                    late.append(cn)
+            # A name bound once, further down (mock_open's `handle`), is not a
+            # rebinding: nothing may mention the generator before it, so the
+            # escaping closure moves down to just after that binding.
+            rebound = False
+            c['late'] = None
+            if late:
+                c['late'] = _late_binding_stmt(outer, c, nm, late, cand)
+                rebound = c['late'] is None
             # A capture-free generator that ESCAPES as a value still moves:
             # the variadic trampoline left at its def site is the callable
             # value callers dispatch through (`mojo_gen_call_with`), and
@@ -10273,6 +10354,8 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
         for st in outer.body:
             if not (isinstance(st, N.FunctionDef) and st.name in cand):
                 _direct_calls(st, False)
+        _deferred = []
+        _first_moved = len(moved)
         for nm, c in cand.items():
             inner = c['node']
             caps = c['caps']
@@ -10370,12 +10453,23 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             body.append(N.ReturnStmt(value=_call('mojo_gen_call_with', _id('__esc_start'),
                                                  _id('__esc_pre'), _id('__esc_a'), _id('__esc_kw')),
                                      line=ln, col=col))
-            c['container'][c['ix']] = N.FunctionDef(
+            _tramp = N.FunctionDef(
                 name=orig,
                 params=[('*__esc_a', None), ('**__esc_kw', None)],
                 return_type=None,
                 body=body,
                 line=ln, col=col)
+            if c['late'] is None:
+                c['container'][c['ix']] = _tramp
+            else:
+                c['container'][c['ix']] = N.PassStmt(line=ln, col=col)
+                _deferred.append((c['late'], _tramp))
+        _order_callees_first(moved, _first_moved)
+        for _after, _tramp in _deferred:
+            for _i3 in range(len(outer.body)):
+                if outer.body[_i3] is _after:
+                    outer.body.insert(_i3 + 1, _tramp)
+                    break
         _walk_ast_invalidate(outer)
     stmts.extend(moved)
 
