@@ -5203,8 +5203,7 @@ test('formal-optional', [PY, 'test_formal_optional.py'], mem='tiny',
      extra=['test_formal_optional.py', 'formal/model', 'formal/build.py',
             'formal/arm64_codegen.py', 'formal/x86_64_codegen.py',
             'lib/ProofLib.lean'] + FORMAL_BUILD_INPUTS,
-     desc="Optional[T]'s niche: truthiness, unwrap and the calls that refuse",
-     disabled='bugs/gate-formal-optional.md')
+     desc="Optional[T]'s niche: truthiness, unwrap and the calls that refuse")
 
 # ── the five the estate check named on the formal6 merge, 2026-10-03 ─────────
 # The same check, the same hole, and the largest it has named at once: the eleven
