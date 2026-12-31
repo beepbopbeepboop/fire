@@ -45,6 +45,15 @@
       "note": "Local oMLX server at http://127.0.0.1:8000 — Qwen4-35B-A3B (-oQ4e-mtp), the model the owner is running. MID tier on the owner's word (2026-12-08), taking BOTH bugs/mid/ and the easy queue (also: [easy], the owner's same day) — the haiku pattern with the tiers the other way round. Renamed from inkling-local the same day (\"inkling becomes qwen4\"); oMLX still lists Inkling-2-Mini-oQ4e-mtp and Qwen3.8-27B-oQ4e-mtp. The pool's default_slot (a manual spawn pins it whatever the doc's class)."
     },
     {
+      "name": "dory2-local",
+      "model": "omlx/Nemotron-Labs-Dory2.0-4B-MLX-6bit",
+      "count": 0,
+      "kind": "opencode",
+      "recover_hours": 0,
+      "class": "easy",
+      "note": "Local oMLX Dory2 4B MLX 6bit (http://127.0.0.1:8000). Added 2026-12-31."
+    },
+    {
       "name": "llama-work",
       "model": "llama-local/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS",
       "count": 0,
