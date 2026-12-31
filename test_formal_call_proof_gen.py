@@ -12825,6 +12825,10 @@ EXPECTED_CFG_LEAF_SITES = {
     # single-block shape the countdown contract states.
     "trap-stop-hnone",
     "loop-back-edge-no-contract",
+    # the two whole-claim leaves of a callee the walk cannot compose
+    # (`_gen_unwalked_callee_theorem`)
+    "callee-recursion-contract",
+    "callee-range-loop-contract",
 }
 
 
