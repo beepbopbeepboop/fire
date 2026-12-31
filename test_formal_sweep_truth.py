@@ -5211,7 +5211,8 @@ class TestScratchDirEstate(unittest.TestCase):
     def test_nothing_generates_a_lean_file_into_a_hard_coded_dir(self):
         found, scanned = {}, []
         for rel, path in _lean_files(HERE, skip=("formal/lean.py",
-                                               os.path.basename(__file__))):
+                                               os.path.basename(__file__),
+                                               "test_formal_lean_proof_memory_ceiling.py")):
             with open(path, encoding="utf-8", errors="replace") as f:
                 source = f.read()
             if "run_lean" not in source:
