@@ -148,10 +148,33 @@ def widths():
     var z = LinkedList[Int](0)
     print(z.maybe_pop(), z.maybe_pop())
 
+def deref():
+    var a = Optional(123)
+    print(a[])
+    a = Optional[Int](None)
+    try:
+        _ = a[]
+    except:
+        print("raised")
+
+def bare():
+    var z = Optional(0)
+    var n = 0
+    var w = Optional(n)
+    var f = Optional(0.0)
+    var b = Optional(False)
+    if z:
+        print("some", z.value())
+    else:
+        print("none")
+    print(z, w, f, b)
+
 def main() raises:
     scalars()
     containers()
     widths()
+    bare()
+    deref()
 '''
 EXPECTED = (
     'truthy\n'
@@ -191,6 +214,10 @@ EXPECTED = (
     '3 None\n'
     '18446744073709551615 2.5 True\n'
     '0 None\n'
+    'some 0\n'
+    '0 0 0.0 False\n'
+    '123\n'
+    'raised\n'
 )
 
 

@@ -148,6 +148,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_repr_mojo_str': ['char *', 'char *'],
     'mojo_opt_some_double': ['void *', 'double'],
     'mojo_opt_word': ['int64_t', 'void *'],
+    'mojo_opt_deref': ['void *', 'void *'],
     'mojo_opt_double': ['double', 'void *'],
     'mojo_box_from_bool': ['int64_t', 'int64_t'],
     'mojo_box_from_bytes': ['int64_t', 'void *'],

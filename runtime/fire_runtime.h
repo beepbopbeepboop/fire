@@ -1557,6 +1557,8 @@ void *      mojo_opt_some_word(int64_t w);   /* a word that may be None */
 void *      mojo_opt_some_double(double v);
 void *      mojo_opt_some_float_word(int64_t w);
 int64_t     mojo_opt_word(void *cell);       /* aborts on None */
+/* `opt[]`: the cell, raising `EmptyOptionalError` for None. */
+void       *mojo_opt_deref(void *cell);
 double      mojo_opt_double(void *cell);     /* aborts on None */
 /* `kind` is the payload: 'i' signed, 'u' unsigned, 'd' Float64, 'f' Float32,
  * 'b' Bool. */

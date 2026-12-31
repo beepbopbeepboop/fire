@@ -24496,6 +24496,13 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     ot, ov = gen.lower_expr(node.obj)
     _refuse_namedtuple_tuple_use(gen, ot, 'indexing')
 
+    # `opt[]` on a boxed `Optional` is its value.
+    if (gimple_ctypes.is_opt_box(ot) and isinstance(node.index, gimple_ctypes.IntLiteral)
+            and _as_str(node.index.raw) == ''):
+        from mojo.backend_gimple.emit_methods import _opt_box_load
+        cell = gen._call_expr('void *', 'mojo_opt_deref', [('void *', gen._cast('void *', ov))])
+        return _opt_box_load(gen, ot, gen._cast(ot, cell))
+
     # A POINTER element designator: `p[unsafe_offset=n]` and the dereference
     # `p[]`. `unsafe_offset=` is an ELEMENT index (its own bracket keyword,
     # not the `byte=` slice keyword), and `p[]` is element 0. The receiver

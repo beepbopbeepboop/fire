@@ -4173,6 +4173,18 @@ int64_t mojo_opt_word(void *cell)
     return *(int64_t *)cell;
 }
 
+void *mojo_opt_deref(void *cell)
+{
+    if (!cell) {
+        char *msg = strdup("EmptyOptionalError");
+        mojo_exc_type_set(_MOJO_EXC_TAG_EXCEPTION);
+        mojo_exc_msg_set(msg);
+        mojo_exc_obj_set(msg);
+        mojo_raise();
+    }
+    return cell;
+}
+
 double mojo_opt_double(void *cell)
 {
     int64_t bits = mojo_opt_word(cell);

@@ -683,6 +683,42 @@ def _record_bool_valued(gen, name: str, value, force_bool=False) -> None:
         pass
 
 
+def _is_bare_optional(value) -> bool:
+    return (isinstance(value, gimple_ctypes.CallExpr)
+            and isinstance(value.func, gimple_ctypes.IdentExpr)
+            and _as_str(value.func.name) == 'Optional' and len(value.args) == 1
+            and len(value.kwargs or []) == 0)
+
+
+def _typed_optional(gen, value):
+    """`var z = Optional(x)` with `x` statically a value scalar, spelled
+    `Optional[T](x)` so it is boxed; otherwise `value` itself."""
+    arg = value.args[0]
+    spelled = ''
+    if isinstance(arg, gimple_ctypes.BoolLiteral):
+        spelled = 'Bool'
+    elif isinstance(arg, gimple_ctypes.FloatLiteral):
+        spelled = 'Float64'
+    elif isinstance(arg, gimple_ctypes.IntLiteral):
+        spelled = 'Int'
+    elif isinstance(arg, gimple_ctypes.IdentExpr):
+        name = _as_str(arg.name)
+        declared = _as_str(gen.var_types.get(name) or '')
+        if gimple_ctypes.TypeLattice.is_bool(declared):
+            spelled = 'Bool'
+        elif gimple_ctypes.TypeLattice.is_double(declared):
+            spelled = 'Float64'
+        elif (declared in ('int64_t', 'int')
+              and ginf._proven_plain_number(gen, _as_str(gen._cname(name)))):
+            spelled = 'Int'
+    if spelled == '':
+        return value
+    ctor = gimple_ctypes.SubscriptExpr(
+        obj=gimple_ctypes.IdentExpr(name='Optional'),
+        index=gimple_ctypes.IdentExpr(name=spelled))
+    return gimple_ctypes.CallExpr(func=ctor, args=value.args)
+
+
 def _note_opt_containers(gen, name: str, ann, value) -> object:
     """For a `.mojo` declaration of a container of value-scalar `Optional`s:
     record a `Dict`'s boxed value type, and answer `value` with each element of
@@ -690,6 +726,8 @@ def _note_opt_containers(gen, name: str, ann, value) -> object:
     if not _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo'):
         return value
     text = _as_str(ann) if isinstance(ann, str) else ''
+    if not text and _is_bare_optional(value):
+        return _typed_optional(gen, value)
     if not text and isinstance(value, gimple_ctypes.CallExpr) and isinstance(value.func, gimple_ctypes.SubscriptExpr):
         base = value.func.obj
         index = value.func.index
@@ -738,7 +776,7 @@ def _lower_declaration(gen, node) -> None:
         gen._gen_stmt_VarDecl(node)
         ginf.maybe_push_owned_local(gen, node.name, node.value)
         gen._decl_value_node = None
-    if wrapped:
+    if wrapped and isinstance(value, gimple_ctypes.ListExpr):
         # The literal's elements are cells; the list's name has to say so.
         _elem_put(gen, _as_str(gen._cname(node.name)),
                   gimple_ctypes.opt_box_ctype_of(_as_str(node.type_ann)[14:-2].strip()))
