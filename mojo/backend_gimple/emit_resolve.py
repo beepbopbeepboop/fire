@@ -323,6 +323,11 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         if _hr and _hr not in search_dirs:
             search_dirs.append(_hr)
     mojo_paths = []
+    # A dylib member importing another member links against the member the dylib
+    # holds, which for a tree-local shim is not the host Lib file of that name.
+    _shim = _dylib_sibling_shim(gen, module_name, _importer)
+    if _shim:
+        mojo_paths.append(_shim)
     _seen_dirs: list = []
     for d in search_dirs:
         if d in _seen_dirs:
@@ -1551,6 +1556,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._link_objects = gen._link_objects
                 temp_gen._link_dylibs = gen._link_dylibs
                 temp_gen._link_needs_cxx_box = gen._link_needs_cxx_box
+                temp_gen.link_program = gen.link_program
                 temp_gen._needs_async_runtime_box = gen._needs_async_runtime_box
                 # Companion .cpp texts this closure built for IMPORTED
                 # modules: shared by reference so a companion discovered at
@@ -2162,6 +2168,52 @@ def _dylib_member_host_roots(gen, module_name: str) -> list:
     if _as_str(module_name) not in _members:
         return []
     return list(_roots_out)
+
+
+def _dylib_shim_path(name: str) -> str:
+    """The tree-local source of dylib member `name`
+    (`runtime/dylib_members/<name>.py`), or ''."""
+    import module_loader
+    _p = os.path.join(module_loader.compiler_source_dir(module_loader.__file__), 'runtime', 'dylib_members',
+                      name + '.py')
+    return _p if os.path.exists(_p) else ''
+
+
+def _dylib_member_link_target(gen, mod: str, importer=None) -> bool:
+    """True when a call on `mod.<function>` may name the monolithic stdlib
+    dylib's own symbol although this unit compiles none of `mod`: `mod` is a
+    dylib member and the dylib is on this unit's link line -- the module being
+    compiled (`importer`) is itself a member, or a link-mode client. A member
+    that is a tree-local shim is partial (`shutil` has one function), so only
+    another member may call it; a user program's calls on it stay loud."""
+    try:
+        import build_stdlib_dylib as _bsdm_lt
+        _members = _bsdm_lt.CPYTHON_DYLIB_MODULES
+    except Exception:
+        return False
+    _mod = _as_str(mod)
+    if _mod not in _members:
+        return False
+    if not _dylib_shim_path(_mod) and getattr(gen, 'link_program', False):
+        return True
+    _cur = importer or getattr(gen, '_current_filename', None)
+    if not _cur:
+        return False
+    _cur = _as_str(_cur)
+    if not _cur.endswith('.py'):
+        return False
+    _name = os.path.basename(_cur)[:-3]
+    if _name not in _members:
+        return False
+    return (_is_cpython_dylib_member_path(_name, _cur)
+            or os.path.abspath(_cur) == _dylib_shim_path(_name))
+
+
+def _dylib_sibling_shim(gen, mod: str, importer) -> str:
+    """The shim source a dylib member's import of member `mod` resolves to, or ''."""
+    if not _dylib_member_link_target(gen, mod, importer):
+        return ''
+    return _dylib_shim_path(_as_str(mod))
 
 
 def _is_cpython_dylib_member_path(mod: str, path: str) -> bool:

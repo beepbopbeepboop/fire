@@ -2592,6 +2592,41 @@ def module_member_is_struct(gen, module_name: str, member_name: str) -> bool:
     return _module_member_home(gen, module_name, member_name, 'struct') is not None
 
 
+def _record_csym_variadic_slots(gen, sym: str, fs) -> None:
+    """The `*args` / `**kwargs` slots of a module member called by its C
+    symbol, in the tables a call binds against (`module_gen` fills them for
+    this compile's own functions). Without them a call into another unit's
+    `def fill(text, width=70, **kwargs)` passed no dict for the kwargs slot
+    and refused every keyword the slot exists to take."""
+    names: list = []
+    full: list = []
+    index = 0
+    star = -1
+    kw = -1
+    for pn, _pt in (fs.params or []):
+        _pn = _as_str(pn)
+        full.append(_pn)
+        if _pn.startswith('**'):
+            kw = index
+            break
+        if _pn.startswith('*'):
+            if star < 0 and len(_pn) > 1:
+                star = index
+                index += 1
+            continue
+        names.append(_pn)
+        index += 1
+    if star < 0 and kw < 0:
+        return
+    gen._func_param_names[sym] = names
+    gen._full_param_names[sym] = full
+    if star >= 0:
+        gen._func_vararg_slot[sym] = star
+    if kw >= 0:
+        gen._func_kwargs_slot[sym] = kw
+        gen._func_kwargs_has_vararg[sym] = star >= 0
+
+
 def module_member_function_csym(gen, module_name: str, member_name: str):
     """`(c_symbol, definer, defined_name, fs)` for `<alias>.<member>` read as a
     FREE FUNCTION of the module the alias names, or None when no module behind
@@ -2639,6 +2674,7 @@ def module_member_function_csym(gen, module_name: str, member_name: str):
         suffix = _as_str(gen.overload_suffix_for(_pts))
         sym = (qualifier + '_' + base if qualifier else base) + suffix
     gen._csym_bare[_as_str(sym)] = _as_str(def_name)
+    _record_csym_variadic_slots(gen, _as_str(sym), fs)
     _fd = param_default_pairs(getattr(fs, 'param_defaults', None) or {})
     if len(_fd) > 0:
         gen._csym_defaults[_as_str(sym)] = _fd

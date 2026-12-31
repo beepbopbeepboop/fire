@@ -1284,7 +1284,7 @@ def _splat_element_pair(gen, lst_v: str, idx: int, pctype: str):
 
 
 def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
-                               defaults, what: str):
+                               defaults, what: str, star=None):
     """`C(1, **kw)` — the positional prefix, then the dict's entries bound by
     parameter NAME, with CPython's two errors.
 
@@ -1294,7 +1294,21 @@ def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
     "missing required positional argument"; a key left over after every
     parameter was popped raises "unexpected keyword argument" (the entry that
     was not a parameter; the message does not name it, the TypeError does).
+    `star` is the operand of a `*xs` preceding the `**` (`G(c, *a, **kw)`):
+    its elements, however many, fill the parameters after the prefix. A final
+    `**name` parameter receives the keys no other parameter takes.
+
     Returns None when the splat is not a dict at all."""
+    _starv = ''
+    if star is not None:
+        _st, _sv = gen.lower_expr(star)
+        if not gimple_ctypes.TypeLattice.is_list(gen._get_actual_type(_st, _sv)):
+            _sv = gen._rt_call('MojoList *', 'mojo_iter_word', [gen._to_int64(_st, _sv)])
+        _starv = gen._ensure_local('MojoList *', _sv)
+    _kw_slot = len(pnames) > 0 and _as_str(pnames[len(pnames) - 1]).startswith('**')
+    if _kw_slot:
+        pnames = list(pnames)[:-1]
+        pctypes = list(pctypes)[:-1]
     _dt, _dv = gen.lower_expr(operand)
     _dat = gen._get_actual_type(_dt, _dv)
     if not (gimple_ctypes.TypeLattice.is_dict(_dt)
@@ -1316,6 +1330,10 @@ def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
     _emit_spread_str_key_check(gen, _dv)
     _n = len(pnames)
     _p = len(prefix)
+    if _starv:
+        _names = ' '.join([_as_str(_q) for _q in pnames[_p:]])
+        gen._rt_void('mojo_dict_bind_positional',
+                     [f"{_dv}", f"{_starv}", gen._new_val('char *', gen._intern_string(_names))])
     if _p > _n:
         _emit_binding_type_error(
             gen, '%s() takes %d positional argument%s but %d were given' % (
@@ -1393,21 +1411,34 @@ def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
         # mapping, naming every missing name. (The pop's typed-zero
         # fallback below is then only the present/absent-with-default
         # word, never a silently bound required parameter.)
-        if gimple_ctypes.TypeLattice.is_cstr(_pct):
-            _dv2 = gen._call_expr('char *', 'mojo_dict_pop_str',
-                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
-                                   ('char *', '0')])
-            _bound[_i] = ('char *', _dv2)
-        elif gimple_ctypes.TypeLattice.is_double(_pct):
+        # The fallback of an absent key is the parameter's DECLARED default:
+        # `T(width=w, **kw)` with an empty `kw` gave every other defaulted
+        # parameter the typed zero (`TextWrapper`'s `initial_indent` None).
+        _dnode = (defaults or {}).get(_pn)
+        _tagged = False
+        if gimple_ctypes.TypeLattice.is_double(_pct):
+            _dfv = '0.0'
+            if _dnode is not None:
+                _dfv = _spread_default_value(gen, _dnode, _pct)
             _dv2 = gen._call_expr('double', 'mojo_dict_pop_double',
                                   [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
-                                   ('double', '0.0')])
+                                   ('double', _dfv)])
             _bound[_i] = ('double', _dv2)
-        else:
-            _dv2 = gen._call_expr('int64_t', 'mojo_dict_pop_int',
-                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
-                                   ('int64_t', '0')])
-            _bound[_i] = ('int64_t', _dv2)
+            continue
+        _ptype = 'char *' if gimple_ctypes.TypeLattice.is_cstr(_pct) else 'int64_t'
+        _pair = (_ptype, '0')
+        if _dnode is not None:
+            if isinstance(_dnode, gimple_ctypes.NoneLiteral) and _ptype == 'int64_t':
+                _tagged = True
+                _pair = ('int64_t', gen._call_expr('int64_t', 'mojo_box_none', []))
+            else:
+                _tagged = isinstance(_dnode, gimple_ctypes.BoolLiteral) and _ptype == 'int64_t'
+                _dfv = _spread_default_value(gen, _dnode, _ptype)
+                _pair = (_ptype, _dfv)
+        _bound[_i] = _pop_spread_param(gen, _dv, _pn, _ptype, _pair, what, tagged=_tagged)
+    if _kw_slot:
+        _bound.append(('MojoDict *', _dv))
+        return _bound
     # Every parameter was popped: a key still in the dict is not a parameter.
     _left = gen._rt_call('int64_t', 'mojo_dict_len', [f"{_dv}"])
     _zero = gen._new_val('int64_t', '0')
@@ -1451,6 +1482,16 @@ def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
     Returns None (the caller keeps its old path) only when the shape is not
     a splice this binder can judge: no splat, a `**` splat, an unknown or
     vararg parameter list."""
+    _nargs = len(args or [])
+    if _nargs >= 2:
+        _sa = args[_nargs - 2]
+        _da = args[_nargs - 1]
+        if (isinstance(_sa, gimple_ctypes.UnaryOp) and _as_str(_sa.op) == '*'
+                and isinstance(_da, gimple_ctypes.UnaryOp) and _as_str(_da.op) == '**'
+                and not kwargs):
+            return _bind_call_with_dict_splat(
+                gen, list(args[:_nargs - 2]), _da.operand, kwargs, pnames, pctypes,
+                defaults, what, star=_sa.operand)
     _parts = _call_splat_parts(args)
     if _parts is None:
         return None
@@ -9542,8 +9583,11 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         at, av = gen.lower_expr(node.args[0])
         gen._asdict_dispatch_needed.add(1)
         vp = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
-        return 'MojoDict *', gen._call_expr(
+        _vars = gen._call_expr(
             'MojoDict *', '_mojo_dispatch_asdict', [('void *', vp)])
+        # ... plus what `setattr` added beyond the declared fields.
+        return 'MojoDict *', gen._call_expr(
+            'MojoDict *', 'mojo_vars_add_dynattrs', [('MojoDict *', _vars), ('void *', vp)])
     if fname_raw == 'getattr' and len(node.args) >= 2:
         return _lc_getattr(gen, node)
     # The 3-argument `type(name, bases, namespace)` builds a NEW class at run
@@ -11763,9 +11807,9 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
             _verdict = gen._rt_call('int', 'mojo_truthy_word', [kret_v])
         bb_yes = gen._new_bb(); bb_no = gen._new_bb()
         if keep == 'falsy':
-            _t = gen._cmp(f'({_verdict})', '==', '0')
+            _t = gen._cmp(_verdict, '==', '0')
         else:
-            _t = gen._cmp(f'({_verdict})', '!=', '0')
+            _t = gen._cmp(_verdict, '!=', '0')
         gen._cond_goto(_t, bb_yes, bb_no)
         gen._emit_label(bb_yes)
         if gimple_ctypes.TypeLattice.is_double(_first_t):

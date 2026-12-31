@@ -1298,6 +1298,16 @@ def _lower_bound_method_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr,
     return gen._lower_bound_method_call_value(bm, node, ret_type, _callee_name)
 
 
+def _has_runtime_arity_spread(node) -> bool:
+    """Does the call spread a `*x` whose length is only known at run time? The
+    arity-numbered bound-call helpers cannot express it; `mojo_dyn_call` can."""
+    for a in node.args:
+        if isinstance(a, UnaryOp) and _as_str(a.op) == '*' \
+                and not isinstance(a.operand, ListExpr):
+            return True
+    return False
+
+
 def _bound_call_args_partition(gen, node):
     """Split a bound-value call's `node.args` into the positional values
     and the `**` spread operands, lowering each argument exactly once in
@@ -1412,6 +1422,11 @@ def _lower_maybe_bound_call(gen, fname_raw: str,
     elif fname_raw not in gen.var_types and fname_raw in gen._global_var_types:
         _t, fp_raw = gen.lower_expr(gimple_ctypes.IdentExpr(name=fname_raw))
     fp_void = gen._cast('void *', f"{fp_raw}")
+    if _has_runtime_arity_spread(node):
+        _rt = gen._bound_method_ret_types.get(fname_raw)
+        if _rt is None:
+            _rt = gen._global_callable_ret_types.get(fname_raw, 'int64_t')
+        return ggc._lower_fnptr_spread_call(gen, 'void *', fp_void, node, _rt)
     _part = _bound_call_args_partition(gen, node)
     widened = _part[0]
     _spreads = _part[1]
@@ -1458,6 +1473,8 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
     receiver)."""
     if _callee_name is None:
         _callee_name = getattr(gen, '_func_value_names', {}).get(bm)
+    if _has_runtime_arity_spread(node):
+        return ggc._lower_fnptr_spread_call(gen, 'MojoBoundMethod *', bm, node, ret_type)
     # Unpack `lower_expr`'s `tuple[str, str]` return DIRECTLY per arg,
     # not `for at, av in [<comprehension>]` — a nested unpack over a list
     # comprehension of tuple-returning calls boxes both slots on the
@@ -2293,6 +2310,12 @@ def _re_word_of(gen, t, v):
     if gimple_ctypes.TypeLattice.is_double(t):
         return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', v)])
     return gen._to_int64(t, v)
+
+
+def _held_word(gen, t, v):
+    """`v` as the word it already is: `_to_int64` boxes a Python int, which an
+    `int64_t` value of unknown kind (a string box, say) must not be."""
+    return v if t == 'int64_t' else gen._to_int64(t, v)
 
 
 def _re_word_arg(gen, expr):
@@ -3678,6 +3701,9 @@ def _lmc_file_handle(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov
             _dt, _dv = gen.lower_expr(_arg)
             if gimple_ctypes.TypeLattice.is_float(_dt):
                 _dv_cast = gen._rt_call('char *', 'mojo_repr_float', [_dv])
+            elif _dt == 'int64_t' and not ginf._proven_plain_number(gen, _dv):
+                # A word of unknown kind: the string it holds, if it holds one.
+                _dv_cast = gen._call_expr('char *', 'mojo_word_str_or_none', [('int64_t', _dv)])
             elif (gimple_ctypes.TypeLattice.is_int_word(_dt)
                   or gimple_ctypes.TypeLattice.is_c_int(_dt)):
                 _dv_cast = gen._rt_call('char *', 'mojo_repr_int',
@@ -5926,6 +5952,15 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 and not gimple_ctypes.source_declares(_mgc_def_src, ['fn', 'def'], _mgc_def_name, '[')
                 and not gimple_ctypes.source_declares(_mgc_def_src, ['struct'], _mgc_def_name, '[(:'))
             _mgc_module_compiled = _mgc_sub_ref in (getattr(gen, '_compiled_modules', None) or ())
+            # A dylib member's function has one top-level definition even when
+            # a class of the module has a method of the same name
+            # (`textwrap.fill` beside `TextWrapper.fill`), which the source
+            # text count above cannot tell apart.
+            import mojo.backend_gimple.emit_resolve as _er_mem
+            if (_er_mem._dylib_member_link_target(gen, _mgc_sub_ref)
+                    and module_member_function_csym(gen, module_name, method_name) is not None):
+                _mgc_module_compiled = True
+                _mgc_is_plain_fn = True
             if _mgc_module_compiled and (_mgc_is_plain_fn or method_name in (getattr(gen, '_generator_api', None) or {}) or method_name in (getattr(gen, '_imported_generator_bindings', None) or {})):
                 # Re-dispatch as a BARE-name call through `_lower_call`
                 # (exactly `_selfhost_sibling_member_kind`'s own
@@ -8303,6 +8338,13 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         ot, ov = _auto_invoke_bound_method_value(gen, ov)
     method = func.member
 
+    # Names only `str` has, on a word of unknown kind: the word is a string box
+    # or a bare string, unless some class defines the method itself.
+    if (method in ('removeprefix', 'removesuffix', 'expandtabs', 'splitlines', 'partition', 'rpartition')
+            and gimple_ctypes.TypeLattice.is_int_word(ot)
+            and not any(f'{_owner}_{method}' in gen.func_return_types for _owner in gen.struct_field_types)):
+        _sv = gen._call_expr('char *', 'mojo_word_as_text', [('int64_t', _held_word(gen, ot, ov))])
+        return gen._lower_str_method(_sv, method, node.args, node.kwargs)
     if (method == '__next__' and not node.args
             and not getattr(node, 'kwargs', None)
             and gimple_ctypes.TypeLattice.is_generator(gen._get_actual_type(ot, ov))):
@@ -9440,16 +9482,10 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             and _gmm_sms_key(_recv_struct, method) not in getattr(gen, '_struct_method_signatures', {})):
         _has_spread = any(isinstance(a, gimple_ctypes.UnaryOp) and a.op in ('*', '**')
                           for a in node.args)
-        if _has_spread:
-            # A `*`/`**`-forwarding shape needs dynamic arity this
-            # fixed-arity fnptr-helper model can't express. Follow this
-            # file's own established "evaluate arguments for side
-            # effects, then no-op" degradation (see the unresolvable-
-            # base case above) rather than emitting a bogus direct call.
-            for a in node.args:
-                gen.lower_expr(a)
-            return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
         fp_type, fp_val = gen.lower_expr(node.func)
+        if _has_spread:
+            # Dynamic arity: `mojo_dyn_call` takes the pair (args, kwargs).
+            return ggc._lower_fnptr_spread_call(gen, fp_type, fp_val, node, 'int64_t')
         return gen._lower_fnptr_call_value(fp_type, fp_val, node, 'int64_t')
 
     # Struct method call: obj.method(args) → StructName_method(self, args)
@@ -12400,6 +12436,16 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
     if method == 'expandtabs':
         tabsize = arg_vals[0] if arg_vals else '8'
         return 'char *', gen._rt_call('char *', 'mojo_str_expandtabs', [f"{cstr_ov}", f"{tabsize}"])
+    if method in ('removeprefix', 'removesuffix') and len(arg_vals) == 1:
+        _affix = arg_vals[0]
+        if not gimple_ctypes.TypeLattice.is_cstr(arg_pairs[0][0]):
+            _affix = gen._call_expr('char *', 'mojo_word_as_text',
+                                    [('int64_t', _held_word(gen, arg_pairs[0][0], arg_pairs[0][1]))])
+        return 'char *', gen._rt_call('char *', f'mojo_str_{method}', [f"{cstr_ov}", _affix])
+    if method == 'translate' and len(arg_vals) == 1:
+        return 'char *', gen._rt_call(
+            'char *', 'mojo_str_translate',
+            [f"{cstr_ov}", gen._to_int64(arg_pairs[0][0], arg_pairs[0][1])])
     # casefold / swapcase / title / capitalize. None of these had a case
     # here, so each fell to the generic unknown-method stub and answered a
     # raw int 0 — printed as `0`, which is neither the string nor even a

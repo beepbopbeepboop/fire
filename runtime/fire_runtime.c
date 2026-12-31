@@ -1715,7 +1715,8 @@ void mojo_close(MojoFileHandle fh) {
 }
 
 void mojo_flush(MojoFileHandle fh) {
-    if (fh) fflush((FILE *)fh);
+    intptr_t n = (intptr_t)fh;
+    if (fh) fflush(n == 1 ? stdout : n == 2 ? stderr : (FILE *)fh);
 }
 
 int64_t mojo_write(MojoFileHandle fh, char *data, int64_t len) {
@@ -6583,6 +6584,16 @@ static int _fnval_word_params(void *fn)
     return 0;
 }
 
+/* Positional argument `i` of a packed dynamic call. A None slot's stored word
+ * is 0, so it travels as the None box, the word a call site that writes `None`
+ * passes; every other slot keeps its bare word. */
+static int64_t _dyn_arg_word(MojoList *args, int64_t i)
+{
+    if (!_range_is_lazy_ptr(args) && mojo_list_slot_kind(args, i) == MOJO_KIND_NONE)
+        return mojo_box_none();
+    return mojo_list_get_int(args, i);
+}
+
 /* Call a function VALUE with an already-packed argument list and keyword dict:
  * the one entry for a call whose callee is only known at run time and whose
  * call site has `*args` / `**kwargs` / keywords (`_walk(*a, walk=_files, **k)`).
@@ -6641,6 +6652,13 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
     void *fp = (void *)(intptr_t)fn;
     int64_t n = args ? mojo_list_len(args) : 0;
     { MojoGenSig *_sg = _gen_sig_lookup(fp); if (_sg) return _gen_sig_call(_sg, args, kw); }
+    /* A bound method binds by parameter name, with its registered defaults. */
+    if (mojo_is_bound_method(fp)) {
+        int64_t _pos[24];
+        int64_t _np = n < 24 ? n : 24;
+        for (int64_t i = 0; i < _np; i++) _pos[i] = _dyn_arg_word(args, i);
+        return mojo_bound_method_call_kw((MojoBoundMethod *)fp, kw, _np, _pos);
+    }
     /* A registered word-parameter function value (a lifted untyped lambda —
      * see `mojo_fnval_word_params_register`) takes a double as a double BOX,
      * exactly as a call site that can name it packs one. Rewrite the packed
@@ -6679,7 +6697,7 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
     MojoList *_merged_args = NULL;
     if (kw && mojo_dict_len(kw) > 0) {
         _merged_args = mojo_list_new();
-        for (int64_t i = 0; i < n; i++) mojo_list_append_int(_merged_args, mojo_list_get_int(args, i));
+        for (int64_t i = 0; i < n; i++) mojo_list_append_word(_merged_args, _dyn_arg_word(args, i));
         /* Key TEXT in insertion order (see `_gen_sig_call`): the keyword names
          * are what the callee binds, and `keys()` yields objects now. */
         int64_t *_korder = mojo_dict_order_indices(kw);
@@ -6693,7 +6711,7 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
     }
     int64_t a[5] = {0, 0, 0, 0, 0};
     if (n > 5) n = 5;
-    for (int64_t i = 0; i < n; i++) a[i] = mojo_list_get_int(args, i);
+    for (int64_t i = 0; i < n; i++) a[i] = _dyn_arg_word(args, i);
     switch (n) {
     case 0: return mojo_fnptr_call_0(fp);
     case 1: return mojo_fnptr_call_1(fp, a[0]);
@@ -8823,6 +8841,50 @@ static int mojo_cp_to_utf8(uint32_t cp, char *out)
     out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
     out[3] = (char)(0x80 | (cp & 0x3F));
     return 4;
+}
+
+/* `s.translate(table)` for a dict table: each code point of `s` is looked up
+ * by its ordinal; None deletes it, an int is the replacement code point, a str
+ * is spliced in, and an absent key keeps the character. */
+char *mojo_str_translate(char *s, int64_t table)
+{
+    if (!s) return s;
+    if (!mojo_is_registered_dict(table))
+        mojo_raise_type_error((char *)"str.translate() takes a dict table in compiled code");
+    MojoDict *d = (MojoDict *)(intptr_t)table;
+    int64_t n = (int64_t)strlen(s), i = 0;
+    size_t cap = (size_t)n + 16, len = 0;
+    char *out = (char *)malloc(cap);
+    if (!out) abort();
+    while (i < n) {
+        int64_t at = i;
+        uint32_t cp = mojo_utf8_next((const unsigned char *)s, n, &i);
+        char enc[4];
+        const char *piece = s + at;
+        size_t piece_len = (size_t)(i - at);
+        if (mojo_dict_contains_kw(d, (int64_t)cp)) {
+            int64_t v = mojo_dict_get_boxed_kw(d, (int64_t)cp);
+            if (mojo_word_is_none(v)) continue;
+            if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'p')
+                v = ((MojoBox *)(intptr_t)v)->bits;
+            if (mojo_boxed_is_str(v)) {
+                piece = (const char *)(intptr_t)v;
+                piece_len = strlen(piece);
+            } else {
+                piece_len = (size_t)mojo_cp_to_utf8((uint32_t)v, enc);
+                piece = enc;
+            }
+        }
+        if (len + piece_len + 1 > cap) {
+            while (len + piece_len + 1 > cap) cap *= 2;
+            out = (char *)realloc(out, cap);
+            if (!out) abort();
+        }
+        memcpy(out + len, piece, piece_len);
+        len += piece_len;
+    }
+    out[len] = '\0';
+    return out;
 }
 
 /* CPython's \xNN / \uNNNN / \UNNNNNNNN spelling of a code point in a message. */
@@ -13304,6 +13366,120 @@ static int64_t _dict_box_slot_kind(int64_t w, int64_t *out)
     return 0;
 }
 
+/* `f(*args, **d)` against fixed parameters: file each element of `args` in
+ * `d` under the next name of the space-separated `names`. */
+void mojo_dict_bind_positional(MojoDict *d, MojoList *args, char *names)
+{
+    int64_t n = args ? mojo_list_len(args) : 0;
+    const char *p = names;
+    for (int64_t i = 0; i < n; i++) {
+        while (*p == ' ') p++;
+        if (!*p) mojo_raise_type_error((char *)"too many positional arguments");
+        size_t len = strcspn(p, " ");
+        char *key = strndup(p, len);
+        p += len;
+        if (mojo_dict_contains(d, key))
+            mojo_raise_type_error((char *)"got multiple values for argument");
+        mojo_dict_set_word(d, key, mojo_list_get_boxed(args, i));
+        free(key);
+    }
+}
+
+/* `fmt % rhs` where the template or the operand is only known at run time: a
+ * tuple spreads over the unkeyed specs, anything else is the one operand.
+ * `*` widths and precisions draw operands as in CPython. */
+char *mojo_str_percent_word(char *fmt, int64_t rhs)
+{
+    MojoList *tup = NULL;
+    if (mojo_is_registered_list(rhs) && mojo_is_tuple((MojoList *)(intptr_t)rhs))
+        tup = (MojoList *)(intptr_t)rhs;
+    int64_t n = tup ? mojo_list_len(tup) : 1, used = 0;
+    size_t len = 0, cap = strlen(fmt) + 64;
+    char *out = malloc(cap);
+#define _PCT_PUT(ptr, cnt) do { size_t _c = (cnt); \
+        if (len + _c + 1 > cap) { cap = (len + _c + 1) * 2; out = realloc(out, cap); } \
+        memcpy(out + len, (ptr), _c); len += _c; } while (0)
+#define _PCT_NEXT() (used >= n ? (mojo_raise_type_error((char *)"not enough arguments for format string"), (int64_t)0) \
+        : tup ? mojo_list_get_boxed(tup, used++) : (used++, rhs))
+    for (char *p = fmt; *p; ) {
+        if (*p != '%') {
+            char *q = strchr(p, '%');
+            size_t c = q ? (size_t)(q - p) : strlen(p);
+            _PCT_PUT(p, c);
+            p += c;
+            continue;
+        }
+        p++;
+        if (*p == '%') { _PCT_PUT(p, 1); p++; continue; }
+        char spec[64];
+        size_t sl = 0;
+        spec[sl++] = '%';
+        while (*p && strchr("-+ #0", *p) && sl < 8) spec[sl++] = *p++;
+        for (int part = 0; part < 2; part++) {
+            if (part == 1) {
+                if (*p != '.') break;
+                spec[sl++] = *p++;
+            }
+            if (*p == '*') {
+                int64_t w, k = _dict_box_slot_kind(_PCT_NEXT(), &w);
+                if (k != 0 && k != 3) mojo_raise_type_error((char *)"* wants int");
+                sl += (size_t)snprintf(spec + sl, 24, "%lld", (long long)w);
+                p++;
+            } else {
+                while (*p >= '0' && *p <= '9' && sl < 40) spec[sl++] = *p++;
+            }
+        }
+        char conv = *p;
+        if (!conv) mojo_raise_value_error((char *)"incomplete format");
+        p++;
+        int64_t word = _PCT_NEXT();
+        int64_t v, kind = _dict_box_slot_kind(word, &v);
+        char *text = NULL;
+        double d = 0;
+        if (conv == 's' || conv == 'r' || conv == 'a') {
+            text = conv == 's' ? mojo_word_str_or_none(word) : mojo_repr_word(word);
+            spec[sl++] = 's';
+        } else if (strchr("diuxXoc", conv)) {
+            if (conv == 'c' && kind == 2) {
+                text = (char *)(intptr_t)v;
+                spec[sl++] = 's';
+            } else {
+                if (kind == 1) { memcpy(&d, &v, sizeof d); v = (int64_t)d; }
+                else if (kind == 2 || kind == 4)
+                    mojo_raise_type_error((char *)"%d format: a real number is required");
+                if (conv != 'c') { spec[sl++] = 'l'; spec[sl++] = 'l'; }
+                spec[sl++] = (conv == 'i' || conv == 'u') ? 'd' : conv;
+            }
+        } else if (strchr("eEfFgG", conv)) {
+            if (kind == 1) memcpy(&d, &v, sizeof d);
+            else if (kind == 2 || kind == 4) mojo_raise_type_error((char *)"must be real number");
+            else d = (double)v;
+            spec[sl++] = conv;
+        } else {
+            mojo_raise_value_error((char *)"unsupported format character");
+        }
+        spec[sl] = '\0';
+        int need;
+        if (text) need = snprintf(NULL, 0, spec, text);
+        else if (strchr("eEfFgG", conv)) need = snprintf(NULL, 0, spec, d);
+        else if (conv == 'c') need = snprintf(NULL, 0, spec, (int)v);
+        else need = snprintf(NULL, 0, spec, (long long)v);
+        char *piece = malloc((size_t)need + 1);
+        if (text) snprintf(piece, (size_t)need + 1, spec, text);
+        else if (strchr("eEfFgG", conv)) snprintf(piece, (size_t)need + 1, spec, d);
+        else if (conv == 'c') snprintf(piece, (size_t)need + 1, spec, (int)v);
+        else snprintf(piece, (size_t)need + 1, spec, (long long)v);
+        _PCT_PUT(piece, (size_t)need);
+        free(piece);
+    }
+#undef _PCT_PUT
+#undef _PCT_NEXT
+    if (tup && used < n)
+        mojo_raise_type_error((char *)"not all arguments converted during string formatting");
+    out[len] = '\0';
+    return out;
+}
+
 void mojo_dict_set_word(MojoDict *d, char *key, int64_t w)
 {
     int64_t v;
@@ -14831,8 +15007,7 @@ lenient:
     }
 }
 
-char *mojo_str_format_dict(char *fmt, MojoDict *vals,
-                           char *(*dict_str)(MojoDict *))
+char *mojo_str_format_dict(char *fmt, MojoDict *vals, void *dict_str)
 {
     _FmtBuf out = {0};
     if (!fmt) return NULL;
@@ -14849,9 +15024,8 @@ char *mojo_str_format_dict(char *fmt, MojoDict *vals,
  * the old lowering handed them this function's char* sibling result
  * and they read its bytes as a MojoBytes header. */
 MojoBytes *mojo_bytes_format_dict(MojoBytes *fmt, MojoDict *vals,
-                                  char *(*dict_str)(MojoDict *),
-                                  char *(*list_str)(MojoList *),
-                                  char *(*set_str)(MojoSet *))
+                                  void *dict_str, void *list_str,
+                                  void *set_str)
 {
     _FmtBuf out = {0};
     MojoBytes *r;
@@ -16980,6 +17154,20 @@ MojoList *mojo_word_as_list(int64_t w)
  * a kind-'p' string box, or a bare string word. A float/int/None/bytes word has
  * no text, so raise rather than hand the box address to strlen (which is what
  * the old `(char *)` cast of an int64_t receiver did). */
+char *mojo_str_removeprefix(char *s, char *prefix)
+{
+    if (!s) return (char *)"";
+    size_t n = prefix ? strlen(prefix) : 0;
+    return strdup(n && !strncmp(s, prefix, n) ? s + n : s);
+}
+
+char *mojo_str_removesuffix(char *s, char *suffix)
+{
+    if (!s) return (char *)"";
+    size_t len = strlen(s), n = suffix ? strlen(suffix) : 0;
+    return strndup(s, n && n <= len && !strcmp(s + len - n, suffix) ? len - n : len);
+}
+
 char *mojo_word_as_text(int64_t w)
 {
     if (mojo_is_str_box(w))
@@ -23054,7 +23242,8 @@ char *int_read(int64_t fh) {
 
 int64_t int_write(int64_t fh, char *data) {
     if (fh > 0 && data) {
-        FILE *f = (FILE *)(intptr_t)fh;
+        /* `sys.stdout` / `sys.stderr` as a value is the descriptor 1 / 2. */
+        FILE *f = fh == 1 ? stdout : fh == 2 ? stderr : (FILE *)(intptr_t)fh;
         /* data is a str: C0 80 is one NUL byte on the way out (mojo_str_put_n). */
         mojo_str_put_n(f, data, strlen(data));
     }
@@ -30085,6 +30274,22 @@ void mojo_setattr(void *obj, char *attr, int64_t val) {
         mojo_dict_set_int(_mojo_dynattr_objects, key, (int64_t)(intptr_t)attrs);
     }
     mojo_dict_set_int(attrs, attr, val);
+}
+
+MojoDict *mojo_vars_add_dynattrs(MojoDict *into, void *obj) {
+    if (!_mojo_dynattr_objects) return into;
+    char key[32];
+    _mojo_dynattr_key(obj, key, sizeof key);
+    MojoDict *attrs = (MojoDict *)(intptr_t)mojo_dict_get_int(_mojo_dynattr_objects, key);
+    if (!attrs) return into;
+    if (!into) into = mojo_dict_new();
+    int64_t *order = mojo_dict_order_indices(attrs);
+    int64_t n = order ? attrs->used : 0;
+    for (int64_t i = 0; i < n; i++) {
+        _DictSlot *s = &attrs->slots[order[i]];
+        if (s->key) mojo_dict_set_word(into, (char *)_slot_key(s), s->val);
+    }
+    return into;
 }
 
 void mojo_delattr(void *obj, char *attr) {

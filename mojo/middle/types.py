@@ -2093,6 +2093,9 @@ def _class_attr_ctype(v) -> str | None:
             return 'MojoDict *'
         if cn in ('list', 'DynamicVector', 'mojo_list_new'):
             return 'MojoList *'
+    if (isinstance(v, CallExpr) and isinstance(v.func, MemberExpr) and isinstance(v.func.obj, IdentExpr)
+            and v.func.obj.name == 'dict' and v.func.member == 'fromkeys'):
+        return 'MojoDict *'
     if isinstance(v, CallExpr) and isinstance(v.func, MemberExpr) and isinstance(v.func.obj, IdentExpr) and (v.func.obj.name == 'struct') and (v.func.member == 'Struct'):
         return 'MojoStructFmt *'
     return None

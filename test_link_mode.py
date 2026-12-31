@@ -2213,65 +2213,52 @@ def test_failed_import_attempt_does_not_poison_later_spelling() -> bool:
     return ok
 
 
-def test_uncompiled_module_marker_raises_from_a_sibling_module() -> bool:
-    """A Python-stdlib module imported at the TOP LEVEL of a SIBLING module
-    (`argparse`) must stay LOUD: calling into it raises the named
-    NotImplementedError, not a silent scalar stub.
-
-    The marker raise is pinned for a top-level import in the PROGRAM's own
-    file (`test_gimple_runner.py::gimple_argparse_parse_args_pin`), but the
-    closure path had a second way to lose it. `_gmp_compile_imports` adds
-    every ATTEMPTED module name — including names with no `.py`/`.mojo`
-    source anywhere on this checkout's search path, which is every real
-    Python stdlib module — to `_compiled_modules` BEFORE
-    `_compile_imported_module` answers `(None, [])` for it, and
-    `_uncompiled_module_marker` reads that set as "this module's code is in
-    the unit". So `argparse.ArgumentParser(...)` took the scalar stub that
-    echoes the receiver (a literal 0), and the first attribute read on the
-    result died with an `AttributeError` naming no module at all. Measured
-    on the linked c-analyzer binary (`fire.py build` of
-    `Tools/c-analyzer/c_analyzer/__main__.py`): the crash was
-    `AttributeError: add_argument` inside `add_file_filtering_cli`, three
-    frames below an `argparse.ArgumentParser(...)` that had silently bound
-    0 in `parse_args`.
-
-    The fix unmarks a name nothing on the search path defines (only the
-    NO-SOURCE case: a `.mojoc` signature artifact and a rolled-back failed
-    attempt both resolved a real file and keep today's behaviour). This
-    fixture is the minimal mirror: the import is top-level in a sibling
-    module and the call happens inside that module's function, so the raise
-    must survive the do-imports closure, and CPython runs the same source
-    only to prove the fixture is a valid program (it never reaches the
-    `argparse` call's success path in our build).
+def test_dylib_member_argparse_runs_from_a_sibling_module() -> bool:
+    """`argparse` is compiled into the stdlib dylib, with its calls into the
+    other members (`shutil`, `textwrap`, `_colorize`) resolved: parsing,
+    sub-parsers, help and textwrap from a sibling module match CPython. Before,
+    the first `ArgumentParser()` raised "module 'shutil' is not compiled".
     """
     pkg = {
         'mk/__init__.py': '',
         'mk/helper.py': (
             'import argparse\n'
+            'import textwrap\n'
             '\n'
             'def build():\n'
-            '    return argparse.ArgumentParser(prog="x")\n'
+            '    p = argparse.ArgumentParser(prog="x", description="demo tool")\n'
+            '    p.add_argument("name", help="who")\n'
+            '    p.add_argument("-n", "--num", type=int, default=3, help="how many")\n'
+            '    p.add_argument("--tag", action="append")\n'
+            '    p.add_argument("--mode", choices=["a", "b"], default="a")\n'
+            '    ns = p.parse_args(["bob", "--num=5", "--tag", "t1", "--mode", "b"])\n'
+            '    print(ns.name, ns.num, ns.tag, ns.mode)\n'
+            '    p.print_help()\n'
+            '    s = argparse.ArgumentParser(prog="y")\n'
+            '    sp = s.add_subparsers(dest="cmd")\n'
+            '    a = sp.add_parser("add")\n'
+            '    a.add_argument("things", nargs="*")\n'
+            '    ns = s.parse_args(["add", "1", "2"])\n'
+            '    print(ns.cmd, ns.things)\n'
+            '    for line in textwrap.wrap("The quick brown fox jumps over the lazy dog", width=12):\n'
+            '        print(line)\n'
         ),
         'mk/main.py': (
             'from . import helper as h\n'
             '\n'
             'def main():\n'
-            '    try:\n'
-            '        h.build()\n'
-            '    except NotImplementedError as e:\n'
-            '        print("loud:", e)\n'
+            '    h.build()\n'
             '\n'
             'main()\n'
         ),
     }
     with tempfile.TemporaryDirectory() as td:
         rc, stdout = _build_and_run(pkg, 'mk/main.py', td)
-    want = ("loud: argparse.ArgumentParser: "
-            "module 'argparse' is not compiled into this binary\n")
-    ok = rc == 0 and stdout == want
+        ref_rc, want = _cpython_run(td, 'mk/main.py', as_module=True)
+    ok = rc == 0 and ref_rc == 0 and stdout == want
     if not ok:
-        print(f"  ✗ uncompiled_module_marker_raises_from_a_sibling_module: "
-              f"rc={rc} stdout={stdout!r}")
+        print(f"  ✗ dylib_member_argparse_runs_from_a_sibling_module: "
+              f"rc={rc} stdout={stdout!r} want={want!r}")
     return ok
 
 
@@ -2285,9 +2272,9 @@ def test_no_source_stdlib_import_in_sibling_module_stays_uncompiled() -> bool:
     refusal, the no-source branch counted the host file's existence as
     "compiled", so `shutil` stayed in `_compiled_modules` and the sibling
     module's `shutil.get_terminal_size()` took the silent scalar stub: the
-    program printed the success line instead of raising. The fixture is the
-    same shape as the argparse case above without the argparse construction
-    chain, so it pins the discard on its own.
+    program printed the success line instead of raising. The fixture is a
+    sibling module's call with nothing else around it, so it pins the discard
+    on its own.
     """
     pkg = {
         'mk/__init__.py': '',
@@ -3517,7 +3504,7 @@ CASES = [
     test_builtin_open_is_not_ambiguous_from_transitive_siblings,
     test_unannotated_param_with_disagreeing_call_sites,
     test_failed_import_attempt_does_not_poison_later_spelling,
-    test_uncompiled_module_marker_raises_from_a_sibling_module,
+    test_dylib_member_argparse_runs_from_a_sibling_module,
     test_no_source_stdlib_import_in_sibling_module_stays_uncompiled,
     test_imported_function_trailing_default_argument_is_padded,
     test_same_module_call_to_generic_with_default_binds_instantiation,

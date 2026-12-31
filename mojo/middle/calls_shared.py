@@ -750,6 +750,14 @@ def names_type_word(gen, node) -> bool:
             or name in gen._KNOWN_EXCEPTION_NAMES)
 
 
+def _all_literals(nodes) -> bool:
+    for _n in nodes:
+        if not isinstance(_n, (gimple_ctypes.IntLiteral, gimple_ctypes.StringLiteral,
+                               gimple_ctypes.FloatLiteral, gimple_ctypes.BoolLiteral)):
+            return False
+    return True
+
+
 def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
                           param_ctype=None) -> tuple:
     """Convert a default-arg expression AST node to a (ctype, rvalue) pair,
@@ -846,6 +854,10 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         # change cannot disturb the other (already-working) padding sites.
         _pc = _as_cstr(param_ctype) if param_ctype is not None else ''
         if _pc.startswith('MojoTuple_'):
+            return gen.lower_expr(_dflt)
+        # A tuple of literals is immutable, so a fresh one at the call site is
+        # the default object: a callee compiled elsewhere has no cell here.
+        if not cxx and isinstance(_dflt, gimple_ctypes.TupleExpr) and _all_literals(_dflt.elements):
             return gen.lower_expr(_dflt)
         return _null_default_pair(param_ctype, int_ctype='int64_t')
     if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'True':

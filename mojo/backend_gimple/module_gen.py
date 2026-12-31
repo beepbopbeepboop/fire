@@ -5546,6 +5546,26 @@ def _module_class_attr_callee_typed(gen, name):
     return name in _BUILTIN_SCALAR_RET_CTYPES or name in _LIBM_FN_RETVALS
 
 
+def _class_body_ref_ctype(gen, value):
+    """C type of a class-attribute value that reads an earlier attribute of its
+    class (`ast_rewriter.qualify_class_body_refs` spells those `Cls.name`), or
+    None when it reads none. A container or instance is held as a word."""
+    if isinstance(value, (IdentExpr, MemberExpr)) or value is None:
+        return None
+    _attrs = getattr(gen, '_class_attrs', None) or {}
+    _refs = False
+    for _w in _walk_ast(value):
+        if (isinstance(_w, MemberExpr) and isinstance(_w.obj, IdentExpr)
+                and _as_str(_w.member) in _attrs.get(_as_str(_w.obj.name), {})):
+            _refs = True
+    if not _refs:
+        return None
+    _t = gen._quick_type(value)
+    if gimple_ctypes.TypeLattice.is_cstr(_t) or gimple_ctypes.TypeLattice.is_double(_t):
+        return _as_str(_t)
+    return 'int64_t'
+
+
 def _module_class_attr_global_ctype(gen, value):
     """C type of a module-scope class attribute's value when it reads ONLY
     globals (`S`, `S + "!"`, `N + 1`) of THIS module or of a module it imports
@@ -5564,6 +5584,23 @@ def _module_class_attr_global_ctype(gen, value):
     accepted set that estimate is the callee's own answer, not a guess."""
     if names_type_word(gen, value):
         return 'int64_t'
+    _cbr = _class_body_ref_ctype(gen, value)
+    if _cbr is not None:
+        return _cbr
+    # `dict.fromkeys(keys, v)` answers a dict whatever its arguments are
+    # (`TextWrapper.unicode_whitespace_trans`); left unstored the attribute
+    # read as 0.
+    if (isinstance(value, CallExpr) and isinstance(value.func, MemberExpr)
+            and isinstance(value.func.obj, IdentExpr)
+            and _as_str(value.func.obj.name) == 'dict'
+            and _as_str(value.func.member) == 'fromkeys'):
+        return 'MojoDict *'
+    # A dict literal with a non-str key: the seeder can only write str keys
+    # and left `{9: 32}` empty, so it is built by the class statement's store.
+    if isinstance(value, DictExpr):
+        for _k, _v in value.pairs:
+            if not isinstance(_k, StringLiteral):
+                return 'MojoDict *'
     if (isinstance(value, TupleExpr) and len(value.elements) > 0
             and all(names_type_word(gen, _e) for _e in value.elements)):
         return 'MojoList *'
@@ -13238,8 +13275,15 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                         # never mismatch by construction.
                         ctype = _mojo_type(_as_str(getattr(field, 'type_ann', None)))
                     else:
-                        ctype = 'int64_t'
+                        ctype = _class_body_ref_ctype(self, v) or 'int64_t'
                 self._global_var_types[mangled] = ctype
+                if (isinstance(v, CallExpr) and isinstance(v.func, MemberExpr)
+                        and isinstance(v.func.obj, IdentExpr)
+                        and _as_str(v.func.obj.name) == 're' and _as_str(v.func.member) == 'compile'):
+                    # A compiled pattern read off this attribute is a word
+                    # whose kind only the run time knows (`.split` is also a
+                    # str method).
+                    self._regex_cattrs.add(mangled)
                 if v is None:
                     # A no-initializer container field is an INSTANCE field,
                     # not a class attribute: every instance needs its own

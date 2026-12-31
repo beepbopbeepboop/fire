@@ -1630,7 +1630,16 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                     _aug_into_str = (
                         bool(aug_member_targets) and owner_struct is not None
                         and _aug_all0)
-                    if is_string_method or is_char_compared or _aug_into_str:
+                    _mutates_as_list = False
+                    for _lm in ('append', 'extend', 'insert', 'reverse', 'sort'):
+                        if _lm in called_methods:
+                            _mutates_as_list = True
+                    if _mutates_as_list:
+                        # No str has these, whatever its elements are asked
+                        # (`chunks.reverse()` beside `chunks[-1].strip() == ''`,
+                        # `TextWrapper._wrap_chunks`).
+                        inferred[pname] = 'MojoList *'
+                    elif is_string_method or is_char_compared or _aug_into_str:
                         inferred[pname] = 'char *'
                     elif is_dict_method:
                         # A dict-only method call (see DICT_ONLY_METHODS) is

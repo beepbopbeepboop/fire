@@ -714,6 +714,14 @@ def _quick_type_raw(gen, node) -> str:
         if node.op in gimple_ctypes._CMP_OPS or node.op in ('in', 'not in'): return '_Bool'
         lt = gen._quick_type(node.left)
         rt = gen._quick_type(node.right)
+        # `%` with a str on the left is formatting and answers a str whatever
+        # the operand is, and so does any non-number `% <dict>`: the join of
+        # the two took the dict, and `text = text % dict(...)` then declared
+        # the str parameter `text` a dict.
+        if node.op == '%' and (gimple_ctypes.TypeLattice.is_cstr(lt)
+                               or (gimple_ctypes.TypeLattice.is_dict(rt)
+                                   and gimple_ctypes.TypeLattice.is_word(lt))):
+            return 'char *'
         if (node.op == '+' and gimple_ctypes.TypeLattice.is_tstr_template(lt)
                 and gimple_ctypes.TypeLattice.is_tstr_template(rt)):
             return 'MojoTStrTemplate *'

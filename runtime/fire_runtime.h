@@ -3008,8 +3008,9 @@ char       *mojo_str_format_words(char *tmpl, MojoList *args, MojoDict *kwargs);
  * -- an int or a string slot as itself, any other kind rendered with str()
  * from its slot kind, which the list still knows. */
 void        mojo_format_words_extend(MojoList *dst, MojoList *src);
-char       *mojo_str_format_dict(char *fmt, MojoDict *vals,
-                                    char *(*dict_str)(MojoDict *));
+/* The walker arguments are `void *`, not function-pointer types: the only
+ * legal gimple spelling of a function pointer is a `void *` temp. */
+char       *mojo_str_format_dict(char *fmt, MojoDict *vals, void *dict_str);
 /* The BYTES twin of `mojo_str_format_dict` is declared after `MojoSet`
  * below (`mojo_bytes_format_dict`): its `set_str` walker parameter needs
  * the type, and this dict section precedes the set section. */
@@ -3171,9 +3172,8 @@ typedef struct {
  * Declared here, after `MojoSet`, because the `set_str` parameter needs
  * the type and the dict section above precedes the set section. */
 MojoBytes  *mojo_bytes_format_dict(MojoBytes *fmt, MojoDict *vals,
-                                    char *(*dict_str)(MojoDict *),
-                                    char *(*list_str)(MojoList *),
-                                    char *(*set_str)(MojoSet *));
+                                    void *dict_str, void *list_str,
+                                    void *set_str);
 MojoSet *mojo_set_new(void);
 /* The shared instance of a parameter's MUTABLE default (`def f(x=[], ...)`):
  * one per function+parameter, created on first use — see its definition for
@@ -3696,6 +3696,9 @@ char *mojo_str_word_fresh(int64_t v);
 /* `str(v)` for a REFS-ONLY word (stage 5c rule 1): 0 IS None, every other word
    is its own kind's spelling. A FRESH heap copy, owned by the caller. */
 char *mojo_word_str_or_none(int64_t v);
+char *mojo_str_percent_word(char *fmt, int64_t rhs);
+MojoDict *mojo_vars_add_dynattrs(MojoDict *into, void *obj);
+void mojo_dict_bind_positional(MojoDict *d, MojoList *args, char *names);
 /* The text `print(*xs, sep=SEP)` writes for a run-time-sized `*` spread: each
    element's str() spelling joined by SEP, a FRESH heap string owned by the
    caller (free it after the print). See the .c comment. */
@@ -3936,6 +3939,9 @@ char *mojo_str_sep_or_none(char *coerced, int64_t raw);   /* split/rsplit sep fr
 char *mojo_str_replace_n(char *s, char *old, char *neu, int64_t count);
 char *mojo_str_center(char *s, int64_t width, char *fill);
 char *mojo_str_expandtabs(char *str, int tabsize);
+char *mojo_str_removeprefix(char *s, char *prefix);
+char *mojo_str_removesuffix(char *s, char *suffix);
+char *mojo_str_translate(char *s, int64_t table);
 char *mojo_str_join(char *sep, MojoList *parts);
 /* shlex.join(iterable): space-join, POSIX-quoting each element like CPython's
  * shlex.quote() (a distinct helper from mojo_str_join since shlex.join takes
