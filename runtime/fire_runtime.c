@@ -13648,9 +13648,11 @@ char *mojo_str_percent_word(char *fmt, int64_t rhs)
         int64_t word = _PCT_NEXT();
         int64_t v, kind = _dict_box_slot_kind(word, &v);
         char *text = NULL;
+        int text_owned = 0;
         double d = 0;
         if (conv == 's' || conv == 'r' || conv == 'a') {
             text = conv == 's' ? mojo_word_str_or_none(word) : mojo_repr_word(word);
+            text_owned = 1;
             spec[sl++] = 's';
         } else if (strchr("diuxXoc", conv)) {
             if (conv == 'c' && kind == 2) {
@@ -13684,6 +13686,7 @@ char *mojo_str_percent_word(char *fmt, int64_t rhs)
         else snprintf(piece, (size_t)need + 1, spec, (long long)v);
         _PCT_PUT(piece, (size_t)need);
         free(piece);
+        if (text_owned) free(text);
     }
 #undef _PCT_PUT
 #undef _PCT_NEXT

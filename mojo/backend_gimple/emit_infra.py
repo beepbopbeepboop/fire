@@ -2636,6 +2636,11 @@ _FRESH_STRING_RETURNS = frozenset([
     # for `"%r" % {'k': 'v'}`, flat over a 4x range. The `fmt` argument is
     # read and copied, never returned, so there is no aliasing case.
     'mojo_str_format_dict',
+    # The dynamic `%`-formatting primitive (`mojo_str_percent_word`): builds
+    # a fresh malloc'd result on every path (the format template and the
+    # operand are read, never returned). It is what the compiler reaches for
+    # a `%` whose operand may spread / is only known at run time.
+    'mojo_str_percent_word',
 ])
 
 
