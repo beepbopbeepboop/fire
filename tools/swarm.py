@@ -372,71 +372,92 @@ def feed():
     a live task or external claim holds). Only docs MASTER has are considered (feed_docs). A doc's class decides which
     slots may run it (pick_slot), not whether it may be queued: we do not limit by class, only by each slot's own
     count."""
+    global _DELETED_BASES
     pool = C.load_pool()
-    skips = pool.get("skip", [])
-    st = load_state()
-    held, made = held_claims(), 0
-    busy_slot = C.running_by_slot()
-    # free slots, not total queued: queued tasks whose slots are full or whose class has no
-    # slot must not block a free slot from getting work.
-    need_total = sum(max(0, sl["count"] - busy_slot.get(sl["name"], 0)) for sl in pool["slots"])
-    paths = feed_docs(pool)
-    # Cheap (easy) docs first: under load, finish small wins before heavy work.
-    def _cls_rank(p):
-        rel = os.path.relpath(p, os.path.join(C.MAIN, "bugs"))
-        doc = rel[:-3] if rel.endswith(".md") else rel
-        c = dir_class(doc)
-        return C.CLASSES.index(c) if c in C.CLASSES else 0
-    paths = sorted(paths, key=lambda p: (_cls_rank(p), p))
-    for p in paths:
-        if need_total <= 0:
-            log("feed: no free slot anywhere in the pool; %d doc(s) not considered this pass" % len(paths))
-            break
-        rel = os.path.relpath(p, os.path.join(C.MAIN, "bugs"))
-        doc = rel[:-3] if rel.endswith(".md") else rel
-        base = os.path.basename(doc)
-        reason = block_reason(doc, st, pool, busy_slot, held)
-        if reason:
-            continue                       # the reason is a view (swarm.py --feed / --why), not a line per pass
-        cls = doc_class(doc, st, base)
-        name = task_name(doc)
-        if name in C.load() or os.path.exists(os.path.join(C.qdir(), name + ".json")):
-            # Is this the SAME doc already queued/running (same claim)? Then don't enqueue a duplicate
-            # under a renamed name — that is what piled copies of one doc into the queue.
-            existing_claims = None
-            if name in C.load():
-                existing_claims = C.load()[name].get("claims")
+    _DELETED_BASES = deleted_bases_on_any_branch()
+    try:
+        skips = pool.get("skip", [])
+        st = load_state()
+        held, made = held_claims(), 0
+        busy_slot = C.running_by_slot()
+        # free slots, not total queued: queued tasks whose slots are full or whose class has no
+        # slot must not block a free slot from getting work.
+        need_total = sum(max(0, sl["count"] - busy_slot.get(sl["name"], 0)) for sl in pool["slots"])
+        paths = feed_docs(pool)
+        # Cheap (easy) docs first: under load, finish small wins before heavy work.
+        def _cls_rank(p):
+            rel = os.path.relpath(p, os.path.join(C.MAIN, "bugs"))
+            doc = rel[:-3] if rel.endswith(".md") else rel
+            c = dir_class(doc)
+            return C.CLASSES.index(c) if c in C.CLASSES else 0
+        paths = sorted(paths, key=lambda p: (_cls_rank(p), p))
+        for p in paths:
+            if need_total <= 0:
+                log("feed: no free slot anywhere in the pool; %d doc(s) not considered this pass" % len(paths))
+                break
+            rel = os.path.relpath(p, os.path.join(C.MAIN, "bugs"))
+            doc = rel[:-3] if rel.endswith(".md") else rel
+            base = os.path.basename(doc)
+            reason = block_reason(doc, st, pool, busy_slot, held)
+            if reason:
+                continue                       # the reason is a view (swarm.py --feed / --why), not a line per pass
+            cls = doc_class(doc, st, base)
+            name = task_name(doc)
+            if name in C.load() or os.path.exists(os.path.join(C.qdir(), name + ".json")):
+                # Is this the SAME doc already queued/running (same claim)? Then don't enqueue a duplicate
+                # under a renamed name — that is what piled copies of one doc into the queue.
+                existing_claims = None
+                if name in C.load():
+                    existing_claims = C.load()[name].get("claims")
+                else:
+                    try:
+                        existing_claims = json.load(open(os.path.join(C.qdir(), name + ".json"))).get("claims")
+                    except (OSError, ValueError):
+                        existing_claims = None
+                doc_claims = ["bug:" + os.path.basename(doc)]
+                same_doc = (existing_claims is not None and existing_claims == doc_claims)
+                if same_doc:
+                    continue                # already queued/running; skip this pass
+                name = C.free_task_name(name, 40 + 5)       # different doc, same truncated name: rename
+                log("renamed %s: %s" % (doc, name))
+            prev = last_attempt(base) if st["fed"].get(doc) else None
+            if prev:
+                log("re-feed %s: previous attempt %s" % (doc, prev))
+            if not enqueue_doc(doc, base, cls, name):
+                log("FAILED to queue %s (class %s)" % (doc, cls))
+                continue
+            made += 1
+            need_total -= 1
+            sl = C.pick_slot({"pool": None, "cls": cls}, busy_slot)
+            if sl:
+                busy_slot[sl["name"]] = busy_slot.get(sl["name"], 0) + 1
             else:
-                try:
-                    existing_claims = json.load(open(os.path.join(C.qdir(), name + ".json"))).get("claims")
-                except (OSError, ValueError):
-                    existing_claims = None
-            doc_claims = ["bug:" + os.path.basename(doc)]
-            same_doc = (existing_claims is not None and existing_claims == doc_claims)
-            if same_doc:
-                continue                # already queued/running; skip this pass
-            name = C.free_task_name(name, 40 + 5)       # different doc, same truncated name: rename
-            log("renamed %s: %s" % (doc, name))
-        prev = last_attempt(base) if st["fed"].get(doc) else None
-        if prev:
-            log("re-feed %s: previous attempt %s" % (doc, prev))
-        if not enqueue_doc(doc, base, cls, name):
-            log("FAILED to queue %s (class %s)" % (doc, cls))
-            continue
-        made += 1
-        need_total -= 1
-        sl = C.pick_slot({"pool": None, "cls": cls}, busy_slot)
-        if sl:
-            busy_slot[sl["name"]] = busy_slot.get(sl["name"], 0) + 1
-        else:
-            log("queued %s but no slot accepts class %s" % (doc, cls))
-        st["fed"][doc] = st["fed"].get(doc, 0) + 1
-    json.dump(st, open(state_path(), "w"), indent=1)
-    return made
+                log("queued %s but no slot accepts class %s" % (doc, cls))
+            st["fed"][doc] = st["fed"].get(doc, 0) + 1
+        json.dump(st, open(state_path(), "w"), indent=1)
+        return made
+    finally:
+        _DELETED_BASES = None
+
+
+_DELETED_BASES = None
+
+def deleted_bases_on_any_branch():
+    """All bug stems deleted on any branch (one git query for the whole feed pass)."""
+    r = subprocess.run(["git", "log", "--all", "--diff-filter=D", "--name-only", "--", "bugs"],
+                       capture_output=True, text=True, cwd=C.MAIN)
+    bases = set()
+    for line in r.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("bugs/") and line.endswith(".md"):
+            bases.add(os.path.basename(line)[:-3])
+    return bases
 
 
 def deleted_on_a_branch(base):
     """Whether some branch has deleted this doc: the one git query the DONE ratchet needs, run before anything else."""
+    if _DELETED_BASES is not None:
+        return base in _DELETED_BASES
     r = subprocess.run(["git", "log", "--all", "--diff-filter=D", "--oneline", "--",
                         "bugs/%s.md" % base, "bugs/mid/%s.md" % base, "bugs/hard/%s.md" % base],
                        capture_output=True, text=True, cwd=C.MAIN)
