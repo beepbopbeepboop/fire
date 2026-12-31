@@ -504,8 +504,7 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py gimple-async-runner, 2 tests, 2026-12-23, master '
-                'e5da3eab3')
+MEASURED_RUN = ('tools/suite.py formal-time, 2 tests, 2026-12-31, master b3422b6c3')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -602,7 +601,7 @@ MEASURED_PEAK_GB = {
     # `memslot --gb 8`, memcap peak 0.2 GB — the measured row stands.
     'formal-doc-truth': (0.15, 'measured'),
     'formal-sys':       (0.06, 'measured'),
-    'formal-time':      (0.06, 'measured'),
+    'formal-time':      (0.2, 'measured'),
     'formal-frame-len': (0.05, 'measured'),
     'formal-toplevel':  (0.04, 'measured'),
     # The four that arrived after that count, measured the same way the same
