@@ -27,3 +27,8 @@ missing sources, the struct field's declared annotation and the callee's
 declared return annotation (both survive only as C types today, where
 `Int` and an unknown value type are the same `int64_t`). Tests: the program
 above, against `tools/mojo run`.
+
+## Done when
+
+`test_dict_get_box_on_field_or_call.py` passes — the program above, against
+`tools/mojo run`.
