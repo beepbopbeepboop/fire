@@ -250,6 +250,30 @@ def pick[T: Stringable](x: Int) -> Int:
             self.assertNotEqual(r.returncode, 0)
             self.assertIn('brackets do not tell', r.stdout + r.stderr)
 
+    def test_len_of_a_generic_struct_an_imported_function_returns(self):
+        lib = '''struct Box[T: AnyType]:
+    var a: Int
+    var b: Int
+
+    def __init__(out self, a: Int, b: Int):
+        self.a = a
+        self.b = b
+
+    def __len__(self) -> Int:
+        return self.a + self.b
+
+def mk() -> Box[Int]:
+    return Box[Int](3, 4)
+'''
+        main = '''from lib import mk, Box
+
+def main():
+    var v = mk()
+    var n: Int = len(v)
+    print(n)
+'''
+        self.runs({'lib.mojo': lib, 'm.mojo': main}, '7\n')
+
 
 if __name__ == '__main__':
     unittest.main()

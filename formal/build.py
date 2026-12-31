@@ -26769,6 +26769,10 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             for st in _module_statements(source_path):
                 if isinstance(st, F.StructDef) and st.name not in library_declared:
                     library_declared[st.name] = source_path
+                    # An export that returns one names its declaration, which
+                    # for an instantiation is the text made for it.
+                    if getattr(st, "_declaring_path", None) is None:
+                        st._declaring_path = source_path
                     library_extra.append(st)
     # …and the declarations this library BORROWS: another module's template
     # instantiations its own rewritten call sites now name. Deliberately NOT in
