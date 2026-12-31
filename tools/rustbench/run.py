@@ -102,7 +102,7 @@ def discover(filters):
                         continue
                     base = os.path.join(dirpath, f[:-5])
                     man["_rust"] = base + ".rs"
-                    man["_fire"] = base + ".py"
+                    man["_fire"] = base + ".mojo"
                     cases.append(man)
     return sorted(cases, key=lambda c: c["id"])
 
