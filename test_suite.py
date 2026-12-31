@@ -1849,6 +1849,22 @@ def test_formal_sys_is_registered_to_run():
           f'so the gate never runs it')
 
 
+def test_formal_optional_is_registered_to_run():
+    """`formal-optional` (test_formal_optional.py) is a passing job, so it must
+    not carry `disabled=`. It went red at gate 6dbfea49f4 under load, because
+    its child runs were bounded by a wall clock (`RUN_TIMEOUT = 60`) that a
+    starved child can reach with nothing wrong with `Optional`; 6be146f66 moved
+    every run onto `exec_budget.run_captured`'s CPU bound. The disabled= switch
+    and its gate doc were left behind, so the gate spent no time on a job that
+    now passes green. This pins the job as one the gate runs.
+    """
+    spec = suite.REGISTRY['formal-optional']
+    check('formal-optional: the registration runs (no disabled= marker)',
+          not suite.is_disabled(spec),
+          f"formal-optional is still disabled="
+          f"{getattr(spec, 'disabled', '')!r}, so the gate never runs it")
+
+
 def test_runner_job_is_registered_to_run():
     """`runner` (test_runner.py) is a passing job, so it must not carry
     `disabled=`. The gate-runner bug is fixed: the job runs green, and the
@@ -3214,7 +3230,7 @@ def test_a_disabled_test_is_registered_but_never_runs():
     expected_disabled = [
         'bootstrap-stage1-transitive',
         'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
-        'formal-doc-truth', 'formal-optional',
+        'formal-doc-truth',
         'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
@@ -3445,7 +3461,7 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     expected_disabled = [
         'bootstrap-stage1-transitive',
         'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
-        'formal-doc-truth', 'formal-optional',
+        'formal-doc-truth',
         'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
@@ -8453,6 +8469,7 @@ def main():
                test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it,
                test_formal_sys_is_registered_to_run,
+               test_formal_optional_is_registered_to_run,
                test_formal_lean_proof_memory_ceiling_is_registered_to_run,
                test_dylib_generic_instances_is_registered_to_run,
                test_stdlib_dylib_is_registered_to_run,
