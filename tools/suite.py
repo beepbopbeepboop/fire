@@ -585,7 +585,7 @@ MEASURED_PEAK_GB = {
     'formal-argparse':  (0.21, 'measured'),   # 11 images, the largest of the eight
     'formal-hashlib':   (0.10, 'measured'),   # 390 s cold, 36 s warm
     'formal-struct':    (0.08, 'measured'),
-    'formal-os':        (0.06, 'measured'),
+    'formal-os':        (0.2, 'measured'),
     # Registered 2026-10-07 (import-and-compare) at the 0.17 s-era 0.08 GB.
     # Refreshed 2026-12-13 on a clean tree at master 70f644689, after the
     # census repair b2e7e65a3 re-enabled the job green at 463 checks: the

@@ -1861,6 +1861,25 @@ def test_runner_job_is_registered_to_run():
           f"runner is still disabled={getattr(spec, 'disabled', '')!r}, "
           f'so the gate never runs it')
 
+
+def test_formal_os_is_registered_to_run():
+    """`formal-os` (test_formal_os.py) passes on HEAD (os and os.path built,
+    run and diffed against CPython's posixpath), so it must not carry
+    `disabled=`. The gate ledger switched it off with a gate doc that its
+    fix deleted; the root cause was formal/key_text.py's note() marking a
+    numeric subscript index as a text key when the container held text
+    elements, so `h[0]` into a list of strings was refused as a string
+    index and dirname was dropped from the os_path dylib. Fixed by not
+    marking Int/Float/Bool literal keys as text, pinned by
+    test_formal_os_dirname.py. This pins the job as one the gate runs, so
+    the stale marker cannot come back.
+    """
+    spec = suite.REGISTRY['formal-os']
+    check('formal-os: the registration runs (no disabled= marker)',
+          not suite.is_disabled(spec),
+          f"formal-os is still disabled={getattr(spec, 'disabled', '')!r}, "
+          f'so the gate never runs it')
+
 def test_formal_lean_proof_memory_ceiling_is_registered_to_run():
     """`test_formal_lean_proof_memory_ceiling.py` must be registered and GATED.
 
@@ -3216,7 +3235,7 @@ def test_a_disabled_test_is_registered_but_never_runs():
         'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
         'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
         'formal-doc-truth', 'formal-optional',
-        'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
+        'formal-receiver-position', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
         'linked-list-iteration',
@@ -3447,7 +3466,7 @@ def test_the_disabled_markers_in_the_registry_are_honest():
         'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
         'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
         'formal-doc-truth', 'formal-optional',
-        'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
+        'formal-receiver-position', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
         'linked-list-iteration',
@@ -8455,6 +8474,7 @@ def main():
                test_every_job_that_runs_mojoc_depends_on_it,
                test_formal_sys_is_registered_to_run,
                test_formal_lean_proof_memory_ceiling_is_registered_to_run,
+               test_formal_os_is_registered_to_run,
                test_dylib_generic_instances_is_registered_to_run,
                test_stdlib_dylib_is_registered_to_run,
                test_the_seq2_nested_merge_witness_is_registered):
