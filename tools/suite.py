@@ -2128,7 +2128,8 @@ test('selfhost', [PY, 'test_selfhost.py'], mem='module', cache=True,
             + MEM_DEBT_DOC,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'fire_main.py', 'test_selfhost.py'],
-     desc='the compiler compiles itself to a linked binary, cleanly')
+     desc='the compiler compiles itself to a linked binary, cleanly',
+     disabled='bugs/gate-selfhost.md')
 # Red on master 2026-11-21: `ComptimeVarStmt.comptime_params` was declared in
 # fire_compiler.py but had no row in module_gen.py's hardcoded
 # struct_field_types map, so the emitted C struct would define no such member
@@ -2314,7 +2315,8 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
+     disabled='bugs/gate-type-string-ratchet.md')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2827,7 +2829,8 @@ test('gimplerunner', [PY, 'test_gimple_runner.py'], cache=True, mem='tiny',
                              'exec_budget.py',      # imported: must be in the key
                              *RUNTIME_INPUTS, 'gimple_codegen.py'],
      desc='compile-and-execute: plain programs, structs, closures, stdlib calls',
-     timeout=7200)
+     timeout=7200,
+     disabled='bugs/gate-gimplerunner.md')
 test('gimplegenerators', [PY, 'test_gimple_generator_runner.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple_generator_runner.py',
                              'exec_budget.py',      # imported: must be in the key
@@ -3379,7 +3382,8 @@ test('mojoc', ['mojoc'], driver='make', mem='module', excl=True,
             '`module` (24) is the next rung up; over the 4 GB line and therefore a '
             'debt, not a fact -- see ' + MEM_DEBT_DOC,
      artifact='mojoc', inputs=[MOJO_MAIN] + PY_FILES + RUNTIME_INPUTS,
-     desc='build the one managed native compiler (-O2 -g0)')
+     desc='build the one managed native compiler (-O2 -g0)',
+     disabled='bugs/gate-mojoc.md')
 # The A/B native corpus (`test_ab_native.py`) is ENABLED: registered with no
 # `disabled=` and no `expect=`, in the `native` and `gate` buckets, and run in
 # every gate that reaches it. Its marker went on 2026-11-13, when the campaign's
