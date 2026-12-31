@@ -6546,3 +6546,42 @@ verdicts; (e) gate owner clears
 this doc in the same commit, fix the then-live citers
 above, and run `python3 tools/dangling_doc_refs.py
 --ratchet` to zero-NEW.
+
+## Status 2026-12-30 — stage2's whole-closure compile does not finish
+
+This blocks the doc: the bootstrap cannot reach stage3. Measured with the
+stage1 `fire.ci` of `f803592bb`, `stage2/mojo --dump-full ../fire.py`.
+Stage1 (Python) does the same compile in 26 min at 16 GB.
+
+**Fixed already** (each was quadratic in the self-built binary only):
+all-'i' list kinds released then rebuilt per append (`69c0ab880`); a region
+compare rescanning a long string per call (`ffbfa6e83`).
+
+**Still failing: memory.** With those fixes, `MOJO_GC_FACTOR=1`
+`MOJO_GC_MB=2048` and an `-O2` runtime it ran 2 h and was killed at 55 GB
+(cap 54), with 10.4 GB live in 138M objects at the last collection. At default
+collector settings it passes 54 GB much sooner.
+
+- Object count is the cost. The collector's block table is 16 bytes per slot at
+  <=50% load, so 32-64 bytes per live object, and the pointer registries add
+  more. In a 12 GB snapshot, `Malloc Large` (tables) was 6.3 GB and
+  `Malloc Small` (objects) 3.7 GB.
+- Frequent allocation sites seen in samples: `mojo_list_get_boxed` ->
+  `_slot_box_cached` (a box kept per read slot), `mojo_set_add_str` ->
+  `mojo_gc_strdup` under `infer._resolve_type`, `string_strip` ->
+  `_str_fresh_copy`.
+- `id(node) * 2 + 1` in `exprtypes._nid` lowers to `mojo_mul_word` /
+  `mojo_add_words`, each classifying the word as maybe-string: `id()` is not
+  inferred as an int.
+
+**Next step:** find the live objects by site at a large point (a histogram in
+`fire_gc.inc`'s sweep, by size and first word), then remove the largest source.
+Candidates in order: the box cache, the fresh string copies, a smaller block
+table entry.
+
+**Open bug with `-O2` on the runtime** (`BOOTSTRAP_RT_OPT`, kept at `-O0`):
+`# ERROR: compiling imported module 'mojo.middle.lambdareduce' ...
+unsupported operand type(s) for +: 'str' and 'int'` (`cpp_core` in the next
+run). Both `-O2` runs at default collector settings printed it; the `-O0` run
+reached 40 GB without it. Likely the collector missing a live block; it may be
+latent at `-O0`.
