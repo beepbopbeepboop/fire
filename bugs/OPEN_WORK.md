@@ -43,7 +43,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_arm64_composed_string_and_callee_leaves.md` | **unclaimed** | arm64 — two admitted callee leaves, and composed strings with no model |
+| `bugs/focus/FORMAL_arm64_composed_string_and_callee_leaves.md` | **unclaimed** | arm64 — two admitted callee leaves, and composed strings with no model |
 
 ### `formal/back_edges` — 1 document, 0 claimed
 
