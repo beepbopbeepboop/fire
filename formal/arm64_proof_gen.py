@@ -5063,6 +5063,59 @@ def _count_self_calls(fn) -> int:
     return sum(1 for c in _calls_in(fn) if _call_name(c) == fn.name)
 
 
+def _tree_fib_pattern(fn) -> bool:
+    """Whether `fn` is exactly the Fibonacci recurrence the tree model states:
+
+        def f(n): if n <= 1 (or n < 2): return n
+                  return f(n - 1) + f(n - 2)     (either operand order, either
+                                                  `else:` or fall-through)
+
+    The `<f>_model` definition, its two unfolding lemmas and the AST bridge's
+    `hunf` are statements about THAT function.  Any other function with two
+    self-calls gets the ordinary `partial def` model of its own body."""
+    if len(fn.params) != 1:
+        return False
+    p = fn.params[0][0]
+    body = fn.body
+    if not body or not isinstance(body[0], IfStmt) or body[0].elifs:
+        return False
+    st = body[0]
+    if st.else_body:
+        if len(body) != 1:
+            return False
+        rest = st.else_body
+    else:
+        rest = body[1:]
+    c = st.condition
+    if not (isinstance(c, BinOp) and isinstance(c.left, Var) and c.left.name == p
+            and isinstance(c.right, Int)
+            and (c.op, c.right.value) in (("<=", 1), ("<", 2))):
+        return False
+    tb = st.then_body
+    if not (len(tb) == 1 and isinstance(tb[0], Return)
+            and isinstance(tb[0].value, Var) and tb[0].value.name == p):
+        return False
+    if not (len(rest) == 1 and isinstance(rest[0], Return)):
+        return False
+    v = rest[0].value
+    if not (isinstance(v, BinOp) and v.op == "+"):
+        return False
+
+    def sub(e):
+        """`k` for the self-call `f(p - k)`, else None."""
+        if not (isinstance(e, Call) and _call_name(e) == fn.name
+                and len(e.args) == 1):
+            return None
+        a = e.args[0]
+        if not (isinstance(a, BinOp) and a.op == "-"
+                and isinstance(a.left, Var) and a.left.name == p
+                and isinstance(a.right, Int)):
+            return None
+        return a.right.value
+
+    return {sub(v.left), sub(v.right)} == {1, 2}
+
+
 def _fn_has_loop(fn) -> bool:
     """Whether the function's own body contains a loop statement.
 
@@ -7859,8 +7912,7 @@ def _gen_go(fn, tc: dict = None) -> list:
             )
         helpers.append("\n\n".join(parts))
         return helpers
-    if _count_self_calls(fn) >= 2:
-        _require_one_param(fname, params)
+    if _tree_fib_pattern(fn):
         # tree recursion on the `n<2 / n-1 / n-2` shape (fib): a structural
         # Nat-indexed model plus its two unfolding lemmas.  Using a total model
         # (rather than a `partial def`) makes the source recurrence available to
@@ -8486,6 +8538,13 @@ def _go_defs_for(prog, fn, tc: dict) -> list:
         g = scope.get(name)
         if g is None:
             return
+        if name.startswith("_fire_") and _is_recursive(g):
+            # A runtime helper that recurses (the decimal renderer) builds a
+            # string from string literals: the word model has no domain for
+            # its body, and no theorem applies it -- the walk states such a
+            # program by reachability (`_gen_unwalked_callee_theorem`).
+            done.add(name)
+            return
         for c in _callees_of(g):
             if c not in scope or c == name:
                 # A self-call is NOT a cycle here: `_gen_go` renders it as
@@ -8532,7 +8591,7 @@ def _go_simp_lemmas(fn) -> list:
         out.append(f"{fname}_loop_go_unfold")
         out.append(f"{fname}_loop_go_zero")
         return out
-    if _count_self_calls(fn) >= 2:
+    if _tree_fib_pattern(fn):
         out.append(f"{fname}_model_lt2")
         out.append(f"{fname}_model_ge2")
         return out
@@ -8926,7 +8985,7 @@ def _ast_gap_message(gaps: list) -> str:
               "the measurement and the two routes.")
 
 
-def _ast_model_cannot_state(fn) -> str:
+def _ast_model_cannot_state(fn, str_addrs=None) -> str:
     """Why the untyped AST model cannot state `fn`'s body, or `''` when it can."""
     if _range_loop_pattern(fn) is not None or _blob_loop_pattern(fn) is not None:
         return "a for-range/for-blob loop (`MojoStmt` has no loop form)"
@@ -8986,6 +9045,17 @@ def _ast_model_cannot_state(fn) -> str:
             return ("a t-string literal (`MojoExpr` has no Template form; "
                     "the model states the binding as a `Template` term "
                     "instead)")
+        if (str_addrs is not None and isinstance(node, F.CallExpr)
+                and _call_name(node) == "print"
+                and any(isinstance(a, F.StringLiteral)
+                        and not M.is_interpolated_literal(a)
+                        and F.decoded_literal(a) not in str_addrs
+                        for a in node.args)):
+            # `print(f"n={n}")` arrives as `print("n=", n, ...)` with the
+            # piece folded into the call's format string, so the image holds
+            # no `"n="` and `_str_addr_term` has no address to state.
+            return ("a `print` piece the image does not intern (it is folded "
+                    "into the call's format string)")
     return ""
 
 
@@ -17855,6 +17925,49 @@ def _gen_unwalked_callee_theorem(name: str, code_name: str, base: int,
     return "\n".join(L)
 
 
+def _gen_recursive_helper_only_file(prog, code: bytes, info: dict,
+                                    no_model_why: str):
+    """The proof file of a program whose SOURCE the word model cannot state
+    (`print(f"n={n}")`, `len(str(n))`: a composed string has no value) and
+    whose end-to-end claim does not need it.
+
+    Such a program calls the recursive decimal helper, so what is claimed is
+    that the run reaches an out-of-image call, which mentions no model.  The
+    file holds the code memory and that theorem (`_gen_unwalked_callee_theorem`,
+    leaf `callee-recursion-contract`, proved at concrete inputs), and no
+    `mojo`.  None when the program is not that shape: the model's own refusal
+    then stands."""
+    fns = list(getattr(prog, "functions", None) or [])
+    if not fns or getattr(prog, "admitted", None):
+        return None
+    name = info.get("func_name") or fns[0].name
+    fn = next((f for f in fns if f.name == name), fns[0])
+    name = fn.name
+    base = info["base_addr"]
+    entry = info["labels"].get(name, base)
+    if _entry_arity(fn) != 1 or SPECS.spec_refinement(fn, where=name) is not None:
+        return None
+    calls = _unfollowable_calls(code, base, entry, None)
+    sites = [c for c in calls if c["kind"] == "intralocal"]
+    stops = sorted(c["pc"] for c in calls if c["kind"] == "opaque")
+    plan, _why = _same_image_call_plan(code, base, entry)
+    if not (plan is None and stops
+            and _compiler_helper_recursion(prog, code, base, entry, sites,
+                                           info)):
+        return None
+    theorem = _gen_unwalked_callee_theorem(
+        name, f"{name}_code", base, entry, base + len(code), stops,
+        "a compiler-supplied runtime helper it calls recurses",
+        (0, 1, 7, 123, 2**64 - 7))
+    return (f"{SPECS.header_imports(False)}set_option maxRecDepth 100000\n"
+            f"set_option maxHeartbeats 20000000\n\n"
+            f"/- NO SEMANTIC MODEL for this program: "
+            f"{no_model_why.replace('-/', '- /')}\n"
+            f"   Nothing below is a statement about a returned value. -/\n\n"
+            f"{_gen_code_defs(name, code, base, info.get('test_input', 10), blocks=True)}\n\n"
+            f"{theorem}\n")
+
+
 def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                            recursive: bool = False, go_lemmas: list = None,
                            fn=None, tw_extra: str = "", tc: dict = None,
@@ -26124,6 +26237,20 @@ def _drop_unreferenced_step_lemmas(text: str, func_name: str) -> str:
 
 def generate_arm64_proof(prog, code, info) -> str:
     """Generate a Lean 4 proof file for an ARM64-compiled program."""
+    try:
+        return _generate_arm64_model_proof(prog, code, info)
+    except NotImplementedError as e:
+        # Some of the source has no value in the word model; a program whose
+        # end-to-end claim is reachability through a recursive helper needs
+        # none.  Every other program keeps the refusal.
+        text = _gen_recursive_helper_only_file(prog, code or b"", info, str(e))
+        if text is None:
+            raise
+        return text
+
+
+def _generate_arm64_model_proof(prog, code, info) -> str:
+    """The proof file over the semantic model (`generate_arm64_proof`)."""
     check_step_conds()
     func_name = info.get("func_name") or (prog.functions[0].name if prog.functions else "unknown")
     base_addr = info["base_addr"]
@@ -26245,7 +26372,8 @@ def generate_arm64_proof(prog, code, info) -> str:
     # build `ast`, run the call-gap check, emit the concrete `eval_eq_mojo_N`
     # instances) and four reads of it is how they come to disagree.
     # See `_ast_model_cannot_state`.
-    ast_cannot = _ast_model_cannot_state(fn)
+    ast_cannot = _ast_model_cannot_state(
+        fn, dict(info.get("str_addrs") or {}))
     # The entry function's ARGUMENTS, as one fact read once.  `arity` is what
     # `mojo`, `eval_eq_mojo`, every run test and the universal theorem are
     # stated at; `enames` are their binder names; `evalues` are the concrete
@@ -26492,7 +26620,7 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"    rw [hrhs]\n"
             f"    all_goals simp [UInt64.ofNat_toNat]"
         )
-    elif _count_self_calls(fn) >= 2:
+    elif _tree_fib_pattern(fn):
         # tree recursion (`fib`): `mojo` is the structural model, so the AST
         # evaluation unfolds to the same `n<=1 / n-1 / n-2` recurrence and
         # `fib_model_lt2`/`_ge2` close it directly (no induction needed).

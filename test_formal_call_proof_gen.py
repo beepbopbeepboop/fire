@@ -70,6 +70,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -3573,6 +3574,54 @@ class TestGeneratorSource(unittest.TestCase):
             p, err = _generate(tmp, user, "user_recursion_arm64")
             self.assertIsNone(p)
             self.assertIn("RECURSION", err)
+
+    def test_composed_strings_get_an_arm64_proof(self):
+        """`print(f"n={n}")` reaches its out-of-image call with no leaf: the
+        AST bridge is omitted (the image holds no `"n="`).  `len(str(n))` has
+        no word model at all, so its file is the reachability theorem through
+        the recursive decimal helper, alone, with that one leaf."""
+        cases = (
+            ("print_fstring_arm64",
+             'def main(n: Int) -> Int:\n    print(f"n={n}")\n    return 0\n',
+             "theorem main_reaches_call_at_", 0),
+            ("len_str_arm64",
+             'def main(n: Int) -> Int:\n    s = str(n)\n    return len(s)\n',
+             "theorem main_reaches_out_of_image_call ", 1),
+        )
+        for name, src, theorem, leaves in cases:
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src, name, as_python=True)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn(theorem, text)
+                self.assertNotIn("_fire_say_int_model", text)
+                checked = _check_proof(p)
+                if checked is not None:
+                    ok, detail, n = checked
+                    self.assertTrue(ok, detail[-1200:])
+                    self.assertEqual(n, leaves, detail[-400:])
+
+    def test_the_tree_model_is_only_for_the_fibonacci_recurrence(self):
+        """Two self-calls alone do not make a function Fibonacci: the model
+        and its lemmas are stated only for `f(n - 1) + f(n - 2)` over
+        `n <= 1`."""
+        from formal import arm64_proof_gen as A
+        from formal.build import parse_module
+
+        def fn(rec, cond="n <= 1"):
+            src = (f"def f(n: Int) -> Int:\n    if {cond}:\n"
+                   f"        return n\n    return {rec}\n")
+            return parse_module(src)[0]
+
+        self.assertTrue(A._tree_fib_pattern(fn("f(n - 1) + f(n - 2)")))
+        self.assertTrue(A._tree_fib_pattern(fn("f(n - 2) + f(n - 1)", "n < 2")))
+        for rec in ("f(n - 1) + f(n - 1)", "f(n // 2) + f(n // 3)",
+                    "f(n - 1) * f(n - 2)"):
+            self.assertFalse(A._tree_fib_pattern(fn(rec)), rec)
+        other = fn("f(n // 2) + f(n // 3)")
+        self.assertNotIn("_model", "".join(A._go_defs_for(
+            types.SimpleNamespace(functions=[other]), other, {})))
 
     def test_a_halt_behind_a_conditional_inside_a_followed_callee(self):
         """Round 29, locus 2b: `f` prints only under `if n > 0:` and
