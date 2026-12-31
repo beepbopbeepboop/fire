@@ -196,6 +196,60 @@ def main():
 '''
         self.runs({'lib.mojo': lib, 'm.mojo': main}, '1\n')
 
+    def test_a_bracket_naming_the_enclosing_value_parameter(self):
+        main = '''def pick[n: Int](x: Int) -> Int:
+    return n * 100 + x
+
+def wrap[m: Int](x: Int) -> Int:
+    return pick[m](x)
+
+def main():
+    var r: Int = wrap[7](1)
+    print(r)
+'''
+        self.runs({'m.mojo': main}, '701\n')
+
+    def test_a_bracket_naming_a_comptime_constant(self):
+        main = '''comptime M = 7
+
+def pick[n: Int](x: Int) -> Int:
+    return n * 100 + x
+
+def main():
+    var r: Int = pick[M](1)
+    print(r)
+    comptime k = 3
+    var s: Int = pick[k](2)
+    print(s)
+'''
+        self.runs({'m.mojo': main}, '701\n302\n')
+
+    def test_an_imported_struct_is_judged_by_what_it_declares(self):
+        lib = '''struct Name(Stringable):
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+'''
+        main = '''from lib import Name
+
+def main():
+    var r: Int = pick[Name](1)
+    print(r)
+'''
+        other = '''def pick[T: Intable](x: Int) -> Int:
+    return 100
+
+def pick[T: Stringable](x: Int) -> Int:
+    return 200
+'''
+        # The instantiation reads the template module's text alone and would
+        # make the other body, so the call is refused rather than run.
+        with tempfile.TemporaryDirectory() as d:
+            r = build(d, {'lib.mojo': lib, 'm.mojo': other + '\n' + main})
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('brackets do not tell', r.stdout + r.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

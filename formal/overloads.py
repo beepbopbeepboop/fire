@@ -821,7 +821,20 @@ class _Resolver:
         if hit is None:
             hit = self._modules[path] = TO.Module(I.module_statements(path))
             hit.elsewhere = functools.partial(self._kind_elsewhere, path=path)
+            hit.declared_elsewhere = functools.partial(
+                self._struct_elsewhere, path=path)
         return hit
+
+    def _struct_elsewhere(self, name, path):
+        """`(module, name there)` of the struct the module at `path` imports as
+        `name`, or None."""
+        from formal import imports as I
+        target = I.imported_bindings(I.module_statements(path)).get(name)
+        found = target and self.definer(target[0], target[1], path)
+        if not found:
+            return None
+        module = self._module(found[0])
+        return (module, found[1]) if found[1] in module.structs else None
 
     def _kind_elsewhere(self, name, path, seen=()) -> str:
         """The kind of a bracket argument `name` that the module at `path`
@@ -912,7 +925,10 @@ class _Resolver:
         else:
             # An instantiation is made from the declaration the brackets alone
             # select (`monomorph._fn_template_source`).
-            made, _r = TO.select(decls, args, module, names)
+            # `monomorph` sees only the source text, so ask what it sees.
+            from formal import imports as I
+            made, _r = TO.select(
+                decls, args, TO.Module(I.module_statements(path)))
             if made != chosen:
                 why = (f"means an overloaded template its brackets do not tell "
                        f"apart from another ({listed}), and the instantiation "

@@ -2253,16 +2253,12 @@ def _scoped_node_walks(stmts):
             yield None, list(M.iter_nodes(st)), False
 
 
-def _type_parameter_names(fn) -> set:
-    """The bracket parameters of the function `fn` that stand for a TYPE (a
-    value parameter is bound by name where the value is specialized)."""
+def _open_parameter_names(fn) -> set:
+    """The bracket parameters of the function `fn`: what a bracket inside it
+    spells with one of them is bound only when `fn` is instantiated."""
     if not isinstance(fn, F.FunctionDef):
         return set()
-    from formal import template_overloads as TO   # lazy — cycle
-    annotations = getattr(fn, "comptime_param_annotations", None) or {}
-    return {str(n).lstrip("*") for n in getattr(fn, "comptime_params", None) or ()
-            if str(annotations.get(n, "")).split("&")[0].strip()
-            in TO.TYPE_BOUNDS}
+    return {str(n).lstrip("*") for n in getattr(fn, "comptime_params", None) or ()}
 
 
 def _names_one_of(func, names) -> bool:
@@ -2320,14 +2316,14 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
             # naming this scope's own template parameter is not a
             # closed spelling — see `_display_element_text`.
             display_scope = facts.display_scope(enclosing)
-            open_types = _type_parameter_names(enclosing)
+            open_names = _open_parameter_names(enclosing)
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
                 base = _callee_base(node)
                 if base is not None:
                     base = defining.get(base, base)
-                    if open_types and _names_one_of(node.func, open_types):
+                    if open_names and _names_one_of(node.func, open_names):
                         # `g[T]()` inside `f[T: AnyType]` states no
                         # instantiation: `T` is bound only when `f` is
                         # instantiated, and the concrete demand is read from
@@ -4684,7 +4680,7 @@ def _bracket_type_args(sub, values=(), display_scope=()) -> list:
     literals at all.
     """
     items = bracket_items(sub)
-    spelled = [type_arg_text(i, values, display_scope) for i in items]
+    spelled = [_scoped_arg_text(i, values, display_scope) for i in items]
     if not spelled or any(s == "" for s in spelled):
         return []
     return spelled
@@ -4718,6 +4714,15 @@ def _value_literal_arg_text(expr) -> str:
     return ""
 
 
+def _scoped_arg_text(item, values, display_scope) -> str:
+    """`type_arg_text`, with a name the reading scope gives a closed spelling
+    (`comptime k = 3`) spelled by it: the instantiation is compiled where
+    `k` does not exist."""
+    if isinstance(item, F.IdentExpr) and item.name in display_scope:
+        return display_scope[item.name]
+    return type_arg_text(item, values, display_scope)
+
+
 def _bracket_all_args(sub, values=(), display_scope=()) -> list:
     """Like `_bracket_type_args`, but a bare literal is a spelling too.
 
@@ -4738,7 +4743,7 @@ def _bracket_all_args(sub, values=(), display_scope=()) -> list:
     """
     out = []
     for item in bracket_items(sub):
-        text = type_arg_text(item, values, display_scope) \
+        text = _scoped_arg_text(item, values, display_scope) \
             or _display_element_text(item, values, display_scope)
         if not text:
             return []

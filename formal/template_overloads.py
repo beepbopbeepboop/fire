@@ -52,10 +52,6 @@ _BUILTIN_CONFORMANCE = {
 }
 
 
-#: Bounds that make a bracket parameter a type.
-TYPE_BOUNDS = _IMPLICIT_TRAITS | _DECLARED_TRAITS
-
-
 class Decl:
     """One top-level `def name[…]`: its text, its node, and the bracket
     parameters a source bracket fills (those after `//`, when there is one)."""
@@ -135,6 +131,9 @@ class Module:
     declarations do not decide (an import, a prelude name)."""
 
     elsewhere = None
+    #: `declared_elsewhere(name)` -> `(module, name there)` of an imported
+    #: struct, when given.
+    declared_elsewhere = None
 
     def __init__(self, stmts):
         self.structs = {s.name: list(s.bases or []) for s in stmts
@@ -208,6 +207,11 @@ class Module:
             # A base declared elsewhere may refine the trait asked about.
             known = _IMPLICIT_TRAITS | _DECLARED_TRAITS | set(self.traits)
             return False if have <= known else None
+        found = self.declared_elsewhere \
+            and self.declared_elsewhere(type_name)
+        if found:
+            module, there = found
+            return module._conforms_one(there, trait)
         have, lacks = _BUILTIN_CONFORMANCE.get(type_name, ((), ()))
         return True if trait in have else False if trait in lacks else None
 
