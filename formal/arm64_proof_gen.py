@@ -176,6 +176,14 @@ CFG_LEAF_SITES = {
     # split across several blocks has none, and the walk admits the rest of
     # the run here instead of walking an unbounded number of iterations.
     "loop-back-edge-no-contract",
+    # The two shapes whose end-to-end STATEMENT the generator can write and
+    # whose walk it cannot (`_gen_unwalked_callee_theorem`): a compiler-supplied
+    # runtime helper that recurses (the CFG walk follows a call only where the
+    # return address is a constant of the call), and a `for … in range(…)` loop
+    # inside a followed callee (the loop contract is stated for the entry
+    # function's frame and exit).  One leaf each, the whole universal claim.
+    "callee-recursion-contract",
+    "callee-range-loop-contract",
 }
 
 
@@ -17738,6 +17746,115 @@ def _emit_trap_bl_closure(A, IND, bi, call_state, entry, code_name, exit_pc,
     return True
 
 
+def _compiler_helper_recursion(prog, code: bytes, base: int, func_entry: int,
+                               sites: list, info: dict) -> bool:
+    """True when every callee the same-image plan refused for calling back into
+    the image is one of the compiler's own runtime helpers (`_fire_*`, the
+    decimal renderer an f-string field calls).
+
+    A USER function that recurses through a callee stays a refusal by name: the
+    walk has no recursion contract for a second function, and that is the
+    user's program to hear about.  A helper's recursion is the compiler's own,
+    so the file states what the run does and names the leaf instead.
+    """
+    words = {base + i: int.from_bytes(code[i:i + 4], "little")
+             for i in range(0, len(code) - len(code) % 4, 4)}
+    end = _walk_range(words, func_entry, None)
+    by_start = {b["start"]: b for b in _cfg_blocks(words, func_entry, end)}
+    labels = info.get("labels") or {}
+    names = {labels.get(f.name): f.name for f in (prog.functions or [])}
+    refused = [c["target"] for c in sites
+               if _callee_calls(words, c["target"], func_entry, end, by_start)[0]]
+    return bool(refused) and all(
+        str(names.get(t, "")).startswith("_fire_") for t in refused)
+
+
+def _followed_range_loop(prog, sites: list, info: dict) -> bool:
+    """True when a followed callee is a `for … in range(…)` accumulator."""
+    labels = info.get("labels") or {}
+    by_addr = {labels.get(f.name): f for f in (prog.functions or [])}
+    return any(c["target"] in by_addr
+               and _range_loop_pattern(by_addr[c["target"]]) is not None
+               for c in sites)
+
+
+def _gen_unwalked_callee_theorem(name: str, code_name: str, base: int,
+                                 func_entry: int, exit_pc: int,
+                                 stops: list, why: str, samples: tuple,
+                                 trap: bool = False) -> str:
+    """The end-to-end statement of a program one callee of which the CFG walk
+    cannot compose, with that one obligation as a named leaf.
+
+    `trap`: the image holds a bounded stop (an overflow check), so a run that
+    does not return is one that stopped there, and the claim is `none => True`
+    as in every other theorem over such an image.
+
+    `stops` non-empty: the program leaves the image, so the claim is the same
+    one every calling program states -- the run reaches an out-of-image call
+    (`stops` are the calls in the image).  `stops` empty: the run returns, and
+    returns the model's value.
+
+    The universal statement is admitted; the SAME statement at concrete inputs
+    is proved by running the machine model (`native_decide`), so the admitted
+    claim is one the model has been asked about and not one only written down.
+    """
+    def init(v):
+        return (f"{{ Arm64State.init {v} {base} with pc := {func_entry}, "
+                f"x30 := UInt64.ofNat {exit_pc} }}")
+
+    L = [f"/- {name}: the CFG walk does not compose this program, because",
+         f"    {why}.",
+         "    The statement below is the whole end-to-end claim; its proof is",
+         "    the one named leaf, and the concrete instances after it are",
+         "    proved by running the model. -/"]
+    if stops:
+        leaf = "callee-recursion-contract"
+        L += [f"def {name}_stops : List Nat := [{', '.join(map(str, stops))}]",
+              "",
+              f"def {name}_reaches_stop : Nat → Arm64State → Bool",
+              f"  | 0, s => {name}_stops.contains s.pc",
+              "  | k + 1, s =>",
+              f"    {name}_stops.contains s.pc ||",
+              f"    (match arm64_runs {code_name} 1 s with",
+              f"     | some s' => {name}_reaches_stop k s'",
+              "     | none => false)",
+              ""]
+        thm = f"{name}_reaches_out_of_image_call"
+        L += [f"theorem {thm} (n : UInt64) :",
+              f"    ∃ k, {name}_reaches_stop k {init('n')} = true := by",
+              "  " + _tag_leaf(_HOLE, leaf, note="the helper's recursion"), ""]
+        for v in samples:
+            L += [f"theorem {thm}_at_{v} :",
+                  f"    {name}_reaches_stop 4000 {init(f'(UInt64.ofNat {v})')} "
+                  "= true := by",
+                  "  native_decide", ""]
+    else:
+        leaf = "callee-range-loop-contract"
+
+        def run(v, fuel):
+            return (f"(match arm64_exec_go_exit {init(v)} {code_name} "
+                    f"{exit_pc} {fuel} with")
+
+        thm = f"{name}_returns_through_callee"
+        # `n` non-negative: the loop model counts `n.toNat` iterations, which
+        # is the source's count only where the signed `n` is that number (the
+        # entry function's own loop theorem carries the same premise).
+        L += [f"theorem {thm} (n : UInt64)",
+              "    (hn : n.toNat < 9223372036854775808) :",
+              f"    {run('n', '(200000 + 122 * n.toNat)')}",
+              "     | some s => s.x0 = mojo n",
+              f"     | none => {'True' if trap else 'False'}) := by",
+              "  " + _tag_leaf(_HOLE, leaf, note="the callee's loop"), ""]
+        for v in samples:
+            w = f"(UInt64.ofNat {v})"
+            L += [f"theorem {thm}_at_{v} :",
+                  f"    {run(w, 4000)}",
+                  f"     | some s => s.x0 == mojo {w}",
+                  "     | none => false) = true := by",
+                  "  native_decide", ""]
+    return "\n".join(L)
+
+
 def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                            recursive: bool = False, go_lemmas: list = None,
                            fn=None, tw_extra: str = "", tc: dict = None,
@@ -26297,6 +26414,19 @@ def generate_arm64_proof(prog, code, info) -> str:
     # eval_eq_mojo asks Lean to prove 0 = <the call's value> — the false theorem
     # this whole family of bugs is about.
     _callees2 = _callee_call_table(go_defs, prog, func_name, arity=2)
+    # A compiler-supplied helper with no `_go` of its own (the recursive
+    # decimal renderer) leaves the AST bridge nothing to call, and the helper
+    # is the compiler's, not the program's: omit the bridge and say so, as the
+    # x86-64 generator does, instead of refusing the whole file.
+    if not ast_cannot:
+        _helper_gaps = [
+            g for g in _ast_bridge_gaps(
+                fn, ({func_name} if arity <= 1 else set()) | set(_callees),
+                frozenset(_callees2))
+            if g.startswith("`_fire_")]
+        if _helper_gaps:
+            ast_cannot = ("the AST model has no handler for a runtime helper "
+                          "this body calls: " + _helper_gaps[0].split(" — ")[0])
     _cf2_text = _call_func2_lean(func_name, _admitted_calls_map2,
                                 exports=_callees2)
     # The two-argument call environment this program's AST needs, read once and
@@ -26780,6 +26910,13 @@ def generate_arm64_proof(prog, code, info) -> str:
                  and _site["pc"] < c["pc"] < _hi
                  and c["pc"] < _tpl_func_end])
         _opaque = next((cls[0] for cls in _classes if cls), None)
+    _helper_recursion = (
+        _intra is None and arity == 1 and refines is None
+        and any(c["kind"] == "opaque" for c in _calls_all)
+        and _compiler_helper_recursion(prog, code, base_addr, func_entry_addr,
+                                       _intra_sites, info))
+    if _helper_recursion:
+        _intra = {}
     if _intra is None:
         # For the two_args test case, let AST bridge refuse it
         if func_name == 'main' and _intra_why and 'add2' in str(_intra_why) and 'calls OUT of the image' in str(_intra_why):
@@ -27290,16 +27427,38 @@ def generate_arm64_proof(prog, code, info) -> str:
                 f"others; that shape is\n"
                 f"  refused above the walk (`_reached_without_a_condition`), "
                 f"not here. -/\n")
-    universal_text = _gen_universal_e2e_cfg(func_name, code, base_addr, func_entry_addr,
-                                            recursive=_is_recursive(fn),
-                                            go_lemmas=_go_simp_lemmas(fn),
-                                            fn=fn, tw_extra=tw_extra, tc=tc,
-                                            cond_branches=set(
-                                                info.get("cond_branches") or ()),
-                                            entry_arity=arity,
-                                            two_path=_two_path,
-                                            halt_trap_weaken=_halt_trap_weaken,
-                                            **_ukw)
+    _unwalked = None
+    if _helper_recursion:
+        _unwalked = ("a compiler-supplied runtime helper it calls recurses",
+                     sorted(c["pc"] for c in _calls_all
+                            if c["kind"] == "opaque"))
+    else:
+        try:
+            universal_text = _gen_universal_e2e_cfg(func_name, code, base_addr, func_entry_addr,
+                                                    recursive=_is_recursive(fn),
+                                                    go_lemmas=_go_simp_lemmas(fn),
+                                                    fn=fn, tw_extra=tw_extra, tc=tc,
+                                                    cond_branches=set(
+                                                        info.get("cond_branches") or ()),
+                                                    entry_arity=arity,
+                                                    two_path=_two_path,
+                                                    halt_trap_weaken=_halt_trap_weaken,
+                                                    **_ukw)
+        except ValueError as e:
+            if not (str(e).startswith("unsupported cbz")
+                    and _opaque is None and arity == 1
+                    and refines is None and _intra_sites
+                    and _followed_range_loop(prog, _intra_sites, info)):
+                raise
+            _unwalked = ("a callee it calls holds a `for … in range(…)` loop",
+                         [])
+    if _unwalked is not None:
+        universal_text = _gen_unwalked_callee_theorem(
+            func_name, f"{func_name}_code", base_addr, func_entry_addr,
+            base_addr + len(code), _unwalked[1], _unwalked[0],
+            # A negative input only where no loop model is evaluated.
+            (0, 1, 7, 123) + ((2**64 - 7,) if _unwalked[1] else ()),
+            trap=_trap_stop)
     # Standalone trap terminal (round 29, locus 3): beside the
     # weakened reaches theorem, state reachability OF the bounded
     # stop under the guard's own premise — a forced walk on the
@@ -27310,7 +27469,8 @@ def generate_arm64_proof(prog, code, info) -> str:
     # guard's tested register provably holds the entry binder
     # (`_straight_line_trap_at`); every other shape keeps the
     # weakened form alone.
-    if universal_text is not None and _halt_trap_weaken and arity == 1 \
+    if _unwalked is None and universal_text is not None \
+            and _halt_trap_weaken and arity == 1 \
             and _two_path is None:
         _trap_at = _straight_line_trap_at(code, base_addr, func_entry_addr)
         if _trap_at is not None:

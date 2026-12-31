@@ -3441,56 +3441,23 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertEqual(n, 0, detail[-400:])
 
     def test_twice_entered_conditional_callee_keys_its_hprior_facts(self):
-        """Round 30, locus 2: a callee carrying a SOURCE CONDITIONAL,
-        entered twice (`f(n) + f(n)` with `if n > 0: printf(...)` in
-        `f`), generates on arm64 with the repeat entry's `hprior`
-        facts keyed by the visit suffix (`hprior_<pb>_r<ret>_n` over
-        `s_<pb>_r<ret>`).  Before this round the repeat entry cited
-        the PLAIN `hprior_<pb>_n`/`s_<pb>` names — the first entry's
-        locals (recorded r29).
+        """A callee carrying a SOURCE CONDITIONAL, entered twice
+        (`f(n) + f(n)` with `if n > 0: printf(...)` in `f`), generates on
+        arm64 with the repeat entry's `hprior` facts keyed by the visit
+        suffix (`hprior_<pb>_r<ret>_n` over `s_<pb>_r<ret>`).  Before that
+        keying the repeat entry cited the PLAIN `hprior_<pb>_n`/`s_<pb>`
+        names, the first entry's locals.
 
-        Measured boundary (round 30, gb16): the generated file was
-        Lean-REJECTED at proof SIZE, not naming — `maximum recursion
-        depth` in a `hprior_18_n` unfold inside
-        `main_returns_on_other_arm`, and `(kernel) excessive memory
-        consumption` on `main_returns_on_other_arm` /
-        `main_call_or_return`.
+        The file (561 KB, two walks) checks at the default `-M 6144` through
+        `formal/lean.py`'s serial retry: at `-j 4` Lean holds both walks at
+        once and refuses on its memory ceiling, and at `-j 1` it accepts it
+        with the one standard walk-terminal sorry.  That run takes about ten
+        minutes and 6.5 GB, over this suite job's class, so this test pins
+        generation and keying and makes no Lean claim.
 
-        Round 31 re-measure (a20n548, gb16): two generator fixes —
-        prior facts are occurrence-keyed (`visit_suffixes` lists
-        every visit per block on the path, so the PLAIN
-        `hprior_11_n` is emitted at the first entry's flow position
-        and the continuation facts that reduce to it
-        (`hprior_14_n`/`hprior_18_n`) close), and a prior block whose
-        run LOADS the tracked register (b18's epilogue restore)
-        unfolds the whole predecessor chain like an intra-image
-        entry block.  The file now elaborates CLEAN at `-M 8192`
-        (1 standard walk-terminal sorry, peak 7.4 GB tree); at the
-        default `-M 6144` ceiling the two kernel errors remain —
-        cumulative environment memory over the ceiling, the proof
-        SIZE programme (factoring the nested continuation), not a
-        correctness defect.  This test therefore pins generation +
-        keying + the plain-fact emission and deliberately makes NO
-        Lean claim at the default ceiling for this shape (its
-        suite job is `tiny`; a lean check here would peak over it).
-        The raised-ceiling verdict is recorded in the bug doc.
-
-        Round 32 factoring (a20n622, gb16 measured): a forced walk
-        now emits certificates only for its forced/halt reach
-        (`_cert_reach_i` in `_gen_universal_e2e_cfg` -- the call
-        terminal's certs drop from every reachable block to the 9
-        blocks before its halt), and a two-path file drops
-        unreferenced per-instruction step lemmas
-        (`_drop_unreferenced_step_lemmas`: 220 of 310 sr/step_ok
-        decls cited by nothing).  File 893 KB -> 561 KB; at the
-        default `-M 6144` the CALL terminal now checks and only
-        `main_returns_on_other_arm` + `main_call_or_return`
-        (cumulative retained environment) still report `(kernel)
-        excessive memory`; `-M 8192` clean (1 walk-terminal
-        sorry).  The pins below lock the factoring in (no step_ok
-        decls survive; sr and path0 certs are the visited subsets);
-        factoring the returns theorem's nested continuation
-        itself remains the recorded programme."""
+        The pins below also lock the proof-size factoring in: no `step_ok`
+        declaration survives, and the `sr` and path0 certificates are the
+        visited subsets."""
         src = ('def f(n: Int) -> Int:\n'
                '    if n > 0:\n'
                '        printf("%d", n)\n'
@@ -3536,16 +3503,13 @@ class TestGeneratorSource(unittest.TestCase):
                 r"theorem main_path0_b(\d+)_hs0", text))
             self.assertLessEqual(len(_p0_blocks), 12)
 
-    def test_range_loop_in_a_followed_callee_refuses_by_name(self):
-        """Round 30, locus 2 boundary: a `for`-range loop in a callee
-        the walk FOLLOWS refuses on arm64 with "unsupported cbz taken
-        continuation" — for a SINGLE entry too (control), so the
-        boundary is loop-contract discovery for followed callees
-        (the contract is computed once, for the entry function, in
-        `_gen_universal_e2e_cfg`), not repeat-entry keying.  The
-        range tail/contract names are visit-keyed structurally this
-        round; a callee loop model is the named remainder.  The
-        entry-function range shape still generates (regression)."""
+    def test_range_loop_in_a_followed_callee_states_the_whole_claim(self):
+        """A `for`-range loop inside a callee the walk follows (once, twice):
+        the walk has no loop contract for a second function, so the file
+        states the end-to-end claim with that ONE leaf admitted
+        (`callee-range-loop-contract`) and proves the same claim at concrete
+        inputs, a negative one included, by running the model.  The
+        entry-function range shape still generates without the leaf."""
         src_once = ('def f(n: Int) -> Int:\n'
                     '    total = 0\n'
                     '    for i in range(n):\n'
@@ -3560,9 +3524,18 @@ class TestGeneratorSource(unittest.TestCase):
                     dir=os.environ.get("TMPDIR")) as tmp:
                 p, err = _generate(tmp, _src,
                                    f"tstring_range_callee_{_tag}")
-                self.assertIsNone(p, _tag)
-                self.assertIn("unsupported cbz taken continuation", err,
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_returns_through_callee ", text,
                               _tag)
+                self.assertIn("callee-range-loop-contract", text, _tag)
+                self.assertIn("theorem main_returns_through_callee_at_7 ",
+                              text, _tag)
+                checked = _check_proof(p)
+                if checked is not None:
+                    ok, detail, n = checked
+                    self.assertTrue(ok, detail[-1200:])
+                    self.assertEqual(n, 1, detail[-400:])
         src_main = ('def main(n: Int) -> Int:\n'
                     '    total = 0\n'
                     '    for i in range(n):\n'
@@ -3571,6 +3544,35 @@ class TestGeneratorSource(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, src_main, "tstring_range_main_r30")
             self.assertIsNone(err, err)
+            self.assertNotIn("callee-range-loop-contract", open(p).read())
+
+    def test_an_fstring_field_gets_an_arm64_proof(self):
+        """`s = f"n={n}"` renders the field with the compiler's own recursive
+        helper, which the walk does not compose: arm64 states that the run
+        reaches an out-of-image call, with that one leaf admitted
+        (`callee-recursion-contract`), and proves it at concrete inputs.  A
+        user's own recursion through a callee still refuses by name."""
+        src = 'def main(n) -> Int:\n    s = f"n={n}"\n    return 0\n'
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src, "fstring_arm64", as_python=True)
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_reaches_out_of_image_call ", text)
+            self.assertIn("callee-recursion-contract", text)
+            self.assertIn("theorem main_reaches_out_of_image_call_at_123 ",
+                          text)
+            checked = _check_proof(p)
+            if checked is not None:
+                ok, detail, n = checked
+                self.assertTrue(ok, detail[-1200:])
+                self.assertEqual(n, 1, detail[-400:])
+        user = ('def g(n: Int) -> Int:\n    if n > 0:\n'
+                '        return g(n - 1)\n    return 0\n'
+                'def main(n: Int) -> Int:\n    return g(n)\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, user, "user_recursion_arm64")
+            self.assertIsNone(p)
+            self.assertIn("RECURSION", err)
 
     def test_a_halt_behind_a_conditional_inside_a_followed_callee(self):
         """Round 29, locus 2b: `f` prints only under `if n > 0:` and
