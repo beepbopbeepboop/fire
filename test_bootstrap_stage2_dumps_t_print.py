@@ -15,17 +15,20 @@ for both — the doc goes, because the item was never the bug:
 - `fire_main.py` — added 2026-12-12 with the rescue of
   `work/fix-proof-fix-gate-bootstrap-stage2-dumps-fire-main-py`. That branch's
   only commit deletes this item's doc, which this tree's master lineage had
-  already consolidated away into `bugs/gate-bootstrap-stage2-dumps.md`
+  already consolidated away into the parent gate doc (deleted 2026-12-31)
   (`test_bootstrap_stage2_dumps_skip.py` is where the wider deleted-doc list
   lives). The item's own input is sound, so this file also executes its dump.
 
-Today the producer is enabled (`54a69ed1c`) and the FANOUT is the disabled job,
-under its parent doc; the remaining blockers are whole-fanout ones (the parent
-doc records them), so a per-item doc here is never a real red.
+The producer has been enabled since `54a69ed1c`; the FANOUT's own `disabled=`
+marker was under the parent doc until the 2026-12-13 blockers (fire.py and
+myinterpreter.py compiled dumps) were fixed on master (2026-12-31). The parent
+doc and the fanout's marker are gone now, so this test also pins the re-enabled
+state: the doc is absent and the fanout is not disabled. The upstream
+`bootstrap-stage1-transitive` doc remains a separate job.
 
 This is the pin of the family that the gate RUNS — registered as
-`bootstrap-stage2-dumps-t-print` in the `check` bucket. The doc assertions fail
-before the docs are deleted and pass after.
+`bootstrap-stage2-dumps-t-print` in the `check` bucket. The assertions fail
+before the docs are deleted / the fanout is re-enabled and pass after.
 """
 import os
 import shutil
@@ -80,16 +83,30 @@ class TestBootstrapStage2DumpsTPrint(unittest.TestCase):
     def test_stage2_producer_is_enabled(self):
         """`bootstrap-stage2-cc` runs under the gate (its marker was lifted).
 
-        The fanout does not run with it: the FANOUT carries the `disabled=`
-        marker today, under the parent doc, so every item is DISABLED rather
-        than red. Pinning the producer's state keeps that distinction honest —
-        "the item is skipped because its producer is disabled" was the old
-        story, and it is not the one the registry tells any more.
+        Pinning the producer's state keeps the distinction honest — "the item
+        is skipped because its producer is disabled" was the old story, and it
+        is not the one the registry tells any more.
         """
         producer = suite.REGISTRY.get(PRODUCER)
         self.assertIsNotNone(producer, '%s not registered' % PRODUCER)
         self.assertFalse(suite.is_disabled(producer),
                          '%s must not carry a disabled marker' % PRODUCER)
+
+    def test_parent_doc_is_gone_and_fanout_is_enabled(self):
+        """The 2026-12-31 fix: the parent doc is deleted and the switch is off.
+
+        The parent doc was the switch on the fanout; deleting the doc without
+        removing the marker refuses to load the registry, and removing the
+        marker without deleting the doc leaves a stale disabled doc behind.
+        Both halves must move together.
+        """
+        parent_doc = os.path.join(HERE, 'bugs',
+                                  'gate-bootstrap-stage2-dumps.md')  # deleted
+        self.assertFalse(os.path.exists(parent_doc),
+                         'the parent gate doc must be deleted once fixed')
+        fanout = _fanout()
+        self.assertFalse(suite.is_disabled(fanout),
+                         '%s must not carry a disabled marker' % FANOUT)
 
     def test_fire_main_py_dumps_through_the_reference_path(self):
         """The item's input is sound: the reference dump writes all four artifacts.

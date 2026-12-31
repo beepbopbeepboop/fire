@@ -3285,9 +3285,10 @@ test('coro-nested-capture', [PY, 'test_coro_nested_async_capture.py'], cache=Tru
 # Two pure-Python pins the estate check reported as run by nothing (bug:
 # SUITE_estate_two_test_files_unregistered). Neither compiles anything.
 # This is the fanout's REGISTERED pin, so it carries what the gate must notice:
-# the fanout is disabled under its parent doc (not by a disabled producer any
-# more — 54a69ed1c lifted that marker), and the per-item docs filed by the
-# c0182fd365 cascade stay deleted. It also runs `fire.py --dump fire_main.py`
+# the parent doc and the fanout's `disabled=` marker were removed 2026-12-31
+# after the compiled fire.py/myinterpreter.py dumps were fixed (not by a
+# disabled producer any more — 54a69ed1c lifted that marker), and the per-item
+# docs filed by the c0182fd365 cascade stay deleted. It also runs `fire.py --dump fire_main.py`
 # (the job measured 1.7 s at 0.2 GB end to end, 0.7 s on a cache replay) so a
 # per-file dump regression is a red in `check` rather than another per-item
 # gate doc; `**/*.py` is that dump's input closure (the reference path imports
@@ -3679,8 +3680,7 @@ fanout('bootstrap-stage2-dumps',
               'does not run — see CODEGEN_bootstrap_resource_blowup for that one',
        deps=['bootstrap-stage2-cc'], reject=SELFHOST_DUMP_REJECT,
        items_are_files=True,
-       desc='stage2: the compiled binary dumps every source',
-     disabled='bugs/gate-bootstrap-stage2-dumps.md')
+       desc='stage2: the compiled binary dumps every source')
 # Same ordering constraint as stage1's: the per-file loop writes fire.ci into
 # stage2/ from a single-module dump, so the closure dump has to go last or
 # `verify` compares a full closure against a skeleton.

@@ -226,7 +226,7 @@ the gate doc Status); (3) fix each locus with pins; (4) per fix batch:
 stage1 redump + `make stage2/mojo` relink, then stage2-dumps items;
 (5) Done-when `python3 tools/suite.py bootstrap-stage3-dumps` — on
 green, remove stage2-dumps `disabled=`, delete
-`bugs/gate-bootstrap-stage2-dumps.md` (it stays at that path until
+`the deleted stage2-dumps gate doc` (it stays at that path until
 then; not moved by this park), sync censuses, run the ratchet.
 
 ## Status 2026-12-13 round 3 (a20n80, branch work/a20n80-gate-red-recover-land-2026-11: reference measurements + pins landed; stage2 locus not yet isolated — admission)
@@ -332,7 +332,7 @@ Exact integrator steps, in order:
    (`object is not an iterator`) by def-prefix dumps on the rebuilt
    stage2, fix each locus the same way, per-fix-batch redump+relink,
    and finally the Done-when command. On green: remove stage2-dumps
-   `disabled=`, delete `bugs/gate-bootstrap-stage2-dumps.md`, sync
+   `disabled=`, delete `the deleted stage2-dumps gate doc`, sync
    censuses, run the ratchet.
 
 Verified this round: the 3 new pins PASS (compiled vs CPython,
