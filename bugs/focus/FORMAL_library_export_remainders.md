@@ -92,12 +92,10 @@ instantiation list). Next step: write those rows from source in
 `back_edges.manifest`, starting with struct methods, and collect the demands a
 back edge states before the module on the stack is compiled.
 
-## 6. Printing a struct that writes its own text, in a library
+## 6. Text of a struct that writes its own, beyond `print`
 
-A program's own `print(x)` is spelled as `write_to`'s writes
-(`formal/writable_print.py`, `test_formal_writable_print.py`) when the method
-does nothing with its writer but `write` / `write_string`. A library's prints,
-an imported struct's `write_to`, and `String(x)` / `str(x)` are refused as
-before. Next step: run the rewrite on a library's sources before
-`monomorph.without_undemanded_originals` removes `write_to`
-(`bugs/focus/step-22-verdicts-c.md` row 29).
+Status 2026-12-31. `print(x)` of a struct whose `write_to` does nothing with
+its writer but `write` / `write_string` is lowered in a program, in a library,
+and for an imported struct (`formal/writable_print.py`,
+`test_formal_writable_print.py`). Left: `String(x)` / `str(x)`, and a
+`write_to` that hands its writer to anything else (`FormatStruct(writer, …)`).

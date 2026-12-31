@@ -50,11 +50,39 @@ def main():
 OUT = 'One 5 5\nBox(One 5 big) | One 5!\nOne 9\n'
 
 
+LIBRARY = '''struct P(Writable):
+    var a: Int
+    var b: Int
+
+    def __init__(out self, a: Int, b: Int):
+        self.a = a
+        self.b = b
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("P(", self.a, ", ", self.b, ")")
+
+
+def show():
+    var p = P(1, 2)
+    print(p)
+'''
+
+IMPORTER = '''from wlib import P, show
+
+
+def main():
+    show()
+    var p = P(3, 4)
+    print("got", p)
+'''
+
+
 class WritablePrint(unittest.TestCase):
-    def check(self, backend):
+    def check(self, backend, files=(('m.mojo', SOURCE),), expected=OUT):
         with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, 'm.mojo'), 'w') as f:
-                f.write(SOURCE)
+            for name, text in files:
+                with open(os.path.join(d, name), 'w') as f:
+                    f.write(text)
             r = subprocess.run(
                 [sys.executable, os.path.join(ROOT, 'fire.py'), 'build',
                  '--formal', '--no-prove', '--backend=' + backend, 'm.mojo',
@@ -66,13 +94,22 @@ class WritablePrint(unittest.TestCase):
                 argv = ['arch', '-x86_64', *argv]
             run = subprocess.run(argv, capture_output=True, text=True,
                                  timeout=60)
-            self.assertEqual(run.stdout, OUT)
+            self.assertEqual(run.stdout, expected)
 
     def test_arm64(self):
         self.check('arm64')
 
     def test_x86_64(self):
         self.check('x86_64')
+
+    #: A library's own print, and a program's print of an imported struct.
+    ACROSS = (('wlib.mojo', LIBRARY), ('m.mojo', IMPORTER))
+
+    def test_across_modules_arm64(self):
+        self.check('arm64', self.ACROSS, 'P(1, 2)\ngot P(3, 4)\n')
+
+    def test_across_modules_x86_64(self):
+        self.check('x86_64', self.ACROSS, 'P(1, 2)\ngot P(3, 4)\n')
 
 
 if __name__ == '__main__':

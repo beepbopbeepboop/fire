@@ -2796,6 +2796,10 @@ def compile_formal(source_path: str, output: str = None,
     imported_structs = _imported_structs(source_path, stmts, arch, linked)
     if fmt_wants_macho(arch):
         rewrite_imported_calls(source_path, stmts)
+    # …and the prints of an imported struct, whose declaration is only in hand
+    # now.
+    if str(source_path or "").endswith(".mojo"):
+        WP.lower(stmts, imported_structs)
     # …and the FREE functions this file imports, which are the same evidence one
     # module out: a callee's declared `-> T`. `_imported_structs` already brings
     # the imported STRUCT declarations, so a `var r = make(7)` whose `make` is
@@ -12414,7 +12418,17 @@ def _check_frame_escapes(fn, holders, by_name, param0, owners=None,
             sub, structs_by_name, callee_defs)
     }
 
+    # The construction a `raise` of an exception class this image cannot build
+    # spells: its arguments are evaluated and nothing reads them, so a frame
+    # handed to it goes nowhere.
+    raised_calls = {
+        id(st.value) for st in M.iter_nodes(fn.body)
+        if isinstance(st, F.RaiseStmt)
+        and M.raise_class_name(st.value, structs_by_name) is not None}
+
     for node in M.iter_nodes(fn.body):
+        if id(node) in raised_calls:
+            continue
         if isinstance(node, F.ReturnStmt) and node.value is not None:
             # This used to exempt a RECEIVER WRITE-BACK that did not rebind the
             # receiver, because `_return_the_receiver` appended

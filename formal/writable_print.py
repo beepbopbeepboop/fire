@@ -267,10 +267,16 @@ class _Unit:
         return printed
 
 
-def lower(stmts) -> None:
-    """Respell, in `stmts`, the prints of structs that write their own text."""
+def lower(stmts, extra_structs=()) -> None:
+    """Respell, in `stmts`, the prints of structs that write their own text.
+
+    `extra_structs` are declarations this unit imports: their printers are
+    compiled here from the `write_to` the declaration carries. A second call
+    over one list adds only what the first did not."""
     structs = [s for s in stmts if isinstance(s, F.StructDef)]
-    unit = _Unit(structs)
+    local = {s.name for s in structs}
+    imported = [s for s in extra_structs or () if s.name not in local]
+    unit = _Unit(structs + imported)
     if not unit.writable:
         return
     prints = any(
@@ -279,7 +285,9 @@ def lower(stmts) -> None:
         for n in _nodes(stmts))
     if not prints:
         return
-    added = [unit.function_for(name) for name in unit.writable]
+    have = {s.name for s in stmts if isinstance(s, F.FunctionDef)}
+    added = [unit.function_for(name) for name in unit.writable
+             if PRINTED + name not in have]
     for fn in [s for s in stmts if isinstance(s, F.FunctionDef)]:
         unit.rewrite(fn, "")
     for st in structs:
