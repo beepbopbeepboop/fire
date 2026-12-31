@@ -48,6 +48,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+import perpart  # noqa: E402
 import selfhost_probe  # noqa: E402
 
 CASES = os.path.join(HERE, 'ratchet_cases')
@@ -218,18 +219,11 @@ def dump(argv, src, work):
         if os.path.exists(stale):
             os.unlink(stale)
     env = dict(os.environ, MOJO_HOME=ROOT, PYTHONPATH=ROOT)
-    # memcap does the timing: it kills the whole tree, while a timeout here would
-    # kill only memcap and leave the compiler running.
-    minutes = selfhost_probe.MAX_SECONDS / 60
-    try:
-        # Each compile has its own ceiling: one oversized module is one FAILED
-        # line, not the end of the run.
-        rc = subprocess.run([sys.executable, os.path.join(HERE, 'memcap.py'), '--limit-gb',
-                             str(DUMP_LIMIT_GB), '--time-limit-min', str(minutes),
-                             '--', *argv, '--dump', src],
-                            cwd=work, env=env, capture_output=True,
-                            timeout=selfhost_probe.MAX_SECONDS + 300)
-    except subprocess.TimeoutExpired:
+    # Each compile has its own reservation and ceiling: one oversized module is
+    # one FAILED line, not the end of the run.
+    rc = perpart.run([*argv, '--dump', src], 'dump ' + os.path.relpath(src, ROOT),
+                     DUMP_LIMIT_GB, selfhost_probe.MAX_SECONDS / 60, cwd=work, env=env)
+    if rc.returncode == 124:          # memcap's "ran past its time limit"
         return 'timeout', None, ''
     if rc.returncode != 0:
         # Kept: a failure that does not reproduce leaves nothing else to read.
