@@ -3642,18 +3642,26 @@ def _lower_type_new(gen, node, args=None, meta=None):
     name_n, bases_n, ns_n = node.args if args is None else args
     # Python evaluates the arguments left to right; a call-result namespace can have effects.
     nt, nv = gen.lower_expr(name_n)
-    nm = nv if gimple_ctypes.TypeLattice.is_cstr(nt) else gen._cast('char *', gen._to_int64(nt, nv))
+    # A str word may be a box, and the class table keeps the pointer: take an
+    # owned copy of its text.
+    nm = nv if gimple_ctypes.TypeLattice.is_cstr(nt) else gen._call_expr(
+        'char *', 'mojo_str_word_fresh', [('int64_t', gen._to_int64(nt, nv))])
     literal_bases = isinstance(bases_n, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr))
     bases_list = None
+    bases_word = None
     if not literal_bases:
         # COMPUTED bases (`EnumType.__new__` passes a variable): a list of class words, walked
         # at run time. Anything that is not a list-typed variable/attribute is refused.
         if not isinstance(bases_n, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr)):
             return None
         bst, bsv = gen.lower_expr(bases_n)
-        if not gimple_ctypes.TypeLattice.is_list(bst):
+        if gimple_ctypes.TypeLattice.is_list(bst):
+            bases_list = bsv
+        elif bst == 'int64_t':
+            # a word of unknown kind (a parameter): checked at run time
+            bases_word = bsv
+        else:
             return None
-        bases_list = bsv
     keys = []
     if isinstance(ns_n, gimple_ctypes.DictExpr):
         for k, _v in ns_n.pairs:
@@ -3694,6 +3702,8 @@ def _lower_type_new(gen, node, args=None, meta=None):
     cls = gen._call_expr('int64_t', 'mojo_type_new', [('char *', nm)])
     if bases_list is not None:
         gen._void_call('mojo_type_add_bases_from_list', [('int64_t', cls), ('MojoList *', bases_list)])
+    elif bases_word is not None:
+        gen._void_call('mojo_type_add_bases_word', [('int64_t', cls), ('int64_t', bases_word)])
     elif literal_bases:
         # A `type` base makes this class a metaclass (`Meta = type('Meta',
         # (type,), {...})`): the base itself is skipped below as the implicit

@@ -34229,6 +34229,15 @@ void mojo_type_add_bases_from_list(int64_t cls, MojoList *bases)
     int64_t n = mojo_list_len(bases);
     for (int64_t i = 0; i < n; i++) mojo_type_add_base(cls, mojo_list_get_int(bases, i));
 }
+/* `type(name, bases, ns)` where `bases` is a word of compile-time-unknown
+ * kind (a parameter holding a tuple): a tuple or list of class words, else
+ * CPython's TypeError. */
+void mojo_type_add_bases_word(int64_t cls, int64_t bases)
+{
+    if (!mojo_is_registered_list(bases))
+        mojo_raise_type_error("type.__new__() argument 2 must be tuple");
+    mojo_type_add_bases_from_list(cls, (MojoList *)(intptr_t)bases);
+}
 /* `type(name, bases, ns)` with a COMPUTED namespace: every string-keyed entry of the dict `ns`
  * becomes a class attribute, in insertion order. A float slot (kind 1) travels as a tagged box
  * so `Foo.x` reads it back as a float; every other kind's word is the value. */

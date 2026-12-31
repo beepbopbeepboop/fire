@@ -363,6 +363,33 @@ def main():
 main()
 '''
 
+# `type(name, bases, {})` where the name and the bases tuple arrive as
+# parameters (email.headerregistry's `_reconstruct_header`).
+RUNTIME_CLASS_FROM_PARAMS = '''
+class Base:
+    def hi(self):
+        return 'base'
+
+class Mix:
+    def yo(self):
+        return 'mix'
+
+def rec(name, bases):
+    return type(name, bases, {})
+
+def main():
+    c = rec('_M', (Mix, Base))
+    print(c.__name__)
+    o = c()
+    print(o.hi(), o.yo())
+    try:
+        rec('x', 5)
+    except TypeError:
+        print('TypeError')
+
+main()
+'''
+
 PROGRAMS = [
     ('subclass-retypes-an-inherited-word-field', SUBCLASS_RETYPES_AN_INHERITED_WORD_FIELD),
     ('coroutine-keyword-hole-takes-its-default', COROUTINE_KEYWORD_HOLE),
@@ -375,6 +402,7 @@ PROGRAMS = [
     ('property-generator', PROPERTY_GENERATOR),
     ('operator-keys', OPERATOR_KEYS),
     ('omitted-default-yield', OMITTED_DEFAULT_YIELD),
+    ('runtime-class-from-params', RUNTIME_CLASS_FROM_PARAMS),
     ('str-or-container-return', STR_OR_CONTAINER_RETURN),
     ('argparse-objects', ARGPARSE_OBJECTS),
     ('dict-view-and-percent', DICT_VIEW_AND_PERCENT),
@@ -407,7 +435,7 @@ def run_one(name: str, source: str) -> bool:
 # `email.message` needs a box-keeping local copied into a `MojoBytes *` name
 # (`bpayload = payload`), a subclass field that stays the word its base holds
 # (`MIMEPart._payload`), and the spread arm above.
-HOST_MODULES = ['email.message', 'email._header_value_parser']
+HOST_MODULES = ['email.message', 'email._header_value_parser', 'email.headerregistry']
 
 GIMPLE_COMPILE = r'''
 import os, subprocess, sys, sysconfig, tempfile

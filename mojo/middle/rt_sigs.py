@@ -1385,6 +1385,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_type': ['int', 'int'],
     'mojo_type_add_base': ['void', 'int64_t', 'int64_t'],
     'mojo_type_add_bases_from_list': ['void', 'int64_t', 'MojoList *'],
+    'mojo_type_add_bases_word': ['void', 'int64_t', 'int64_t'],
     'mojo_type_fill_from_dict': ['void', 'int64_t', 'MojoDict *'],
     'mojo_type_new': ['int64_t', 'char *'],
     'mojo_type_of': ['int64_t', 'int64_t'],
