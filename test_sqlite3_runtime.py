@@ -31,12 +31,20 @@ Three things, in increasing order of how much they would hurt if they broke:
    first attempt at this fix did exactly that and appeared to do nothing.
 
 3. **The programs build, LINK and RUN.** "It builds" is not "it works":
-   `test_sqlite3_simple.mojo` used to call `mojo_print(n)` with an `int64` row
-   count, and `mojo_print` is the raw runtime sink declared
+   `gimple_test_sqlite3_simple.mojo` used to call `mojo_print(n)` with an
+   `int64` row count, and `mojo_print` is the raw runtime sink declared
    `void mojo_print(char *str)` -- so it dereferenced an integer as a pointer
    and segfaulted. That was found only because the link got fixed far enough to
    run the program. Everything below therefore RUNS the artifact and compares
    stdout.
+
+The five programs under `test_fixtures/opt_runtime/` are the GIMPLE runtime
+API (`mojo_sqlite3_*`) fixtures, kept off the repository root on purpose: the
+root `test_sqlite3*.mojo` files are inputs to the formal sweep and were
+rewritten to the formal host module `formal/hostmods/sqlite3.mojo`
+(`import sqlite3; sqlite3.sqlite3_open(...)`), which on this path lowers to a
+module-marker raise because `sqlite3` has no Mojo source. A separate set per
+backend is what keeps either lane's API from hijacking the other's test.
 
 And the negative half, which is the half that is easy to get wrong: a program
 that never mentions sqlite must not link libsqlite3. A probe that matches too
@@ -48,8 +56,10 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, 'tools'))
 
 import build_config
+import gen_rt_sigs
 import gimple_codegen
 
 RESULTS = []
@@ -61,9 +71,14 @@ RESULTS = []
 # of thing that would have looked like a registry bug.
 WORK = os.path.join(HERE, 'build', 'opt_runtime')
 
-_SQLITE_SOURCES = ('test_sqlite3.mojo', 'test_sqlite3_simple.mojo',
-                   'test_sqlite3_min.mojo', 'test_sqlite3_len.mojo',
-                   'test_sqlite3_query.mojo')
+# GIMPLE-owned fixtures, not the root test_sqlite3*.mojo files that the formal
+# sweep uses. See the module docstring for why they are separate.
+FIXTURES = os.path.join(HERE, 'test_fixtures', 'opt_runtime')
+_SQLITE_SOURCES = ('gimple_test_sqlite3.mojo',
+                   'gimple_test_sqlite3_simple.mojo',
+                   'gimple_test_sqlite3_min.mojo',
+                   'gimple_test_sqlite3_len.mojo',
+                   'gimple_test_sqlite3_query.mojo')
 
 
 def check(ok, what, detail=''):
@@ -272,13 +287,16 @@ def test_probe_ignores_the_runtime_signature_table():
     # The premise of the check below, asserted rather than assumed: a fixture
     # that stopped carrying these names would make the probe check pass
     # vacuously. Every unit's every declared symbol must be in the C text.
-    # `metal` is the one unit NOT in this table — its entry points are
-    # declared in runtime/fire_metal.h and reached from the kernel-dispatch
-    # path, and `rt_sigs.py` (like `GimpleGen._KNOWN_SIGS`) has no
-    # `mojo_metal_*` row. Filtering rather than naming the four keeps a
-    # future unit honest: a new unit without rows here fails, instead of
-    # quietly narrowing the fixture's premise.
-    table_units = [u for u in build_config.optional_unit_names() if u != 'metal']
+    # Which units are in the table is DERIVED from the generator's own header
+    # list (`tools/gen_rt_sigs.py::HEADERS`, the prelude every emitted module
+    # includes). A unit whose header is not in that prelude -- `metal`, and
+    # `cuda` since 72b632414 -- is reached from the GPU dispatch path, and has
+    # no rows in `rt_sigs.py`. Naming the units here by hand is what let this
+    # check go stale when cuda was added; a new unit with a prelude header is
+    # checked automatically.
+    table_units = [u for u in build_config.optional_unit_names()
+                   if os.path.basename(build_config.optional_unit_header(u))
+                   in gen_rt_sigs.HEADERS]
     for unit in table_units:
         missing = [s for s in build_config.optional_unit_symbols(unit)
                    if s not in gen]
@@ -295,11 +313,17 @@ def test_probe_ignores_the_runtime_signature_table():
 # 3. End to end: build, link, RUN
 # ---------------------------------------------------------------------------
 
+def _fixture(name):
+    """Absolute path of a GIMPLE-owned optional-runtime fixture."""
+    return os.path.join(FIXTURES, name)
+
+
 def _build_and_run(src_name, pipeline):
     """Build one .mojo through `pipeline` and return (rc, stdout)."""
     os.makedirs(WORK, exist_ok=True)
-    src = os.path.join(HERE, src_name)
-    out = os.path.join(WORK, f'{pipeline}_{os.path.splitext(src_name)[0]}')
+    src = _fixture(src_name)
+    base = os.path.splitext(os.path.basename(src_name))[0]
+    out = os.path.join(WORK, f'{pipeline}_{base}')
     if pipeline == 'link':
         r = _run([sys.executable, os.path.join(HERE, 'fire.py'), 'build',
                   '-o', out, src], cwd=HERE)
@@ -318,21 +342,44 @@ def _build_and_run(src_name, pipeline):
     return p.returncode, p.stdout
 
 
+def test_fixtures_are_the_gimple_runtime_programs():
+    """The programs built below must call the C runtime, not a module marker.
+
+    Regression for the gate red at 6c7a854115: the root `test_sqlite3*.mojo`
+    files were rewritten by the formal lane to `import sqlite3;
+    sqlite3.sqlite3_open(...)` (formal/hostmods/sqlite3.mojo).  On the GIMPLE
+    path `sqlite3` has no Mojo source, so every call lowered to
+    `mojo_module_not_compiled` and the five programs exited 1 without linking
+    libsqlite3.  The GIMPLE fixtures live under test_fixtures/opt_runtime/ and
+    must keep calling the `mojo_sqlite3_*` C runtime API; reading them here
+    catches a shared-fixture swap before paying for ten builds.
+    """
+    for name in _SQLITE_SOURCES:
+        path = _fixture(name)
+        if not check(os.path.isfile(path), f'{name}: GIMPLE fixture exists'):
+            continue
+        with open(path) as f:
+            text = f.read()
+        check('mojo_sqlite3_' in text and 'import sqlite3' not in text,
+              f'{name}: calls the mojo_sqlite3_* runtime API',
+              'rewritten to a module API (formal Phase 17)?')
+
+
 def test_programs_build_link_and_run():
-    """Both pipelines, every test_sqlite3*.mojo, and the OUTPUT compared.
+    """Both pipelines, every GIMPLE sqlite fixture, and the OUTPUT compared.
 
     The expected outputs are written out rather than recomputed, so this cannot
     agree with a broken build by construction."""
     expect = {
-        'test_sqlite3.mojo':
+        'gimple_test_sqlite3.mojo':
             'rows:\n1\nhello\n2\nworld\n',
-        'test_sqlite3_simple.mojo': '3\n',
-        'test_sqlite3_len.mojo': '2\n',
+        'gimple_test_sqlite3_simple.mojo': '3\n',
+        'gimple_test_sqlite3_len.mojo': '2\n',
         # These two print nothing at all -- not even a blank line. Written out
         # as empty strings rather than assumed, because a program that segfaults
         # before its first print also produces empty output.
-        'test_sqlite3_min.mojo': '',
-        'test_sqlite3_query.mojo': '',
+        'gimple_test_sqlite3_min.mojo': '',
+        'gimple_test_sqlite3_query.mojo': '',
     }
     for pipeline in ('link', 'fallback'):
         for name in _SQLITE_SOURCES:
@@ -383,7 +430,7 @@ def test_sqlite_program_does_link_sqlite():
     os.makedirs(WORK, exist_ok=True)
     out = os.path.join(WORK, 'withsqlite')
     r = _run([sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', out,
-              os.path.join(HERE, 'test_sqlite3.mojo')], cwd=HERE)
+              _fixture('gimple_test_sqlite3.mojo')], cwd=HERE)
     if not check(r.returncode == 0, 'the sqlite program builds', r.stderr[-300:]):
         return
     deps = _otool_deps(out)
@@ -418,6 +465,7 @@ def main():
     test_probe_distinguishes_calls_from_mentions()
     test_this_job_compiles_no_import_closure()
     test_probe_ignores_the_runtime_signature_table()
+    test_fixtures_are_the_gimple_runtime_programs()
     test_programs_build_link_and_run()
     test_a_program_without_sqlite_does_not_link_it()
     test_sqlite_program_does_link_sqlite()

@@ -3541,8 +3541,7 @@ test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'],
      # cap, not a day.
      deps=['preflight'], timeout=1200,
      desc='optional-unit link mechanism: derivation, probe, and every '
-          'test_sqlite3*.mojo built+linked+RUN on both pipelines',
-     disabled='bugs/gate-sqliteruntime.md')
+          'GIMPLE test_sqlite3*.mojo fixture built+linked+RUN on both pipelines')
 
 # `mem='tiny'` (4 GB), down from `program` (55), and the aggregate is what the
 # ceiling is still for: the per-file gcc here is small (a snippet-sized
