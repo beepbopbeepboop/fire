@@ -301,6 +301,44 @@ def main():
 main()
 '''
 
+# Objects made inside a dylib member print through their own `__repr__`
+# (they printed their address), str values they hold are quoted, and a field
+# name the member also uses (`items`) still reads the program's list.
+ARGPARSE_OBJECTS = '''
+import argparse
+
+def main():
+    p = argparse.ArgumentParser(prog='x')
+    p.add_argument('--items', nargs='*')
+    p.add_argument('pos', nargs='+')
+    ns = p.parse_args(['u', 'v', '--items', 'a', 'b'])
+    print(ns.items)
+    print(ns)
+
+main()
+'''
+
+# `obj.__dict__` lists `setattr` attributes as `vars(obj)` does, and a
+# template with two conversions spreads a tuple held in a word of unknown kind.
+DICT_VIEW_AND_PERCENT = '''
+class O:
+    pass
+
+def pick(x):
+    return x
+
+def main():
+    o = O()
+    setattr(o, 'k', 1)
+    o.z = 2
+    print(sorted(o.__dict__))
+    print(sorted(vars(o)))
+    print('%d/%d' % pick((3, 4)))
+    print('%s and %s' % pick(('a', 'b')))
+
+main()
+'''
+
 PROGRAMS = [
     ('subclass-retypes-an-inherited-word-field', SUBCLASS_RETYPES_AN_INHERITED_WORD_FIELD),
     ('coroutine-keyword-hole-takes-its-default', COROUTINE_KEYWORD_HOLE),
@@ -313,6 +351,8 @@ PROGRAMS = [
     ('property-generator', PROPERTY_GENERATOR),
     ('operator-keys', OPERATOR_KEYS),
     ('omitted-default-yield', OMITTED_DEFAULT_YIELD),
+    ('argparse-objects', ARGPARSE_OBJECTS),
+    ('dict-view-and-percent', DICT_VIEW_AND_PERCENT),
 ]
 
 

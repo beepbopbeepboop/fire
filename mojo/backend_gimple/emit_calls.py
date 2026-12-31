@@ -9607,11 +9607,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         at, av = gen.lower_expr(node.args[0])
         gen._asdict_dispatch_needed.add(1)
         vp = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
-        _vars = gen._call_expr(
-            'MojoDict *', '_mojo_dispatch_asdict', [('void *', vp)])
-        # ... plus what `setattr` added beyond the declared fields.
-        return 'MojoDict *', gen._call_expr(
-            'MojoDict *', 'mojo_vars_add_dynattrs', [('MojoDict *', _vars), ('void *', vp)])
+        return 'MojoDict *', ginf.instance_dict(gen, 'void *', vp)
     if fname_raw == 'getattr' and len(node.args) >= 2:
         return _lc_getattr(gen, node)
     # The 3-argument `type(name, bases, namespace)` builds a NEW class at run

@@ -19448,7 +19448,15 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
          * one ownership rule is worth more than two saved allocations. */
         _s = mojo_repr_slot_kind(_k, mojo_list_get_int(l, _i));
         if (!_s) _s = mojo_type_word_repr(mojo_list_get_int(l, _i));
-        if (!_s) _s = mojo_repr_int(mojo_list_get_int(l, _i));
+        if (!_s) {
+            /* A str stored through an int slot (a list another translation
+             * unit built from values it could not type): quoted, not its
+             * address. The same sound membership test the generated element
+             * walker asks. */
+            int64_t _w = mojo_list_get_int(l, _i);
+            _s = (_w > 0x7fffffffLL && !mojo_is_boxed(_w) && mojo_boxed_is_str(_w))
+                 ? mojo_repr_str((char *)(intptr_t)_w) : mojo_repr_int(_w);
+        }
         _buf = mojo_str_cat_free(_buf, _s);
         free(_s);
     }
@@ -27864,6 +27872,14 @@ char *mojo_cstr_or_int_str(int64_t v) {
     /* A lazy range: `range(start, stop[, step])`, never the decimal of its
      * address. A fresh heap string, released by the fallthrough below. */
     if (mojo_is_lazy_range(v)) return mojo_range_repr((void *)(intptr_t)v);
+    /* A struct instance in a word whose type this unit does not know (an
+     * object made in another translation unit, the stdlib dylib's
+     * `ArgumentParser`): the unit that owns the type answers through its
+     * `__str__` / `__repr__`, instead of the decimal of its address. */
+    if (_mojo_is_struct_word(v)) {
+        char *s = mojo_str_struct_word(v);
+        if (s) return s;
+    }
     return _int_str_transient(v);
 }
 
@@ -27921,6 +27937,8 @@ char *mojo_dict_key_word(int64_t w)
         return _int_str_transient(w);
     /* A bare bytes key: content bytes (keykind-1 spelling), not repr text. */
     if (mojo_is_registered_bytes(w)) return mojo_bytes_cstr_key((MojoBytes *)(intptr_t)w);
+    /* An object keys by identity, never by the text its `__str__` prints. */
+    if (_mojo_is_struct_word(w)) return _int_str_transient(w);
     return mojo_cstr_or_int_str(w);
 }
 
