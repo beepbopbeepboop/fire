@@ -2253,28 +2253,6 @@ def _scoped_node_walks(stmts):
             yield None, list(M.iter_nodes(st)), False
 
 
-def _open_parameter_names(fn) -> tuple:
-    """`(all, values)`: the bracket parameters of the function `fn` — what a
-    bracket inside it spells with one of them is bound only when `fn` is
-    instantiated — and those of them that stand for a number or a flag."""
-    if not isinstance(fn, F.FunctionDef):
-        return set(), set()
-    from formal import template_overloads as TO   # lazy — cycle
-    annotations = getattr(fn, "comptime_param_annotations", None) or {}
-    kinds = {str(n).lstrip("*"): TO._VALUE_BOUNDS.get(str(annotations.get(n, "")))
-             for n in getattr(fn, "comptime_params", None) or ()}
-    # Not a string parameter: a callee over one is compiled with the string it
-    # was instantiated with, and left uninstantiated compares a word.
-    return ({n for n, k in kinds.items() if k != "str"},
-            {n for n, k in kinds.items() if k not in (None, "str")})
-
-
-def _names_one_of(func, names) -> bool:
-    """Whether a bracket argument of the callee `func` is one of `names`."""
-    return any(isinstance(e, F.IdentExpr) and e.name in names
-               for e in bracket_items(func))
-
-
 def _bracketed_calls_pair(consumer_src: str) -> tuple:
     """`(type-arg map, permissive map, bare-inferred map)` for
     `consumer_src`, derived once.  The third map is the bare-INFERRED subset
@@ -2318,31 +2296,18 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
         permissive: dict = {}
         bare_inferred: dict = {}
         tnames = set(demandable_template_names(consumer_src))    # once, not per call node
-        declared = [st.name for st in stmts
-                    if isinstance(st, (F.FunctionDef, F.StructDef))]
-        sole = {n for n in declared if declared.count(n) == 1}
         for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
             values = facts.scope_values(enclosing, in_fn)
             # The display-scope guard (round 9, W2-d): a display element
             # naming this scope's own template parameter is not a
             # closed spelling — see `_display_element_text`.
             display_scope = facts.display_scope(enclosing)
-            open_names, open_values = _open_parameter_names(enclosing)
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
                 base = _callee_base(node)
                 if base is not None:
                     base = defining.get(base, base)
-                    if _names_one_of(node.func, open_values) or (
-                            base not in sole
-                            and _names_one_of(node.func, open_names)):
-                        # `g[n]()` inside `f[n: Int]` states no
-                        # instantiation: a number is not yet there. Nor does
-                        # `g[T]()` with `g` imported or overloaded, where `T`
-                        # names no type to choose a template by; a `g` this
-                        # module declares once needs no choice.
-                        continue
                     loose = _bracket_all_args(node.func, values,
                                               display_scope)
                     if loose:
@@ -4694,7 +4659,7 @@ def _bracket_type_args(sub, values=(), display_scope=()) -> list:
     literals at all.
     """
     items = bracket_items(sub)
-    spelled = [_scoped_arg_text(i, values, display_scope) for i in items]
+    spelled = [type_arg_text(i, values, display_scope) for i in items]
     if not spelled or any(s == "" for s in spelled):
         return []
     return spelled
@@ -4728,17 +4693,6 @@ def _value_literal_arg_text(expr) -> str:
     return ""
 
 
-def _scoped_arg_text(item, values, display_scope) -> str:
-    """`type_arg_text`, with a name the reading scope gives a closed spelling
-    (`comptime k = 3`) spelled by it: the instantiation is compiled where
-    `k` does not exist."""
-    # A template parameter has no spelling here ("") and keeps its own name.
-    if isinstance(item, F.IdentExpr) and item.name in display_scope \
-            and display_scope[item.name]:
-        return display_scope[item.name]
-    return type_arg_text(item, values, display_scope)
-
-
 def _bracket_all_args(sub, values=(), display_scope=()) -> list:
     """Like `_bracket_type_args`, but a bare literal is a spelling too.
 
@@ -4759,7 +4713,7 @@ def _bracket_all_args(sub, values=(), display_scope=()) -> list:
     """
     out = []
     for item in bracket_items(sub):
-        text = _scoped_arg_text(item, values, display_scope) \
+        text = type_arg_text(item, values, display_scope) \
             or _display_element_text(item, values, display_scope)
         if not text:
             return []

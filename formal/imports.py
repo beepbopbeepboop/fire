@@ -39,7 +39,6 @@ import fire_compiler as F
 
 from formal import model as _model
 from formal import back_edges as BE
-from formal import writable_print as WP
 from formal import module_variables
 from formal import true_division
 from formal.named_results import lower_named_results
@@ -6962,12 +6961,6 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                       for p in _sources}
             _lists[source_path] = MM.without_template_bodies(
                 _lists[source_path], module_source_text(source_path))
-            # A `write_to` is a template nothing calls by name, so the prints
-            # that reach it are respelled before the next step drops it.
-            for _p, _list in _lists.items():
-                if _p.endswith(".mojo"):
-                    WP.lower(_list)
-                    _rewritten[_p] = _list
             _rewritten.update(MM.without_undemanded_originals(
                 _lists,
                 # An instantiation IS the demand for it, even when a

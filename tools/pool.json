@@ -109,7 +109,7 @@
     {
       "name": "opencode-paid",
       "model": "opencode-go/deepseek-v4.1-flash",
-      "count": 3,
+      "count": 1,
       "kind": "opencode",
       "recover_hours": 2.5,
       "long_recover_days": 15,

@@ -1208,53 +1208,6 @@ CASES = [
      "def main(n):\n"
      "    print(loop_exits())\n"
      "    return 0\n", 0),
-    # Mojo's `Error` is the prelude's: a unit that imports nothing has no
-    # declaration of it, and raising one needs none.
-    ("a_raise_of_error_leaves_with_status_1",
-     "def bad(s: String) raises:\n"
-     "    raise Error(\"no: \", s)\n"
-     "\n"
-     "def main(n) raises:\n"
-     "    print(1)\n"
-     "    bad(\"x\")\n"
-     "    print(2)\n"
-     "    return 0\n",
-     "def bad(s):\n"
-     "    raise Exception(\"no: \", s)\n"
-     "\n"
-     "def main(n):\n"
-     "    print(1)\n"
-     "    bad(\"x\")\n"
-     "    print(2)\n"
-     "    return 0\n", 0),
-    # …and a struct handed to the message goes nowhere, so it is no escape.
-    ("a_raise_handed_a_struct_leaves_with_status_1",
-     "struct S:\n"
-     "    var a: Int\n"
-     "    var b: Int\n"
-     "    def __init__(out self):\n"
-     "        self.a = 1\n"
-     "        self.b = 2\n"
-     "\n"
-     "def bad(n) raises:\n"
-     "    var s = S()\n"
-     "    if n > 0:\n"
-     "        raise Error(\"x \", s)\n"
-     "\n"
-     "def main(n) raises:\n"
-     "    print(1)\n"
-     "    bad(n)\n"
-     "    print(2)\n"
-     "    return 0\n",
-     "def bad(n):\n"
-     "    if n > 0:\n"
-     "        raise Exception(\"x\")\n"
-     "\n"
-     "def main(n):\n"
-     "    print(1)\n"
-     "    bad(n)\n"
-     "    print(2)\n"
-     "    return 0\n", 0),
 ]
 
 # ── the REFUSED table ───────────────────────────────────────────────────────

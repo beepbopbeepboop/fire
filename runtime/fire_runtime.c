@@ -6397,7 +6397,6 @@ typedef struct MojoGenSig {
     const int64_t *defaults;
     const unsigned char *has_default;
     const unsigned char *is_double;   /* per parameter: 1 = a double (travels in a float register) */
-    int star1, kwstar1;        /* 1 + the index of `*args` / `**kwargs`; 0 = none */
 } MojoGenSig;
 static MojoGenSig **_gsig_tab = 0; static size_t _gsig_cap = 0, _gsig_n = 0;
 static void **_ghnd_key = 0; static MojoGenSig **_ghnd_val = 0; static size_t _ghnd_cap = 0, _ghnd_n = 0;
@@ -6420,7 +6419,6 @@ void mojo_gen_sig_register(void *start, void *resume, void *value, void *destroy
     g->start = start; g->resume = resume; g->value = value; g->destroy = destroy;
     g->vkind = vkind; g->np = np; g->names = names; g->first_kwonly = first_kwonly;
     g->defaults = defaults; g->has_default = has_default; g->is_double = is_double;
-    g->star1 = 0; g->kwstar1 = 0;
     size_t j = _gh(start, _gsig_cap);
     while (_gsig_tab[j]) j = (j + 1) & (_gsig_cap - 1);
     _gsig_tab[j] = g; _gsig_n++;
@@ -6428,21 +6426,9 @@ void mojo_gen_sig_register(void *start, void *resume, void *value, void *destroy
 static MojoGenSig *_gen_sig_lookup(void *start)
 {
     if (!_gsig_cap) return 0;
-    /* A generator with `*args` / `**kwargs` travels as a value wrapped in its
-     * variadic-callable record; the signature is filed under the code address. */
-    if (mojo_is_vararg_fn(start)) start = ((MojoVarargFn *)start)->fn;
     size_t j = _gh(start, _gsig_cap);
     while (_gsig_tab[j]) { if (_gsig_tab[j]->start == start) return _gsig_tab[j]; j = (j + 1) & (_gsig_cap - 1); }
     return 0;
-}
-static void _gen_handle_put(void *h, MojoGenSig *sg);
-/* Mark which registered parameters are `*args` and `**kwargs` (-1: none); they
- * receive the surplus positionals as a list and the unnamed keywords as a dict. */
-void mojo_gen_sig_star(void *start, int star, int kwstar)
-{
-    MojoGenSig *sg = _gen_sig_lookup(start);
-    if (!sg) return;
-    sg->star1 = star + 1; sg->kwstar1 = kwstar + 1;
 }
 static void _gen_handle_put(void *h, MojoGenSig *sg)
 {
@@ -6643,27 +6629,14 @@ static int64_t _gen_sig_call(MojoGenSig *sg, MojoList *args, MojoDict *kw)
     int np = sg->np > 8 ? 8 : sg->np;
     int64_t n = args ? mojo_list_len(args) : 0;
     int nposmax = sg->first_kwonly < np ? sg->first_kwonly : np;
-    int star = sg->star1 - 1, kwstar = sg->kwstar1 - 1;
-    if (star >= 0 && star < nposmax) nposmax = star;
-    if (kwstar >= 0 && kwstar < nposmax) nposmax = kwstar;
-    if (n > nposmax && star < 0) { mojo_raise_type_error((char *)"too many positional arguments"); return 0; }
-    MojoDict *rest = 0;
-    if (kwstar >= 0) rest = kw ? mojo_dict_copy(kw) : mojo_dict_new();
+    if (n > nposmax) { mojo_raise_type_error((char *)"too many positional arguments"); return 0; }
     for (int i = 0; i < np; i++) {
-        if (i == star) {
-            MojoList *extra = mojo_list_new();
-            for (int64_t j = nposmax; j < n; j++) mojo_list_append_int(extra, mojo_list_get_int(args, j));
-            w[i] = (int64_t)(intptr_t)extra;
-            continue;
-        }
-        if (i == kwstar) { w[i] = (int64_t)(intptr_t)rest; continue; }
-        if (rest && kw && mojo_dict_contains(kw, (char *)sg->names[i])) mojo_dict_del_item(rest, (char *)sg->names[i]);
-        if (i < n && i < nposmax) w[i] = mojo_list_get_int(args, i);
+        if (i < n) w[i] = mojo_list_get_int(args, i);
         else if (kw && mojo_dict_contains(kw, (char *)sg->names[i])) w[i] = mojo_dict_get_int(kw, (char *)sg->names[i]);
         else if (sg->has_default[i]) w[i] = sg->defaults[i];
         else { mojo_raise_type_error((char *)"missing a required argument"); return 0; }
     }
-    if (kw && kwstar < 0) {
+    if (kw) {
         /* The key TEXT of each keyword, walked in insertion order rather than
          * through `mojo_dict_keys`: a key view yields key OBJECTS (see
          * `mojo_dict_keys`), and what this needs is the name to compare and
@@ -19475,15 +19448,7 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
          * one ownership rule is worth more than two saved allocations. */
         _s = mojo_repr_slot_kind(_k, mojo_list_get_int(l, _i));
         if (!_s) _s = mojo_type_word_repr(mojo_list_get_int(l, _i));
-        if (!_s) {
-            /* A str stored through an int slot (a list another translation
-             * unit built from values it could not type): quoted, not its
-             * address. The same sound membership test the generated element
-             * walker asks. */
-            int64_t _w = mojo_list_get_int(l, _i);
-            _s = (_w > 0x7fffffffLL && !mojo_is_boxed(_w) && mojo_boxed_is_str(_w))
-                 ? mojo_repr_str((char *)(intptr_t)_w) : mojo_repr_int(_w);
-        }
+        if (!_s) _s = mojo_repr_int(mojo_list_get_int(l, _i));
         _buf = mojo_str_cat_free(_buf, _s);
         free(_s);
     }
@@ -27899,14 +27864,6 @@ char *mojo_cstr_or_int_str(int64_t v) {
     /* A lazy range: `range(start, stop[, step])`, never the decimal of its
      * address. A fresh heap string, released by the fallthrough below. */
     if (mojo_is_lazy_range(v)) return mojo_range_repr((void *)(intptr_t)v);
-    /* A struct instance in a word whose type this unit does not know (an
-     * object made in another translation unit, the stdlib dylib's
-     * `ArgumentParser`): the unit that owns the type answers through its
-     * `__str__` / `__repr__`, instead of the decimal of its address. */
-    if (_mojo_is_struct_word(v)) {
-        char *s = mojo_str_struct_word(v);
-        if (s) return s;
-    }
     return _int_str_transient(v);
 }
 
@@ -27964,8 +27921,6 @@ char *mojo_dict_key_word(int64_t w)
         return _int_str_transient(w);
     /* A bare bytes key: content bytes (keykind-1 spelling), not repr text. */
     if (mojo_is_registered_bytes(w)) return mojo_bytes_cstr_key((MojoBytes *)(intptr_t)w);
-    /* An object keys by identity, never by the text its `__str__` prints. */
-    if (_mojo_is_struct_word(w)) return _int_str_transient(w);
     return mojo_cstr_or_int_str(w);
 }
 
@@ -34255,15 +34210,6 @@ void mojo_type_add_bases_from_list(int64_t cls, MojoList *bases)
 {
     int64_t n = mojo_list_len(bases);
     for (int64_t i = 0; i < n; i++) mojo_type_add_base(cls, mojo_list_get_int(bases, i));
-}
-/* `type(name, bases, ns)` where `bases` is a word of compile-time-unknown
- * kind (a parameter holding a tuple): a tuple or list of class words, else
- * CPython's TypeError. */
-void mojo_type_add_bases_word(int64_t cls, int64_t bases)
-{
-    if (!mojo_is_registered_list(bases))
-        mojo_raise_type_error("type.__new__() argument 2 must be tuple");
-    mojo_type_add_bases_from_list(cls, (MojoList *)(intptr_t)bases);
 }
 /* `type(name, bases, ns)` with a COMPUTED namespace: every string-keyed entry of the dict `ns`
  * becomes a class attribute, in insertion order. A float slot (kind 1) travels as a tagged box

@@ -4745,16 +4745,6 @@ def _return_arms_need_boxed_word(acc: list, arms: list, joined: str = None, gen=
     subscript arm is compared against), or None to compute it here."""
     _joined = _as_str(joined) if joined is not None else _as_str(
         gimple_ctypes.TypeLattice.join_all(acc))
-    # A str arm beside a LITERAL container arm (`return 'one'` / `return
-    # ('a', 'b')`): two pointer representations no one pointer type can
-    # describe, and the container cast to `char *` printed its header bytes.
-    # Both arms' kinds are certain from their source shape, so this cannot be
-    # a guess about an erased word.
-    if (any(isinstance(_a, gimple_ctypes.StringLiteral) for _a in arms)
-            and any(isinstance(_a, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr,
-                                    gimple_ctypes.DictExpr, gimple_ctypes.SetExpr))
-                    for _a in arms)):
-        return True
     for _i in range(len(acc)):
         _t = _as_str(acc[_i])
         if gimple_ctypes.TypeLattice.is_void(_t) or gimple_ctypes.TypeLattice.is_pointer(_t):

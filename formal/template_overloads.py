@@ -125,15 +125,7 @@ def declarations(src: str, name: str) -> list:
 
 
 class Module:
-    """The type names a module declares, and its literal comptime constants.
-
-    `elsewhere(name)`, when given, is the kind of a name this module's own
-    declarations do not decide (an import, a prelude name)."""
-
-    elsewhere = None
-    #: `declared_elsewhere(name)` -> `(module, name there)` of an imported
-    #: struct, when given.
-    declared_elsewhere = None
+    """The type names a module declares, and its literal comptime constants."""
 
     def __init__(self, stmts):
         self.structs = {s.name: list(s.bases or []) for s in stmts
@@ -171,16 +163,9 @@ class Module:
         if arg in names:
             return names[arg]
         if arg in _NUMERIC_TYPES or arg in _STRING_TYPES or arg == "Bool" \
-                or arg in self.structs or arg in self.traits:
+                or arg in self.structs:
             return "type"
-        if arg in self.constants:
-            return self.constants[arg]
-        head = arg.split("[", 1)[0]
-        if head != arg:
-            return "type" if self.argument_kind(head, names) == "type" else ""
-        if self.elsewhere is None or not arg.isidentifier():
-            return ""
-        return self.elsewhere(arg)
+        return self.constants.get(arg, "")
 
     def conforms(self, type_name: str, bound: str):
         """Whether `type_name` meets `bound`: True, False, or None."""
@@ -207,11 +192,6 @@ class Module:
             # A base declared elsewhere may refine the trait asked about.
             known = _IMPLICIT_TRAITS | _DECLARED_TRAITS | set(self.traits)
             return False if have <= known else None
-        found = self.declared_elsewhere \
-            and self.declared_elsewhere(type_name)
-        if found:
-            module, there = found
-            return module._conforms_one(there, trait)
         have, lacks = _BUILTIN_CONFORMANCE.get(type_name, ((), ()))
         return True if trait in have else False if trait in lacks else None
 

@@ -1332,7 +1332,6 @@ MojoList *mojo_iter_word(int64_t v);   /* list / dict keys / set / str / bytes o
 void mojo_gen_sig_register(void *start, void *resume, void *value, void *destroy, int vkind, int np,
                            const char *const *names, int first_kwonly, const int64_t *defaults,
                            const unsigned char *has_default, const unsigned char *is_double);
-void mojo_gen_sig_star(void *start, int star, int kwstar);
 MojoList *mojo_iter_gen_handle(int64_t w);
 int64_t mojo_gen_note(int64_t h, void *start);
 int64_t mojo_gen_note_a3(int64_t h, int64_t vkind);   /* 0 int, 1 bool, 2 double, 3 str */
@@ -2551,7 +2550,6 @@ int64_t mojo_class_handle(int64_t tag);
 void    mojo_type_add_base(int64_t cls, int64_t base);
 void    mojo_type_set_meta(int64_t cls, int64_t meta);
 void    mojo_type_add_bases_from_list(int64_t cls, MojoList *bases);
-void    mojo_type_add_bases_word(int64_t cls, int64_t bases);
 int     mojo_is_classobj(int64_t w);
 int64_t mojo_rtobj_method_call(int64_t recv, char *name, int64_t n, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6);
 int     mojo_isinstance_rtclass(int64_t obj, int64_t cls);

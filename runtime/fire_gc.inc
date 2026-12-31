@@ -44,7 +44,6 @@
      MOJO_GC_FACTOR=n     that multiplier (default 2): a bigger heap, fewer collections
      MOJO_GC_STRESS=n     collect on every n-th allocation (test mode)
      MOJO_GC_STATS=1      one stderr line per collection and one at exit
-     MOJO_GC_SITES=n      after each collection, the n allocation call chains holding the most live bytes
      MOJO_GC_POISON=1     fill every dead block with 0xDD and never free it: a block the program still
                           uses then faults (or misbehaves) at its first use, with the user's backtrace */
 
@@ -53,7 +52,6 @@
 #include <time.h>
 #include <pthread.h>
 #include <string.h>
-#include <dlfcn.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
@@ -119,88 +117,7 @@ static void _gc_grow(void) {
     (free)(old);
 }
 
-/* MOJO_GC_SITES=n: after every collection, the n allocation call chains holding the most live bytes. Each block
- * is tagged with its chain's number in the unused bits of its table word; off, this costs one test. */
-#define _GC_SITE_SHIFT 48
-#define _GC_SITE_MASK  (0x1FFFull << _GC_SITE_SHIFT)
-#define _GC_NSITES     8191          /* 0 is "not recorded" */
-#define _GC_SITE_DEPTH 4
-typedef struct { uintptr_t ra[_GC_SITE_DEPTH]; uint64_t objs, bytes; } _GcSite;
-static _GcSite *_gc_sites;           /* NULL unless MOJO_GC_SITES is set */
-static int      _gc_nshow;
-
-/* The function holding return address `ra`, and whether it is one of the runtime's container or string
- * helpers, which say nothing about who wanted the memory. Remembered, as `dladdr` is slow. */
-typedef struct { uintptr_t ra, fn; int helper; } _GcRa;
-#define _GC_NRA 16384
-static _GcRa _gc_ra[_GC_NRA];
-
-static _GcRa *_gc_ra_info(uintptr_t ra) {
-    static const char *const helpers[] = {
-        "_gc_", "mojo_gc_", "_list_", "mojo_list_", "_dict_", "mojo_dict_", "_set_", "mojo_set_",
-        "_slot_", "_str_", "mojo_str_", "mojo_cstr_", "string_", "_kinds_", "int_join",
-    };
-    _GcRa *e = &_gc_ra[(ra >> 2) % _GC_NRA];
-    if (e->ra == ra) return e;
-    Dl_info di;
-    int named = dladdr((void *)ra, &di) && di.dli_sname;
-    e->ra = ra;
-    e->fn = named ? (uintptr_t)di.dli_saddr : ra;
-    e->helper = 0;
-    for (size_t k = 0; named && k < sizeof helpers / sizeof *helpers; k++)
-        if (!strncmp(di.dli_sname, helpers[k], strlen(helpers[k]))) e->helper = 1;
-    return e;
-}
-
-/* A site is the outermost helper called (which operation) and the three nearest functions above it. */
-static uint64_t _gc_site_of_caller(void) {
-    uintptr_t ra[_GC_SITE_DEPTH] = {0};
-    void **fp = (void **)__builtin_frame_address(0);
-    int n = 1;
-    for (int d = 0; d < 64 && fp && n < _GC_SITE_DEPTH; d++) {
-        void **up = (void **)fp[0];
-        _GcRa *e = _gc_ra_info((uintptr_t)fp[1]);
-        if (e->helper && n == 1) ra[0] = e->fn;
-        else if (ra[n - 1] != e->fn) ra[n++] = e->fn;       /* recursion counts once */
-        if (up <= fp) break;         /* the chain only ever climbs the stack */
-        fp = up;
-    }
-    if (!ra[0]) ra[0] = ra[1];
-    uint64_t h = 1469598103934665603ull;
-    for (int d = 0; d < _GC_SITE_DEPTH; d++) h = (h ^ ra[d]) * 1099511628211ull;
-    for (size_t k = 0, i = h % _GC_NSITES; k < 64; k++, i = (i + 1) % _GC_NSITES) {
-        _GcSite *s = &_gc_sites[i + 1];
-        if (!s->ra[0]) memcpy(s->ra, ra, sizeof ra);
-        if (!memcmp(s->ra, ra, sizeof ra)) return (uint64_t)(i + 1);
-    }
-    return 0;
-}
-
-static void _gc_report_sites(void) {
-    uint64_t other_objs = _gc_sites[0].objs, other_bytes = _gc_sites[0].bytes;
-    for (int shown = 0; shown < _gc_nshow; shown++) {
-        int best = 0;
-        for (int i = 1; i <= _GC_NSITES; i++)
-            if (_gc_sites[i].bytes > (best ? _gc_sites[best].bytes : 0)) best = i;
-        if (!best) break;
-        _GcSite *s = &_gc_sites[best];
-        fprintf(stderr, "mojo-gc site %.1f MB %llu objs:", (double)s->bytes / 1048576.0, (unsigned long long)s->objs);
-        for (int d = 0; d < _GC_SITE_DEPTH && s->ra[d]; d++) {
-            Dl_info di;
-            if (dladdr((void *)(s->ra[d] + 4), &di) && di.dli_sname) fprintf(stderr, " %s", di.dli_sname);
-            else fprintf(stderr, " %p", (void *)s->ra[d]);
-        }
-        fputc('\n', stderr);
-        s->bytes = 0;
-    }
-    if (other_objs)
-        fprintf(stderr, "mojo-gc site unrecorded %.1f MB %llu objs\n", (double)other_bytes / 1048576.0,
-                (unsigned long long)other_objs);
-    for (int i = 0; i <= _GC_NSITES; i++) _gc_sites[i].objs = _gc_sites[i].bytes = 0;
-}
-
 static void _gc_put(void *p, size_t n, uint64_t flags) {
-    if (_gc_sites && !(flags & _GC_SITE_MASK)) flags |= _gc_site_of_caller() << _GC_SITE_SHIFT;
     if ((_gc_n + 1) * 2 > _gc_cap) _gc_grow();
     _gc_put_raw(_gc_tab, _gc_cap, (uintptr_t)p, (uint64_t)n | flags);
     _gc_n++;
@@ -567,11 +484,6 @@ static void _gc_collect(void) {
             if (old[i].ptr < _gc_lo) _gc_lo = old[i].ptr;
             if (old[i].ptr + sz > _gc_hi) _gc_hi = old[i].ptr + sz;
             live_bytes += sz;
-            if (_gc_sites) {
-                _GcSite *site = &_gc_sites[(old[i].meta & _GC_SITE_MASK) >> _GC_SITE_SHIFT];
-                site->objs++;
-                site->bytes += sz;
-            }
         } else {
             if (_gc_debug) {
                 const unsigned char *b = (const unsigned char *)old[i].ptr;
@@ -607,7 +519,6 @@ static void _gc_collect(void) {
         fprintf(stderr, "mojo-gc #%llu: freed %llu objs / %.1f MB, live %.1f MB in %zu objs, %.2fs\n",
                 (unsigned long long)_gc_ncollect, (unsigned long long)fo, (double)fb / 1048576.0,
                 (double)live_bytes / 1048576.0, _gc_n, dt);
-    if (_gc_sites) _gc_report_sites();
 }
 
 static void _gc_report(void) {
@@ -636,11 +547,6 @@ static void _gc_init(void) {
     if (zer && *zer == '0') _gc_zero = 0;
     const char *dbg = getenv("MOJO_GC_DEBUG");
     _gc_debug = dbg && *dbg && *dbg != '0';
-    const char *sites = getenv("MOJO_GC_SITES");
-    if (sites && atoi(sites) > 0) {
-        _gc_nshow = atoi(sites);
-        _gc_sites = (_GcSite *)(calloc)(_GC_NSITES + 1, sizeof(_GcSite));
-    }
     if (_gc_stats) atexit(_gc_report);
     _gc_state = 1;
 }

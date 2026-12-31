@@ -9340,17 +9340,6 @@ def _proven_plain_number(gen, v) -> bool:
             and not gen._word_may_be_box(_as_str(v)))
 
 
-def instance_dict(gen, ot: str, ov: str) -> str:
-    """The `obj.__dict__` / `vars(obj)` view of an instance: its declared
-    fields (`_mojo_dispatch_asdict`, resolved at run time from the object's
-    type tag) plus whatever `setattr` added beyond them."""
-    gen._asdict_dispatch_needed.add(1)
-    vp = ov if gimple_ctypes.TypeLattice.is_voidp(ot) else gen._cast('void *', ov)
-    fields = gen._call_expr('MojoDict *', '_mojo_dispatch_asdict', [('void *', vp)])
-    return gen._call_expr('MojoDict *', 'mojo_vars_add_dynattrs',
-                          [('MojoDict *', fields), ('void *', vp)])
-
-
 def class_handle_word(gen, name: str) -> str:
     """The CLASS HANDLE word of a static class `name`: `mojo_class_handle` of
     its `_struct_type_id` tag.

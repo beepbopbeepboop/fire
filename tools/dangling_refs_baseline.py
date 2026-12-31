@@ -190,7 +190,7 @@ BASELINE = {
     'tools/dangling_doc_refs.py': 3,
     'tools/dataclass_reflection_sites.py': 2,
     'tools/formal_chain_probe.py': 2,
-    'tools/formal_fuzz.py': 26,
+    'tools/formal_fuzz.py': 27,
     'tools/formal_host_import_shapes.py': 1,
     'tools/formal_host_import_wall.py': 4,
     'tools/formal_hprior_census.py': 1,

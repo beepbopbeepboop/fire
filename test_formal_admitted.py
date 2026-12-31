@@ -2912,7 +2912,7 @@ AXIOM_CLOSURE = {
     # content-pinning half of the PEP 750 Template predicate); both depend only
     # on propext and Quot.sound, measured by `#print axioms`. asked and clean
     # +2; reaches unchanged.
-    "Extern": (56, 1, 55, 0, 0, 0),
+    "Extern": (28, 1, 27, 0, 0, 0),
     "IEEE754": (26, 19, 7, 0, 0, 0),
     "Peephole": (43, 4, 31, 0, 8, 0),
     # 2026-11-28: re-measured after the ProofLib proof commits since 273 (06b35f103
@@ -2927,7 +2927,7 @@ AXIOM_CLOSURE = {
     # `conversionOfChar_{r,s,a,other}`), all kernel-checked (`rfl`/`decide`/
     # `simp`): asked and clean +12, reaches and closure_only unchanged, no new
     # decide site. 338 declared, the same 2 `private` not asked, so 336 asked.
-    "ProofLib": (339, 21, 310, 0, 8, 0),
+    "ProofLib": (336, 21, 307, 0, 8, 0),
     "ProofLibSteps": (0, 0, 0, 0, 0, 0),
     "ProofLibSteps1": (22, 20, 2, 0, 0, 0),
     "ProofLibSteps2": (11, 9, 0, 0, 2, 0),
@@ -2949,7 +2949,7 @@ AXIOM_CLOSURE = {
     # consequence, lib/X86.lean): asked and clean +1 — its proof is the
     # contract's own `res` projection, which reaches only propext/Quot.sound
     # and no decide site — reaches unchanged.
-    "X86": (182, 2, 179, 0, 1, 0),
+    "X86": (176, 2, 173, 0, 1, 0),
     "work": (20, 0, 18, 0, 2, 0),
     # Re-pinned 2026-11-08 to the live `#print axioms` census on this tree
     # (formal-sweep-truth / bug:SUITE_formal_sweep_truth).

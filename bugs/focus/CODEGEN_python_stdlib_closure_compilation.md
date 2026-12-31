@@ -30,74 +30,43 @@ Also compiling clean standalone (`compile_to_gimple_with_cpp`,
 `http.client`, `statistics`, `random`, `runpy`, `argparse`, `re`, `gettext`,
 `shutil`.
 
-## Status 2026-12-30 (second round)
-
-Landed, each pinned in `test_regression_stdlib_closure_shapes.py`: an omitted
-argument's literal default types a generator parameter; objects made inside a
-dylib member print through their own `__repr__`/`__str__`, str values in their
-lists are quoted; `obj.__dict__` on a statically known struct lists `setattr`
-attributes; a `%` template with two or more conversions spreads a tuple held in
-an unknown word; a str arm beside a container-literal arm returns the tagged
-word; `type(name, bases, {})` takes `name`/`bases` from parameters, so
-`email.headerregistry` compiles through `gcc -c` (compile only: its `str`
-subclass `BaseHeader` with `__new__` has not been run).
-
-## Status 2026-12-31
-
-Nested generators that capture and escape now compile in `mock_open`'s shape
-(`test_regression_stdlib_closure_shapes.py`, `closure-generators-late-bound`
-and `closure-generator-star-params`): a capture bound once further down
-(`coro.py::_late_binding_stmt`; the closure is built after that binding and
-nothing before it may mention the generator), `*args` / `**kwargs` on an
-escaping generator (`mojo_gen_sig_star`), delegation to a later-defined sibling
-(`_order_callees_first`), and in coroutine bodies an attribute, method call or
-iteration on an object held in a list slot (`cpp_core.py::
-_cpp_is_unknown_object_method_call`). Compile and reduced-program evidence
-only: `unittest.mock` itself still refuses the two async functions below, so it
-has not reached `gcc -c`.
-
-Still unbuilt from the old plan: a capture REBOUND after the `def` (it needs
-read-at-resume, i.e. a generator environment), and a `def` below the top level
-of the enclosing function with a late binding.
-
 ## Open
 
-0. **What argparse programs can still hit.** In a `repr` made inside the dylib,
-   a bool stored through an int slot prints `0`/`1` (`required=0`,
-   `add_help=1`) and `formatter_class` prints `<class 'HelpFormatter'>`
-   without `argparse.`. `obj.__dict__` on a receiver of unknown type (a
-   namespace from `parse_args`) raises `AttributeError` (`vars(obj)` works):
-   it needs each unit's `_mojo_dispatch_asdict` registered with the runtime
-   the way repr hooks are (`mojo_register_struct_repr`). A comprehension over
-   the result of an untyped identity function types its elements int, so a
-   str list prints addresses. A bound generator method taken from an unknown
-   receiver (`f = mk().g`) raises `AttributeError`. A closure or function
-   mixing a str with a container that is not a literal in the `return` is
-   still `char *`.
-2. **`unittest.mock`** refuses two async functions (`mock_open`'s two generators
-   compile since 2026-12-31):
-   - `_execute_mock_call` calls `_Call(...)`, a same-module class the
-     coroutine body cannot construct, then awaits an arbitrary awaitable.
-   - `patched` passes a non-word argument through a callable parameter.
-3. **`asyncio.base_events`** refuses 17 async functions. The blocker shared by
-   most is that a compiled `await` accepts only `asyncio.sleep`, `sock_recv`
-   and a same-module compiled async function; base_events awaits futures,
-   `run_in_executor`, `tasks.gather`, `self.sock_connect(...)` and other
-   modules' coroutines. That needs one await-of-an-awaitable-object protocol
-   (a future or coroutine handle carried in a word, resumed by the scheduler)
-   before the smaller items are worth doing: a keyword-only default that is an
-   imported constant (`coro.py::_default_is_faithful_literal`; reproduces in a
-   user program with `kind=socket.SOCK_STREAM`), bare `return` in the C++
-   backend, `OSError`/`bytearray`/`dict` callees and `*`-unpacked arguments in
-   coroutine bodies.
-5. **The whole closure link** (re-measured 2026-12-30, host CPython 3.15.2):
-   the inline build of the c-analyzer entry did not finish. `tools/memslot.py
-   --gb 14` killed it at the memory ceiling after 66 minutes on a loaded
-   machine, with 66 imported-module errors reported by then (a partial count,
-   not comparable with the 158 of 2026-12-05); one of them is `zipfile`
-   (`ZipExtFile._read1`: `data` bound to both `MojoBytes *` and a tagged
-   generator word). The two directions stand: compile the closure, or make
-   more modules dylib members.
+0. **What argparse programs can still hit.** `print()` of a parser or action
+   object made in the dylib prints its address. An attribute read on a
+   namespace whose name is also a field of some dylib class (`ns.items`, after
+   `_Section.items`) takes that field's static type and prints pointers: the
+   unique-field-name typing of an unknown receiver. `obj.__dict__` does not
+   list `setattr` attributes (`vars(obj)` does). A non-literal `%` operand of
+   unknown kind spreads a tuple only for `%s`/`%r` of a call result or a
+   list-typed name. A closure returning either a `str` or a tuple of them is
+   typed `char *`.
+1. **`email.headerregistry`** refuses `HeaderRegistry.__getitem__`'s
+   `type('_' + cls.__name__, (cls, self.base_class), {})`: a class created at
+   run time from two class VALUES. Needs run-time class creation with runtime
+   bases; `_reconstruct` and `_unstructured_header` at line 255 go with it.
+2. **`unittest.mock`** refuses: the nested generators `_iter_side_effect` /
+   `_readline_side_effect` read the enclosing `_state` / `handle` (no capture
+   model for them); `_execute_mock_call` calls `_Call(...)`, unresolved, and
+   awaits in a shape the stack-switch backend does not handle; `patched`
+   calls a parameter with a non-word argument.
+3. **`asyncio.base_events`** refuses 17 async functions. Stack-switch backend:
+   "await in an unhandled shape", and keyword-only parameters whose default is
+   an imported constant (`socket.SOCK_STREAM`, `subprocess.PIPE`;
+   `coro.py::_default_is_faithful_literal`). C++ backend: unresolved
+   `OSError` / `bytearray` / `dict` callees and `*`-unpacked arguments.
+4. **A `str` default on an unannotated generator parameter of a method or of
+   an imported function**: `list(C().g(1))` for `def g(self, a, tag='m'):
+   yield tag` prints an address (`[4299716888]`). The body reads the string
+   correctly (`print(tag)` inside is right) and a same-module plain function is
+   right: the defect is the yield KIND. No call site types `tag`, so it is a
+   word and the generator's element type is `int`, so `list()` appends it with
+   `mojo_list_append_int`. Next step: a yield of an unannotated word parameter
+   must reach the consumer as a word of run-time kind (`append_word`).
+5. **The whole closure link** has not been re-measured since 2026-12-05 (the
+   inline build of the c-analyzer entry took over 50 minutes and reported 158
+   imported-module errors, all stdlib). The two directions recorded then
+   still stand: compile the closure, or make more modules dylib members.
 
 ## Re-measure
 

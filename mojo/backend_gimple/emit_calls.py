@@ -1627,8 +1627,7 @@ def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
 
 def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
                               fname_raw: str, arg_pairs: list,
-                              pnames: list, slot_ctypes: list = None,
-                              is_cpp: bool = False) -> list:
+                              pnames: list, slot_ctypes: list = None) -> list:
     """Box a generator construction's arguments exactly as an ordinary call's
     are, before `<base>_start(args...)` is emitted.
 
@@ -1656,28 +1655,7 @@ def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
     parameter `pnames[i]`; `_box_param_call_args` owns the keyword/spread
     alignment and the omitted-default arm. `arg_nodes` is the call site's own
     `node.args`, which the boxing needs to tell a literal `None`/`False` from
-    a value that merely lowered to the same word.
-
-    EXCEPT a C++-path generator (`is_cpp`): its `_start` ABI is the bare word
-    its declared ctype names, which is also what every other entry path
-    delivers -- dynamic dispatch (`mojo_gen_call_with`/`_gen_sig_call`) hands
-    the callee `mojo_list_get_int` words, never boxes. The C++ coroutine body
-    is lowered on that contract throughout: its `isinstance` arms ask
-    `mojo_boxed_is_str`/`mojo_is_registered_list` of the raw word, its
-    iteration casts the word to `MojoList *`, and its `is None` test accepts
-    BOTH conventions (`_cpp_none_compare`'s `w == 0 || mojo_word_is_none(w)`),
-    so a bare `None` 0 needs no box to be seen. Boxing a word slot here
-    therefore only ever broke it: `iter_files(root, suffix, ...)` boxed its
-    `str | list` parameters (`mojo_box_from_str`), the body's
-    `isinstance(suffix, str)` answered False for a real string, `tuple(suffix)`
-    fed the box to `mojo_iter_word` ("object is not iterable"), and the
-    `for r in roots` arm cast a box address to `MojoList *`. The plain
-    (`__mgco_`) body is the one written for tagged words -- its tests go
-    through `mojo_isinstance_p`/`mojo_word_is_none` and its value reads unbox
-    -- so it keeps the boxing above; a C++ generator's parameters pass
-    through exactly as lowered."""
-    if is_cpp:
-        return arg_pairs
+    a value that merely lowered to the same word."""
     # `pnames` is passed to the float boxer for the same reason it is passed
     # to `_box_param_call_args` below: the generator's SOURCE name has no
     # `_func_param_names` row (that table is keyed by the name as it was when
@@ -1864,8 +1842,7 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
             arg_pairs.append(gen.lower_expr(_cap_node2))
         arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
                                               arg_pairs, _gen_pnames,
-                                              _gen_expected,
-                                              is_cpp=_gen_is_cpp)
+                                              _gen_expected)
         ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
         return _finish_generator_start(gen, api, arg_pairs)
 
@@ -2017,8 +1994,7 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         arg_pairs.append(gen.lower_expr(_cap_node3))
     arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
                                           arg_pairs, _gen_pnames,
-                                          _gen_expected,
-                                          is_cpp=_gen_is_cpp)
+                                          _gen_expected)
     ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
     return _finish_generator_start(gen, api, arg_pairs)
 
@@ -3666,26 +3642,18 @@ def _lower_type_new(gen, node, args=None, meta=None):
     name_n, bases_n, ns_n = node.args if args is None else args
     # Python evaluates the arguments left to right; a call-result namespace can have effects.
     nt, nv = gen.lower_expr(name_n)
-    # A str word may be a box, and the class table keeps the pointer: take an
-    # owned copy of its text.
-    nm = nv if gimple_ctypes.TypeLattice.is_cstr(nt) else gen._call_expr(
-        'char *', 'mojo_str_word_fresh', [('int64_t', gen._to_int64(nt, nv))])
+    nm = nv if gimple_ctypes.TypeLattice.is_cstr(nt) else gen._cast('char *', gen._to_int64(nt, nv))
     literal_bases = isinstance(bases_n, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr))
     bases_list = None
-    bases_word = None
     if not literal_bases:
         # COMPUTED bases (`EnumType.__new__` passes a variable): a list of class words, walked
         # at run time. Anything that is not a list-typed variable/attribute is refused.
         if not isinstance(bases_n, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr)):
             return None
         bst, bsv = gen.lower_expr(bases_n)
-        if gimple_ctypes.TypeLattice.is_list(bst):
-            bases_list = bsv
-        elif bst == 'int64_t':
-            # a word of unknown kind (a parameter): checked at run time
-            bases_word = bsv
-        else:
+        if not gimple_ctypes.TypeLattice.is_list(bst):
             return None
+        bases_list = bsv
     keys = []
     if isinstance(ns_n, gimple_ctypes.DictExpr):
         for k, _v in ns_n.pairs:
@@ -3726,8 +3694,6 @@ def _lower_type_new(gen, node, args=None, meta=None):
     cls = gen._call_expr('int64_t', 'mojo_type_new', [('char *', nm)])
     if bases_list is not None:
         gen._void_call('mojo_type_add_bases_from_list', [('int64_t', cls), ('MojoList *', bases_list)])
-    elif bases_word is not None:
-        gen._void_call('mojo_type_add_bases_word', [('int64_t', cls), ('int64_t', bases_word)])
     elif literal_bases:
         # A `type` base makes this class a metaclass (`Meta = type('Meta',
         # (type,), {...})`): the base itself is skipped below as the implicit
@@ -9641,7 +9607,11 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         at, av = gen.lower_expr(node.args[0])
         gen._asdict_dispatch_needed.add(1)
         vp = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
-        return 'MojoDict *', ginf.instance_dict(gen, 'void *', vp)
+        _vars = gen._call_expr(
+            'MojoDict *', '_mojo_dispatch_asdict', [('void *', vp)])
+        # ... plus what `setattr` added beyond the declared fields.
+        return 'MojoDict *', gen._call_expr(
+            'MojoDict *', 'mojo_vars_add_dynattrs', [('MojoDict *', _vars), ('void *', vp)])
     if fname_raw == 'getattr' and len(node.args) >= 2:
         return _lc_getattr(gen, node)
     # The 3-argument `type(name, bases, namespace)` builds a NEW class at run

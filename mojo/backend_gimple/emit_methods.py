@@ -127,10 +127,11 @@ from mojo.middle.funcs_shared import _ctor_cname_via_module, _resolve_struct_cna
 # exactly why the omission went unnoticed.
 from mojo.middle.funcs_shared import (
     _module_member_home, module_member_function_csym,
-    module_member_is_generator, module_member_is_struct,
-    register_module_member_function, register_module_member_value,
-    resolve_module_attr_ref, module_receiver_ref,
+    module_member_is_struct, register_module_member_function,
+    register_module_member_value, resolve_module_attr_ref,
+    module_receiver_ref,
 )
+
 
 # Sentinel for "this api entry has no `receiver` key at all", so a
 # missing key is distinguishable from a recorded empty string (which is a
@@ -5982,7 +5983,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 # answers_zero.md`). `_mgc_raw` is the un-registered
                 # export entry, when there was one, for the factory-value
                 # accessor below.
-                # A plain member is registered under its module-qualified C
+                # The member is registered under its module-qualified C
                 # SYMBOL (`register_module_member_value`, the same writer the
                 # VALUE spelling uses), and the re-dispatch names THAT symbol.
                 # Keying the call on the bare name let an importer's own
@@ -5990,10 +5991,19 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 # beside `h.double_it(21)` built the class). A member that
                 # has no single plain definition (an overload set) is not
                 # answered here, and keeps the bare-name registration.
-                _mgc_csym = (None if module_member_is_generator(
-                                 gen, module_name, method_name)
-                             else register_module_member_value(
-                                 gen, module_name, method_name))
+                _mgc_csym = register_module_member_value(
+                    gen, module_name, method_name)
+                # A compiled GENERATOR member is not a plain call: its callable
+                # surface is `<base>_start/_resume/_value/_destroy`, and
+                # `_generator_api` is keyed by the definer's bare name. Re-
+                # dispatching it by the C symbol lowers a plain call to a
+                # function nothing defines (`mlines_iter_lines_9f63a2`, undefined
+                # at link time). It takes the bare-name route, as it did before
+                # the symbol route existed, and `_lower_call` finds its api.
+                # Generators may also be imported (`from X import Y as Z`);
+                # those are tracked in `_imported_generator_bindings` under the
+                # alias/bare name. If the member is a generator (local or
+                # imported), use the bare name; otherwise use the C symbol.
                 if _mgc_csym is not None:
                     _def_name = _as_str(_mgc_csym[1])
                     _is_generator = (

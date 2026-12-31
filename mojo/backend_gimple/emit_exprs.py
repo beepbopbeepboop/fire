@@ -5510,7 +5510,9 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # umarshal.py and Tools/build/deepfreeze.py's `retval.__dict__`
     # where `retval: Code`.
     if node.member == '__dict__' and struct_name in gen.struct_field_types:
-        return 'MojoDict *', ginf.instance_dict(gen, ot, ov)
+        gen._asdict_dispatch_needed.add(1)
+        return 'MojoDict *', gen._call_expr(
+            'MojoDict *', '_mojo_dispatch_asdict', [(ot, ov)])
     # A nested class of this struct (`self._Section` where
     # `class _Section` is declared in the class body): the class VALUE
     # is its shared class handle, exactly what a bare class name lowers
@@ -12441,11 +12443,6 @@ def _percent_operand_may_spread(gen, rhs, fmt_text: str) -> bool:
     _t = gen._quick_type(rhs)
     if gimple_ctypes.TypeLattice.is_list(_t):
         return True
-    # Two or more conversions take two or more values, so one operand that is
-    # not a tuple literal can only be a tuple held in a word of unknown kind
-    # (`'%d/%d' % pick(...)`).
-    if _t == 'int64_t' and _percent_operands_needed(_parse_percent_template(fmt_text)) >= 2:
-        return True
     return (isinstance(rhs, gimple_ctypes.CallExpr) and _t == 'int64_t'
             and fmt_text.count('%') == fmt_text.count('%s') + fmt_text.count('%r'))
 
@@ -16253,10 +16250,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
         _et = gen._elem_types.get(res)
         _shim = None
         if gimple_ctypes.TypeLattice.is_word(_et):
-            # A word element may be a str (a value this unit could not
-            # type): `mojo_repr_word` asks the word, `mojo_repr_int` printed
-            # its address.
-            _shim = 'mojo_repr_word'
+            _shim = 'mojo_repr_int'
         elif gimple_ctypes.TypeLattice.is_double(_et):
             _shim = 'mojo_repr_list_elem_double'
         elif gimple_ctypes.TypeLattice.is_bool(_et):

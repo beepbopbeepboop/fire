@@ -2,28 +2,25 @@
 
 Status 2026-12-22. Concrete overloads now cross a module boundary
 (`formal/overloads.py`, `doc/ABI.md` "Functions and methods"), and an import
-that has nothing to bind needs no library. Five things are left (numbered from
+that has nothing to bind needs no library. Four things are left (numbered from
 2; item 1, a dead GPU arm in a library refusing it, is fixed and pinned by
 `gpu_branch_in_a_library_is_not_asked` in `test_formal_external_call.py`).
 
 ## 2. Two templates of one name
 
-`formal/template_overloads.py` selects by argument kind, by conformance to a
-declared bound and by preferring a bound to `AnyType`
-(`test_formal_template_overloads.py`). A bracket naming an enclosing bracket
-parameter or a `comptime` constant is spelled by what it stands for
-(2026-12-30). Left:
+2026-12-30: `formal/template_overloads.py` selects by argument kind, by
+conformance to a declared bound and by preferring a bound to `AnyType`; a value
+template sharing its name is renamed with its calls; a call two declarations
+certainly take, or whose argument nothing says is a type or a value, is refused
+(`test_formal_template_overloads.py`). Left:
 
-- An imported struct is judged by the traits it declares only when the call is
-  resolved (`formal/overloads.py`). The instantiation
-  (`monomorph._fn_template_source`) reads the template module's text alone, so
-  where the two disagree the call is refused. Next step: hand `monomorph` the
-  importer's struct bases, in its memo key.
-- An unknown trait takes the first declaration.
-  `std/algorithm/backend/tile.mojo` is told apart by arity and list kinds only.
-- A bracket parameter named in a default of a generic function is not
-  substituted when the function is instantiated, so `y: Int = pick[T](1)` of a
-  called `outer[Int]` is refused.
+- Conformance is known only for builtin scalars and strings and for structs of
+  the reading module. An imported struct or an unknown trait takes the first
+  declaration, as before. `std/algorithm/backend/tile.mojo` is told apart by
+  arity and list kinds only.
+- A bracket naming a `comptime` constant or an enclosing function's bracket
+  parameter is still instantiated as if it named a type (`pick[m](1)` with one
+  template is refused "`m` has no home"), with or without overloads.
 
 ## 3. What a caller cannot do with a struct an imported function returns
 
@@ -53,6 +50,9 @@ The call itself works (`build._imported_frame_returns`,
   dylib has no public functions`). Next step: the library that returns an
   instantiated struct compiles and exports the methods of it that compile
   (`uncompiled` for the rest), then `for` lowers through `__iter__`.
+- A generic user struct returned by an imported function (`mk() -> Box[Int]`)
+  is refused at `len(v)` as "dispatched to Box.__len__() by method NAME": the
+  template `Box` is counted beside its instantiation `Box_1_T_3_Int`.
 - `from std.sys import argv` is `formal/hostmods/sys.mojo`'s Python `sys.argv`,
   an admitted empty list, not `std.sys.arg.argv`.
 
@@ -91,11 +91,3 @@ compiling the module (`frame_params`, the returned-frame convention, the
 instantiation list). Next step: write those rows from source in
 `back_edges.manifest`, starting with struct methods, and collect the demands a
 back edge states before the module on the stack is compiled.
-
-## 6. Text of a struct that writes its own, beyond `print`
-
-Status 2026-12-31. `print(x)` of a struct whose `write_to` does nothing with
-its writer but `write` / `write_string` is lowered in a program, in a library,
-and for an imported struct (`formal/writable_print.py`,
-`test_formal_writable_print.py`). Left: `String(x)` / `str(x)`, and a
-`write_to` that hands its writer to anything else (`FormatStruct(writer, …)`).

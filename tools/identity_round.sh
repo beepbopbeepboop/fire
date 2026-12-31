@@ -16,8 +16,8 @@ OUT=$(cd "$OUT" && pwd)
 
 # One minute per module against half an hour per build: GIMPLE syntax errors
 # first. A module the compiler refuses to dump on its own is not one.
-JOBS=${IDENTITY_JOBS:-8}
-python3 tools/gimple_check.py -j "$JOBS" > "$OUT/gimple.log" 2>&1
+python3 tools/memslot.py --gb 24 --minutes 60 --label identity-gimple -- \
+    python3 tools/gimple_check.py > "$OUT/gimple.log" 2>&1
 if grep -E "^ .*error:" "$OUT/gimple.log" | grep -vq "dump failed"; then
     echo "GCC REJECTS THE GENERATED C, not building: see $OUT/gimple.log"
     exit 1
@@ -40,7 +40,8 @@ echo "smoke ok"
 # A dump that exits 0 can still be missing whole classes, so compare the small
 # programs and the ratchet cases with the Python compiler before the hours-long
 # sweep. A mass crash here ends the round: one showed up in 103 files, hours in.
-python3 tools/ratchet.py files "$EXE" tools/selfhost_programs/*.mojo tools/ratchet_cases/*.py \
+python3 tools/memslot.py --gb 14 --minutes 120 --label identity-early -- \
+    python3 tools/ratchet.py files "$EXE" tools/selfhost_programs/*.mojo tools/ratchet_cases/*.py \
     > "$OUT/early.log" 2>&1
 echo "early: $(grep -c ' identical ' "$OUT/early.log") identical; differing:"
 grep -E ' (DIFFERENT|FAILED) ' "$OUT/early.log"
@@ -50,9 +51,13 @@ if [ "$(grep -c ' FAILED ' "$OUT/early.log")" -gt 5 ]; then
     exit 1
 fi
 
-# No reservation around the sweep: each dump takes its own (tools/perpart.py),
-# so other work on the machine gets in between them.
-python3 tools/ratchet.py files "$EXE" -j "$JOBS" --timeout 1800 --update > "$OUT/files.log" 2>&1
+# Reserve what the jobs can use (each dump is capped at ratchet.DUMP_LIMIT_GB) and
+# no more: a larger claim sits at the head of the machine's queue and blocks every
+# other lane behind it.
+JOBS=${IDENTITY_JOBS:-2}
+GB=$(python3 -c "import sys; sys.path.insert(0, 'tools'); import ratchet; print($JOBS * ratchet.DUMP_LIMIT_GB)")
+python3 tools/memslot.py --gb "$GB" --minutes 600 --label identity-files -- \
+    python3 tools/ratchet.py files "$EXE" -j "$JOBS" --timeout 1800 --update > "$OUT/files.log" 2>&1
 tail -3 "$OUT/files.log"
 python3 tools/ratchet.py diffs --top 80 > "$OUT/diffs.txt"
 head -40 "$OUT/diffs.txt"

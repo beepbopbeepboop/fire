@@ -18,14 +18,10 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import build_config
-import perpart  # noqa: E402
+import build_config  # noqa: E402
 
 TOP = ('fire.py', 'fire_compiler.py', 'gimple_codegen.py', 'module_loader.py',
        'myinterpreter.py', 'driver.py', 'monomorphize.py', 'elaborate.py')
-
-
-DUMP_GB = 20          # the larger limit, for the few modules past perpart.SMALL_GB
 
 
 def default_files() -> list:
@@ -37,20 +33,17 @@ def default_files() -> list:
 def check(src: str, gcc: str) -> tuple:
     """`(src, first error lines)`; an empty list is a clean compile."""
     with tempfile.TemporaryDirectory() as tmp:
-        rel = os.path.relpath(src, ROOT)
-        dump = perpart.run([sys.executable, os.path.join(ROOT, 'fire.py'), '--dump', src],
-                           'gimple dump ' + rel, DUMP_GB, 30, cwd=tmp)
+        dump = subprocess.run([sys.executable, os.path.join(ROOT, 'fire.py'), '--dump', src],
+                              cwd=tmp, capture_output=True, text=True, timeout=1800)
         cis = glob.glob(os.path.join(tmp, '*.ci'))
         if dump.returncode != 0 or not cis:
-            said = (dump.stderr or dump.stdout).decode('utf8', 'replace')
-            return src, ['dump failed: ' + said.strip()[-300:]]
-        cc = perpart.run([gcc, '-fgimple', '-S', '-I', os.path.join(ROOT, 'runtime'),
-                          '-Werror=int-conversion', '-x', 'c', cis[0], '-o', os.devnull],
-                         'gimple gcc ' + rel, DUMP_GB, 30)
-        said = cc.stderr.decode('utf8', 'replace')
-        errors = [line for line in said.splitlines() if 'error:' in line]
+            return src, ['dump failed: ' + (dump.stderr or dump.stdout).strip()[-300:]]
+        cc = subprocess.run([gcc, '-fgimple', '-S', '-I', os.path.join(ROOT, 'runtime'),
+                             '-Werror=int-conversion', '-x', 'c', cis[0], '-o', os.devnull],
+                            capture_output=True, text=True, timeout=1800)
+        errors = [line for line in cc.stderr.splitlines() if 'error:' in line]
         if cc.returncode != 0 and not errors:
-            errors = [said.strip()[-300:]]
+            errors = [cc.stderr.strip()[-300:]]
         return src, errors[:4]
 
 

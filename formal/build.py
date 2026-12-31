@@ -70,7 +70,6 @@ from formal import module_variables as MV
 from formal import true_division as TD
 from formal import unasked as UA
 from formal import wide_literals as WL
-from formal import writable_print as WP
 from formal.named_results import lower_named_results
 
 
@@ -1187,26 +1186,6 @@ def _name_lifted_lambda_values(functions) -> None:
 
     for fn in M.each_function(functions):
         swap(getattr(fn, "body", None))
-
-
-def _runnable_entry(functions: list) -> list:
-    """`functions` behind an empty `main` when the entry it would have is one
-    nothing can call.
-
-    A file with no `main` and no module body is a library: its entry is only
-    the first function written, taken so that `-n` has something to reach. A
-    function returning a frame cannot be that (its caller is the C runtime,
-    which reserves no block), and running such a file does nothing."""
-    if (functions and functions[0].name != "main"
-            and getattr(functions[0], "_returns_frame_struct", None) is not None
-            and not M.module_body_functions(functions[:1])):
-        entry = _synthetic_main()
-        for attr in ("_image_returns_frame", "_image_structs",
-                     "_frame_candidates"):
-            if hasattr(functions[0], attr):
-                setattr(entry, attr, getattr(functions[0], attr))
-        return [entry, *functions]
-    return functions
 
 
 def _extract_functions(stmts: list, synthetic: bool = True,
@@ -2782,9 +2761,6 @@ def compile_formal(source_path: str, output: str = None,
     # `--link-dylib` and no import statement is the only way its struct
     # declarations reach this file at all.
     linked = load_dylib_manifests(link_dylibs)
-    # Here, while a `write_to` nothing calls by name is still in its struct.
-    if str(source_path or "").endswith(".mojo"):
-        WP.lower(stmts)
     # Each call to an imported OVERLOADED function names the overload it
     # selects before anything reads a callee by name. Twice, because
     # `_imported_structs` both rewrites template uses, which must not take a
@@ -2796,10 +2772,6 @@ def compile_formal(source_path: str, output: str = None,
     imported_structs = _imported_structs(source_path, stmts, arch, linked)
     if fmt_wants_macho(arch):
         rewrite_imported_calls(source_path, stmts)
-    # …and the prints of an imported struct, whose declaration is only in hand
-    # now.
-    if str(source_path or "").endswith(".mojo"):
-        WP.lower(stmts, imported_structs)
     # …and the FREE functions this file imports, which are the same evidence one
     # module out: a callee's declared `-> T`. `_imported_structs` already brings
     # the imported STRUCT declarations, so a `var r = make(7)` whose `make` is
@@ -2947,7 +2919,6 @@ def compile_formal(source_path: str, output: str = None,
     # output, so a parked refusal has to end the build here.
     if parked_prepare_refusal is not None:
         raise FormalBuildError(parked_prepare_refusal)
-    ordered = functions = _runnable_entry(functions)
     # HERE and not inside `_prepare_functions`, which ran before the imports
     # resolved: a file that imports a host module is out of reach whatever its
     # codegen says, and this check fires on a third of the repository, so
@@ -5290,8 +5261,7 @@ def _check_one_word_formatting(functions: list, structs_by_name: dict) -> None:
             if not (isinstance(node, F.CallExpr)
                     and isinstance(node.func, F.IdentExpr)
                     and (node.func.name in M.FORMATTING_BUILTIN_CALLS
-                         or getattr(node, "_formats_fields", False))) \
-                    or getattr(node, "_prints_a_field", False):
+                         or getattr(node, "_formats_fields", False))):
                 continue
             callee = ("an interpolated literal"
                       if getattr(node, "_formats_fields", False)
@@ -12418,17 +12388,7 @@ def _check_frame_escapes(fn, holders, by_name, param0, owners=None,
             sub, structs_by_name, callee_defs)
     }
 
-    # The construction a `raise` of an exception class this image cannot build
-    # spells: its arguments are evaluated and nothing reads them, so a frame
-    # handed to it goes nowhere.
-    raised_calls = {
-        id(st.value) for st in M.iter_nodes(fn.body)
-        if isinstance(st, F.RaiseStmt)
-        and M.raise_class_name(st.value, structs_by_name) is not None}
-
     for node in M.iter_nodes(fn.body):
-        if id(node) in raised_calls:
-            continue
         if isinstance(node, F.ReturnStmt) and node.value is not None:
             # This used to exempt a RECEIVER WRITE-BACK that did not rebind the
             # receiver, because `_return_the_receiver` appended
@@ -15664,8 +15624,7 @@ def _lower_dialect_select(functions: list) -> int:
 BUILTIN_EXTREMA = {"max": ">", "min": "<"}
 
 
-def _lower_builtin_extremum(functions: list, module_names,
-                            structs: list = None) -> int:
+def _lower_builtin_extremum(functions: list, module_names) -> int:
     """Rewrite `max(a, b, …)` / `min(a, b, …)` to the select they mean.
 
     Returns the number of sites rewritten.
@@ -15775,57 +15734,15 @@ def _lower_builtin_extremum(functions: list, module_names,
         if not isinstance(body, list):
             continue
         count = [0]
-        _bind_extremum_operands(fn, at_module, compiled, structs or ())
-        body = fn.body
         _rewrite_dialect_in(
             body,
-            lambda node: _extremum_replacement(node, fn, at_module, compiled,
-                                               structs or ()),
+            lambda node: _extremum_replacement(node, fn, at_module, compiled),
             count)
         done += count[0]
     return done
 
 
-#: String and list methods that answer an integer.
-_INT_METHODS = frozenset(("find", "rfind", "index", "rindex", "count"))
-
-
-def _method_answers_int(fn, call, structs) -> bool:
-    """`obj.m(…)` states an integer: the receiver's declared struct says so for
-    `m`, or `m` is one of `_INT_METHODS` and every struct method of that name
-    in the unit says so too (dispatch here is by NAME, so those and the
-    builtin are all the call can reach)."""
-    callee = call.func
-    if not isinstance(callee, F.MemberExpr):
-        return False
-    def answers_int(methods):
-        return bool(methods) and all(
-            M.annotation_base_name(getattr(m, "return_type", None) or "")
-            in M.INT_TYPE_CTORS for m in methods)
-    def named(struct):
-        return [m for m in getattr(struct, "methods", None) or []
-                if getattr(m, "name", None) == callee.member]
-    by_name = {st.name: st for st in structs}
-    if isinstance(callee.obj, F.IdentExpr):
-        declared = _declared_annotations(fn).get(callee.obj.name)
-        if declared is None:
-            values = _only_plain_bindings(fn, callee.obj.name) or []
-            heads = {v.func.name for v in values
-                     if isinstance(v, F.CallExpr)
-                     and isinstance(v.func, F.IdentExpr)}
-            if len(values) and len(heads) == 1:
-                declared = heads.pop()
-        head = M.annotation_base_name(declared) if declared else None
-        if head in by_name:
-            return answers_int(named(by_name[head]))
-    if callee.member not in _INT_METHODS:
-        return False
-    everyone = [m for st in structs for m in named(st)]
-    return not everyone or answers_int(everyone)
-
-
-def _is_number_operand(fn, e, len_is_builtin: bool, seen=(),
-                       structs=()) -> bool:
+def _is_number_operand(fn, e, len_is_builtin: bool, seen=()) -> bool:
     """True when `e` cannot hold a container: it is a number by a literal, a
     declaration, or every binding `fn` gives it.
 
@@ -15836,26 +15753,15 @@ def _is_number_operand(fn, e, len_is_builtin: bool, seen=(),
     if isinstance(e, F.IntLiteral):
         return True
     if isinstance(e, F.UnaryOp) and e.op in ("-", "+", "~"):
-        return _is_number_operand(fn, e.operand, len_is_builtin, seen,
-                                  structs)
+        return _is_number_operand(fn, e.operand, len_is_builtin, seen)
     if isinstance(e, F.BinaryOp) and e.op in ("+", "-", "//", "*", "%"):
-        sides = [_is_number_operand(fn, side, len_is_builtin, seen, structs)
+        sides = [_is_number_operand(fn, side, len_is_builtin, seen)
                  for side in (e.left, e.right)]
         return any(sides) if e.op in ("+", "-", "//") else all(sides)
     if isinstance(e, F.CallExpr):
-        if (len_is_builtin and isinstance(e.func, F.IdentExpr)
+        return (len_is_builtin and isinstance(e.func, F.IdentExpr)
                 and e.func.name == "len" and len(e.args) == 1
-                and not e.kwargs):
-            return True
-        return _method_answers_int(fn, e, structs)
-    # The select `_extremum_replacement` wrote: the two arms are compared with
-    # each other, so one number settles both.
-    if isinstance(e, F.TernaryExpr) and isinstance(e.condition, F.BinaryOp) \
-            and e.condition.op in (">", "<") \
-            and e.condition.left is e.then_val \
-            and e.condition.right is e.else_val:
-        return any(_is_number_operand(fn, side, len_is_builtin, seen, structs)
-                   for side in (e.then_val, e.else_val))
+                and not e.kwargs)
     if not isinstance(e, F.IdentExpr) or e.name in seen:
         return False
     declared = _declared_annotations(fn).get(e.name)
@@ -15870,128 +15776,37 @@ def _is_number_operand(fn, e, len_is_builtin: bool, seen=(),
         return False
     values = _only_plain_bindings(fn, e.name)
     return bool(values) and all(
-        _is_number_operand(fn, v, len_is_builtin, seen + (e.name,), structs)
+        _is_number_operand(fn, v, len_is_builtin, seen + (e.name,))
         for v in values)
 
 
-def _is_extremum(node, fn, at_module: set, compiled: set) -> bool:
-    """`node` is a `max`/`min` of two or more values, meaning the builtin.
-
-    The same three questions `model.not_lowered_builtin_refusal` asks, through
-    the same readers, so this pass and that one agree about which program
-    spells its own `max`: a name this unit COMPILES is a function of it, a
-    name it BINDS is the allocator's own walk, and a name bound at module
-    level is in the symbol table."""
-    return (isinstance(node, F.CallExpr) and isinstance(node.func, F.IdentExpr)
-            and node.func.name in BUILTIN_EXTREMA
-            and M.extremum_call_is_a_select(
-                node.func.name, len(node.args), len(node.kwargs))
-            and node.func.name not in compiled
-            and not M.callee_is_a_bound_value(fn, node.func.name)
-            and node.func.name not in at_module)
-
-
-def _bind_extremum_operands(fn, at_module: set, compiled: set, structs):
-    """`max(a, f())` -> `<t> = f(); max(a, <t>)`.
-
-    The select names each operand twice, so one that is not pure is bound to a
-    name first. A temporary is bound before the statement, so only an operand
-    that would have run first in it moves: a site reached conditionally,
-    repeatedly or after another call is left for the refusal."""
-    used = _fn_spelled_names(fn)
-    len_is_builtin = "len" not in compiled and "len" not in at_module \
-        and not M.callee_is_a_bound_value(fn, "len")
-
-    def fresh_name():
-        name, n = "extremum_operand", 1
-        while name in used:
-            n += 1
-            name = f"extremum_operand{n}"
-        used.add(name)
-        return name
-
-    def visit(stmt):
-        bindings = []
-        ran = [False]                   # a call that stays put has run
-
-        def walk(node, conditional):
-            if isinstance(node, (list, tuple)):
-                for x in node:
-                    walk(x, conditional)
-                return
-            if not hasattr(node, "__dataclass_fields__"):
-                return
-            if isinstance(node, F.CallExpr):
-                if _is_extremum(node, fn, at_module, compiled):
-                    first = not ran[0]
-                    walk(node.args, conditional)
-                    impure = [i for i, a in enumerate(node.args)
-                              if not M.is_pure_expression(a)]
-                    if impure and not conditional and first and any(
-                            _is_number_operand(fn, a, len_is_builtin,
-                                               structs=structs)
-                            for a in node.args):
-                        # Every operand up to the last impure one, so they
-                        # still run left to right.
-                        for i in range(impure[-1] + 1):
-                            if isinstance(node.args[i], F.IntLiteral):
-                                continue
-                            tmp = fresh_name()
-                            bindings.append(F.VarDecl(tmp, None, node.args[i]))
-                            node.args[i] = F.IdentExpr(tmp)
-                        ran[0] = not first
-                        return
-                for name in node.__dataclass_fields__:
-                    walk(getattr(node, name), conditional)
-                ran[0] = True
-                return
-            if isinstance(node, F.BinaryOp) and node.op in ("and", "or"):
-                walk(node.left, conditional)
-                walk(node.right, True)
-                return
-            inside = conditional or isinstance(
-                node, (F.TernaryExpr, F.Comprehension, F.LambdaExpr))
-            for name in node.__dataclass_fields__:
-                walk(getattr(node, name), inside)
-
-        if isinstance(stmt, F.WhileStmt):
-            walk(stmt.condition, True)
-        elif isinstance(stmt, F.ForStmt):
-            walk(stmt.iterable, False)
-        elif isinstance(stmt, F.IfStmt):
-            walk(stmt.condition, False)
-            for pair in stmt.elifs or []:
-                walk(pair[0], True)
-        else:
-            lists = _STMT_LIST_FIELDS.get(type(stmt).__name__, ())
-            pairs = _STMT_TUPLE_LIST_FIELDS.get(type(stmt).__name__, ())
-            for name in getattr(stmt, "__dataclass_fields__", ()):
-                if name not in lists and name not in pairs:
-                    walk(getattr(stmt, name), False)
-        return bindings + [stmt] if bindings else stmt
-
-    body = _rewrite_stmt_lists(fn.body, visit)
-    if body is not None:
-        fn.body = body
-
-
-def _extremum_replacement(node, fn, at_module: set, compiled: set,
-                          structs=()):
+def _extremum_replacement(node, fn, at_module: set, compiled: set):
     """The `T.TernaryExpr` this call becomes, or None to leave it alone.
 
     None is also the answer for a node that is not a call at all, so this is
     asked of every node in the body and the shape checks below are the ones that
     make it say something.
     """
-    if not _is_extremum(node, fn, at_module, compiled):
+    if not isinstance(node, F.CallExpr) or not isinstance(node.func, F.IdentExpr):
         return None
-    op = BUILTIN_EXTREMA[node.func.name]
+    op = BUILTIN_EXTREMA.get(node.func.name)
+    if op is None or not M.extremum_call_is_a_select(
+            node.func.name, len(node.args), len(node.kwargs)):
+        return None
+    # The same three questions `model.not_lowered_builtin_refusal` asks, through
+    # the same readers, so this pass and that one agree about which program
+    # spells its own `max`: a name this unit COMPILES is a function of it, a
+    # name it BINDS is the allocator's own walk, and a name bound at module
+    # level is in the symbol table.
+    if node.func.name in compiled \
+            or M.callee_is_a_bound_value(fn, node.func.name) \
+            or node.func.name in at_module:
+        return None
     if not all(M.is_pure_expression(a) for a in node.args):
         return None
     len_is_builtin = "len" not in compiled and "len" not in at_module \
         and not M.callee_is_a_bound_value(fn, "len")
-    if not any(_is_number_operand(fn, a, len_is_builtin, structs=structs)
-               for a in node.args):
+    if not any(_is_number_operand(fn, a, len_is_builtin) for a in node.args):
         return None
     acc = node.args[0]
     for nxt in node.args[1:]:
@@ -16959,24 +16774,6 @@ def _dialect_allocation_replacement(node, ctx: dict):
     return libc("aligned_alloc", "Int", [raised(), rounded])
 
 
-def _is_expectation_hint(node) -> bool:
-    """`llvm_intrinsic["llvm.expect", …](val, expected)`: a hint to the
-    optimiser whose value is `val`."""
-    func = node.func
-    if not (isinstance(func, F.SubscriptExpr)
-            and isinstance(func.obj, F.IdentExpr)
-            and func.obj.name == "llvm_intrinsic"):
-        return False
-    items = func.index
-    items = items.elements if isinstance(items, (F.TupleExpr, F.ListExpr)) \
-        else [items]
-    return (bool(items) and isinstance(items[0], F.StringLiteral)
-            and items[0].value in ("llvm.expect",
-                                   "llvm.expect.with.probability")
-            and len(node.args) >= 2 and not node.kwargs
-            and all(M.is_pure_expression(a) for a in node.args[1:]))
-
-
 def _dialect_select_replacement(node, bools: set):
     """The node `node` becomes, or None when this pass does not answer it.
 
@@ -16994,15 +16791,9 @@ def _dialect_select_replacement(node, bools: set):
     path cannot read, and an argument-count that differs is a different
     operation spelled the same way.
     """
-    if isinstance(node, F.IdentExpr) \
-            and node.name == "__is_run_in_comptime_interpreter":
-        # This is run-time code: every image this backend emits executes it.
-        return F.BoolLiteral(value=False, line=node.line, col=node.col)
     if not isinstance(node, F.CallExpr):
         return None
     func = node.func
-    if _is_expectation_hint(node):
-        return node.args[0]
     if not isinstance(func, F.MemberExpr):
         return None
     if func.member == MLIR_BOOL_METHOD:
@@ -21255,8 +21046,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # `symbols` goes in for the same reason it goes into the check below: a
     # module-level `def max` is a function this unit compiles, and the rewrite
     # and the refusal have to agree about which programs spell their own `max`.
-    _lower_builtin_extremum(functions, symbols,
-                            _unit_structs(stmts, extra_structs))
+    _lower_builtin_extremum(functions, symbols)
     defined = {*(symbols or ()), *(fn.name for fn in functions)}
 
     def refuse_builtins(functions):
@@ -21636,7 +21426,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         source_path)
     # The call above ran on the module's own functions; the methods joined them
     # since, and `max(self.a + n, 0)` is the same select in one of those.
-    _lower_builtin_extremum(functions, symbols, structs)
+    _lower_builtin_extremum(functions, symbols)
     # …and the half of the `None` question that ANSWERS rather than refuses,
     # asked at the same point for the same reason. `refuse_none_comparisons`
     # above protects the comparison whose operand's type nothing states;
@@ -26783,10 +26573,6 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             for st in _module_statements(source_path):
                 if isinstance(st, F.StructDef) and st.name not in library_declared:
                     library_declared[st.name] = source_path
-                    # An export that returns one names its declaration, which
-                    # for an instantiation is the text made for it.
-                    if getattr(st, "_declaring_path", None) is None:
-                        st._declaring_path = source_path
                     library_extra.append(st)
     # …and the declarations this library BORROWS: another module's template
     # instantiations its own rewritten call sites now name. Deliberately NOT in

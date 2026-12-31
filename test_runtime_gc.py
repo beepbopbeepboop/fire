@@ -15,7 +15,6 @@ Each case is a small C program that includes fire_runtime.c, built with the defa
   - with MOJO_GC=0 nothing is ever freed by the collector.
 """
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -212,21 +211,8 @@ CASES = [
      {'MOJO_GC': '1', 'MOJO_GC_MB': '16'}, CHURN),
 ]
 
-SITES = r'''
-static void *kept[1000];
-__attribute__((noinline)) static void make_kept(void) {
-    for (int i = 0; i < 1000; i++) kept[i] = mojo_gc_malloc(4096);
-}
-int main(void) {
-    make_kept();
-    mojo_gc_collect_now();
-    printf("OK\\n");
-    return 0;
-}
-'''
 
-
-def run_case(body, env, td, want_err=None):
+def run_case(body, env, td):
     src = os.path.join(td, 'c.c')
     exe = os.path.join(td, 'c')
     with open(src, 'w') as f:
@@ -236,14 +222,12 @@ def run_case(body, env, td, want_err=None):
     if b.returncode != 0:
         return 'build failed: ' + b.stderr[-800:]
     e = dict(os.environ)
-    for k in ('MOJO_GC', 'MOJO_GC_STRESS', 'MOJO_GC_MB', 'MOJO_GC_STATS', 'MOJO_GC_SITES'):
+    for k in ('MOJO_GC', 'MOJO_GC_STRESS', 'MOJO_GC_MB', 'MOJO_GC_STATS'):
         e.pop(k, None)
     e.update(env)
     r = run_captured([exe],  text=True, env=e)
     if r.returncode != 0 or not r.stdout.startswith('OK'):
         return 'exit %d: %s %s' % (r.returncode, r.stdout.strip()[:300], r.stderr.strip()[-300:])
-    if want_err and not re.search(want_err, r.stderr):
-        return 'stderr does not match %r: %s' % (want_err, r.stderr.strip()[-300:])
     return None
 
 
@@ -255,14 +239,7 @@ def main():
             print(('FAIL  ' if err else 'ok    ') + name + ('\n      ' + err if err else ''))
             if err:
                 fails.append(name)
-        name = 'MOJO_GC_SITES names the call chain holding the live bytes'
-        err = run_case(SITES, {'MOJO_GC': '1', 'MOJO_GC_STATS': '1', 'MOJO_GC_SITES': '3'}, td,
-                       r'mojo-gc site 3\.9 MB 1000 objs:.*make_kept')
-        print(('FAIL  ' if err else 'ok    ') + name + ('\n      ' + err if err else ''))
-        if err:
-            fails.append(name)
-    total = len(CASES) + 1
-    print('%d/%d passed' % (total - len(fails), total))
+    print('%d/%d passed' % (len(CASES) - len(fails), len(CASES)))
     return 1 if fails else 0
 
 
