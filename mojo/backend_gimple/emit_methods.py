@@ -7393,15 +7393,68 @@ def _lmc_opt_box(gen, node, func, method: str, ot: str, ov) -> tuple[str, str] |
 
 def _dict_get_opt_ctype(gen, node) -> str:
     """The boxed `Optional` type of `d.get(k)` on a `.mojo` local or parameter
-    declared a `Dict` of value scalars; '' for any other call."""
+    declared a `Dict` of value scalars; '' for any other call.
+
+    Receives three sources of evidence that the receiver holds a
+    `Dict[K, V]` of value scalars (in priority order):
+      1. A struct field declared a `Dict[K, V]` (`self.d.get(k)`).
+      2. A local/parameter declared a `Dict[K, V]` (`d.get(k)`),
+         either recorded by `_note_opt_containers` or read off the
+         parameter's declaration annotation.
+      3. A local assigned from a callee whose declared return type is
+         `Dict[K, V]` (`var m = make(); m.get(k)` where
+         `make() -> Dict[String, Int]`).
+    The callee's annotation survives only as its C type (`MojoDict *`), so
+    we resolve it from the source AST in this pass.
+    """
     func = node.func
-    if (_as_str(func.member) != 'get' or len(node.args) != 1 or node.kwargs
-            or not isinstance(func.obj, gimple_ctypes.IdentExpr)):
+    if _as_str(func.member) != 'get' or len(node.args) != 1 or node.kwargs:
         return ''
+    if not isinstance(func.obj, gimple_ctypes.IdentExpr):
+        # Struct field receiver: `self.d.get(k)` — look up the field's
+        # declared annotation on the enclosing struct. Any other receiver
+        # shape (e.g. a call) answers the bare word.
+        if isinstance(func.obj, gimple_ctypes.MemberExpr):
+            base = getattr(func.obj, 'obj', None)
+            if (isinstance(base, gimple_ctypes.IdentExpr)
+                    and _as_str(base.name) == 'self' and gen._current_struct_name):
+                ann_key = gen._current_struct_name + '.' + _as_str(func.obj.member)
+                ann = gen._field_annotations.get(ann_key)
+                if ann:
+                    return gimple_ctypes.opt_box_ctype_of_dict(_as_str(ann))
+        return ''
+    # Local/parameter receiver: `d.get(k)`.
     name = _as_str(func.obj.name)
     boxed = gen._opt_dict_locals.get(name, '')
     if not boxed:
         ann = gen._cur_param_decl_ann.get(name)
+        if ann is None and name in gen.var_types:
+            # Case 3: `var m = make()` where `make() -> Dict[String, Int]`:
+            # find the binding in the current function body, take the
+            # callee name, then read its declared return annotation.
+            fn_node = getattr(gen, '_current_func_node', None)
+            if fn_node is not None:
+                body = getattr(fn_node, 'body', None) or []
+                for st in body:
+                    if (isinstance(st, gimple_ctypes.VarDecl)
+                            and _as_str(st.name) == name):
+                        val = getattr(st, 'value', None)
+                        if (isinstance(val, gimple_ctypes.CallExpr)
+                                and isinstance(val.func, gimple_ctypes.IdentExpr)):
+                            callee = _as_str(val.func.name)
+                            for mst in (getattr(gen, '_current_module_stmts',
+                                                  None) or []):
+                                if type(mst).__name__ != 'FunctionDef':
+                                    continue
+                                if getattr(mst, 'name', None) != callee:
+                                    continue
+                                rt = getattr(mst, 'return_type', None)
+                                if (isinstance(rt, str)
+                                        and rt.strip().startswith('Dict[')
+                                        and rt.strip().endswith(']')):
+                                    ann = rt.strip()
+                                    break
+                        break
         if ann and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo'):
             boxed = gimple_ctypes.opt_box_ctype_of_dict(_as_str(ann))
     return boxed
