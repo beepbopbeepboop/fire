@@ -55,6 +55,9 @@ def main():
     var u = LinkedList[UInt64](UInt64(42), UInt64(7))
     print(u.maybe_pop())
     print(u.pop())
+    var z = LinkedList[Int](0)
+    print(z.maybe_pop())
+    print(z.maybe_pop())
     var e = LinkedList[Int]()
     print(e.maybe_pop())
     print(len(e))
@@ -71,13 +74,10 @@ EXPECTED = (
     '7\n'
     '42\n'
     '0\n'
+    'None\n'
+    'None\n'
     '0\n'
 )
-
-# The empty-list `maybe_pop` above prints the erased Optional word (0);
-# real Mojo prints `None`. Pinning the word documents the current
-# Optional-erasure semantics, not the value: the take/copy defect this
-# test guards returned heap garbage for PRESENT elements of every type.
 
 
 def main() -> int:

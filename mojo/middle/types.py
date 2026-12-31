@@ -2494,6 +2494,64 @@ def _mlir_bracket_type_ctype(ann: str) -> str | None:
     return _dtype_token_ctype(dtype)
 
 
+# `Optional[T]` of a value scalar `T` is a pointer to a one-word cell holding
+# the value, 0 for None: the bare word of `T` cannot tell `Some(0)` from None.
+# Every other `Optional[T]` is the word of `T` (a pointer payload's NULL is
+# already None). The C type carries the payload type, so each conversion into a
+# slot of this type can box and each read can load.
+OPT_BOX_PREFIX = 'MojoOpt_'
+
+
+def opt_box_ctype_of(payload: str) -> str:
+    """The boxed-Optional C type for `Optional[payload]`, or '' when the
+    payload is not a value scalar."""
+    ct = _SCALAR_CTORS.get(payload, '')
+    if payload == 'Byte':
+        ct = 'uint8_t'
+    if not ct and (payload.startswith('Scalar[') or payload.startswith('SIMD[')):
+        ct = _mojo_type(payload)
+        if ct not in _SCALAR_CTORS.values():
+            return ''
+    if not ct:
+        return ''
+    return OPT_BOX_PREFIX + ct + ' *'
+
+
+def opt_box_ctype_of_dict(ann: str) -> str:
+    """The boxed C type `Dict[K, V].get` answers for the annotation or
+    constructor spelling `ann`, or '' when `V` is not a value scalar."""
+    ann = ann.strip()
+    if not (ann.startswith('Dict[') and ann.endswith(']')):
+        return ''
+    parts = _split_top_level_commas(ann[5:-1])
+    return opt_box_ctype_of(parts[1].strip()) if len(parts) == 2 else ''
+
+
+def is_opt_box(ctype: str) -> bool:
+    """A boxed `Optional` itself; a pointer to such a slot is not one."""
+    return (isinstance(ctype, str) and ctype.startswith(OPT_BOX_PREFIX)
+            and ctype.find('*') == len(ctype) - 1)
+
+
+def opt_box_payload(ctype: str) -> str:
+    """The payload C type of a boxed-Optional C type."""
+    return ctype[len(OPT_BOX_PREFIX):-2]
+
+
+def opt_box_kind(ctype: str) -> int:
+    """The `mojo_opt_str` / `mojo_opt_eq` payload letter of a boxed Optional."""
+    payload = opt_box_payload(ctype)
+    if payload == 'float':
+        return ord('f')
+    if payload == 'double' or payload == '__fp16':
+        return ord('d')
+    if payload == '_Bool':
+        return ord('b')
+    if payload.startswith('u'):
+        return ord('u')
+    return ord('i')
+
+
 def _mojo_type(ann: str | type | None) -> str:
     if not ann:
         return 'int64_t'
@@ -2588,7 +2646,11 @@ def _mojo_type(ann: str | type | None) -> str:
         if base in ERASED_SPAN_STRUCTS:
             return 'Span *'
         if base == 'Optional':
-            return _mojo_type(_split_top_level_commas(inner)[0].strip())
+            _payload = _split_top_level_commas(inner)[0].strip()
+            _box = opt_box_ctype_of(_payload)
+            if _box:
+                return _box
+            return _mojo_type(_payload)
         if base == 'SIMD':
             # `SIMD[<dtype>, N]` (any N) is scalar-erased to the C type of the
             # dtype. Integer and unresolvable dtypes fall through to the

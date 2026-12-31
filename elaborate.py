@@ -33,6 +33,7 @@ from gimple_codegen import _mojo_type
 from mojo.middle.exprtypes import _is_concrete_type_arg
 from mojo.middle.types import _body_builds_struct_tuple
 from mojo.middle.out_result import lower_pointer_out_results
+from mojo.middle.writable_defaults import instance_default_methods
 
 
 class ConformanceError(Exception):
@@ -5022,6 +5023,11 @@ class Elaborator:
             renames.append((mention, n_mangled))
 
         _, concrete = mm.monomorphize_source(tmpl, targs)
+        # The `Writable` defaults are written for the instance's field types.
+        _defaults = instance_default_methods(concrete, struct_name, type_args)
+        if _defaults:
+            tmpl = tmpl.rstrip() + '\n' + _defaults
+            _, concrete = mm.monomorphize_source(tmpl, targs)
         # The instance is its own compilation unit: it sees the names its home module
         # imports, or a call to one of them (`mulhi` from std.gpu.intrinsics in a
         # method body) would bind to a weak stub that fails at run time.

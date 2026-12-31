@@ -192,6 +192,13 @@ def _list_store_decision(gen, vtype: str, elem: str, vname: str = '') -> tuple:
     return 'word', ''
 
 
+def _opt_elem_value(gen, vtype: str, v, elem: str) -> tuple:
+    """The value to store into a list whose elements are boxed `Optional`s."""
+    if gimple_ctypes.is_opt_box(elem) and vtype != elem:
+        return elem, gen._coerce_to_type(vtype, elem, v)
+    return vtype, v
+
+
 def _list_store_suffix(gen, vtype: str, elem: str, vname: str = '') -> str:
     """The `mojo_list_set_<suf>` accessor for a slot write — see
     `_list_store_decision`, which also answers the kind byte the setter
@@ -295,15 +302,7 @@ def gen_stmt(gen, node):
     if isinstance(node, gimple_ctypes.PassStmt):
         gen._gen_stmt_PassStmt(node)
     elif isinstance(node, gimple_ctypes.VarDecl):
-        if isinstance(node.name, str) and ginf.maybe_stack_alloc_owned_ctor(
-                gen, node.name, node.value, getattr(node, 'type_ann', None)):
-            pass  # fully handled — see gimple_gen_infra.py's Phase 6 section
-        else:
-            gen._decl_value_node = node.value
-            gen._decl_rhs_val = ''
-            gen._gen_stmt_VarDecl(node)
-            ginf.maybe_push_owned_local(gen, node.name, node.value)
-            gen._decl_value_node = None
+        _lower_declaration(gen, node)
     elif isinstance(node, gimple_ctypes.AssignStmt):
         if (isinstance(node.target, IdentExpr)
                 and ginf.maybe_stack_alloc_owned_ctor(
@@ -682,6 +681,67 @@ def _record_bool_valued(gen, name: str, value, force_bool=False) -> None:
         # _quick_type is best-effort by contract; a node it cannot type
         # simply leaves the name unmarked (the old behaviour).
         pass
+
+
+def _note_opt_containers(gen, name: str, ann, value) -> object:
+    """For a `.mojo` declaration of a container of value-scalar `Optional`s:
+    record a `Dict`'s boxed value type, and answer `value` with each element of
+    a `List[Optional[T]]` literal wrapped as `Optional[T](element)`."""
+    if not _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo'):
+        return value
+    text = _as_str(ann) if isinstance(ann, str) else ''
+    if not text and isinstance(value, gimple_ctypes.CallExpr) and isinstance(value.func, gimple_ctypes.SubscriptExpr):
+        base = value.func.obj
+        index = value.func.index
+        if (isinstance(base, gimple_ctypes.IdentExpr) and _as_str(base.name) == 'Dict'
+                and isinstance(index, gimple_ctypes.TupleExpr) and len(index.elements) == 2
+                and isinstance(index.elements[1], gimple_ctypes.IdentExpr)):
+            boxed = gimple_ctypes.opt_box_ctype_of(_as_str(index.elements[1].name))
+            if boxed:
+                gen._opt_dict_locals[name] = boxed
+        return value
+    boxed = gimple_ctypes.opt_box_ctype_of_dict(text)
+    if boxed:
+        gen._opt_dict_locals[name] = boxed
+    if (isinstance(value, gimple_ctypes.ListExpr) and text.startswith('List[Optional[')
+            and text.endswith(']]')):
+        payload = text[14:-2].strip()
+        if gimple_ctypes.opt_box_ctype_of(payload):
+            wrapped = []
+            for element in value.elements:
+                ctor = gimple_ctypes.SubscriptExpr(
+                    obj=gimple_ctypes.IdentExpr(name='Optional'),
+                    index=gimple_ctypes.IdentExpr(name=payload))
+                args = [] if gen._is_none_literal(element) else [element]
+                wrapped.append(gimple_ctypes.CallExpr(func=ctor, args=args))
+            return gimple_ctypes.ListExpr(elements=wrapped)
+    return value
+
+
+def _lower_declaration(gen, node) -> None:
+    """A `var` statement: in caller storage when its constructor allows that,
+    else `_gen_stmt_VarDecl`."""
+    original = node.value
+    value = original
+    if value is not None and isinstance(node.name, str):
+        value = _note_opt_containers(gen, _as_str(node.name), node.type_ann, original)
+    wrapped = value is not original
+    if wrapped:
+        node = gimple_ctypes.VarDecl(name=node.name, type_ann=node.type_ann,
+                                     value=value, line=node.line)
+    if isinstance(node.name, str) and ginf.maybe_stack_alloc_owned_ctor(
+            gen, node.name, node.value, getattr(node, 'type_ann', None)):
+        pass  # fully handled — see gimple_gen_infra.py's Phase 6 section
+    else:
+        gen._decl_value_node = node.value
+        gen._decl_rhs_val = ''
+        gen._gen_stmt_VarDecl(node)
+        ginf.maybe_push_owned_local(gen, node.name, node.value)
+        gen._decl_value_node = None
+    if wrapped:
+        # The literal's elements are cells; the list's name has to say so.
+        _elem_put(gen, _as_str(gen._cname(node.name)),
+                  gimple_ctypes.opt_box_ctype_of(_as_str(node.type_ann)[14:-2].strip()))
 
 
 def _gen_stmt_VarDecl(gen, node):
@@ -1854,6 +1914,7 @@ def _ost_opaque_list_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
         elif obj_v in gen._nested_elem_types:
             elem = gen._nested_elem_types[obj_v]
     elem = elem or 'int64_t'
+    vtype, v = _opt_elem_value(gen, vtype, v, elem)
     suf = _list_store_suffix(gen, vtype, elem, v)
     ev_cast = gen._cast_for_list(vtype, v, suf)
     _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
@@ -2666,8 +2727,14 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # A pointer GLOBAL field needs no conversion: its branches
             # below route through `_safe_coerce_emit`, which unwraps a
             # boxed word to 0 before casting to the pointer type.
-            v = gen._new_val('int64_t', '0')
-            vtype = 'int64_t'
+            # A boxed Optional takes a typed NULL: the word 0 is `Some(0)`.
+            _null_t = 'int64_t'
+            if gimple_ctypes.is_opt_box(_as_str(_decl_t_before)):
+                _null_t = _as_str(_decl_t_before)
+                v = gen._new_val(_null_t, '(' + _null_t + ')0')
+            else:
+                v = gen._new_val('int64_t', '0')
+            vtype = _null_t
             _tagged_bind = False
         if _tagged_bind and _unboxable_ptr and not _box_holding:
             raise RuntimeError(
@@ -3813,6 +3880,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 return
         if gimple_ctypes.TypeLattice.is_list(ot):
             elem = gen._elem_of(obj_v)
+            vtype, v = _opt_elem_value(gen, vtype, v, elem)
             suf  = _list_store_suffix(gen, vtype, elem, v)
             idx64 = ginf.index_int64(gen, idx_v)
             ev_cast = gen._cast_for_list(vtype, v, suf)
@@ -4738,6 +4806,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             pass
         if gimple_ctypes.TypeLattice.is_list(ot):
             elem = gen._elem_of(obj_v)
+            vtype, v = _opt_elem_value(gen, vtype, v, elem)
             suf  = _list_store_suffix(gen, vtype, elem, v)
             idx64 = ginf.index_int64(gen, idx_v)
             # The cast the AssignStmt arm applies: the suffix now follows
@@ -4800,6 +4869,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 ip = gen._cast('int64_t', f"{obj_v}")
                 lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
                 elem = gen._elem_of(obj_v)
+                vtype, v = _opt_elem_value(gen, vtype, v, elem)
                 suf = _list_store_suffix(gen, vtype, elem, v)
                 idx64 = ginf.index_int64(gen, idx_v)
                 ev_cast = gen._cast_for_list(vtype, v, suf)
@@ -5118,6 +5188,8 @@ def _check_float_arm_into_annotated_pointer(gen, vtype, node=None) -> None:
     _vt = _as_str(vtype)
     if not gimple_ctypes.TypeLattice.ends_in_star(_rt):
         return
+    if gimple_ctypes.is_opt_box(_rt):
+        return  # the value is boxed into the `Optional`, not cast to a pointer
     if (gimple_ctypes.TypeLattice.is_double(_vt) or gimple_ctypes.TypeLattice.is_c_float(_vt)):
         raise TypeError(
             f"function {_as_str(getattr(gen, 'current_func_name', '') or '?')!r} "
@@ -7728,6 +7800,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
             it2, idx_v = gen.lower_expr(target.index)
             if gimple_ctypes.TypeLattice.is_list(ot):
                 elem = gen._elem_of(obj_v)
+                vtype, v = _opt_elem_value(gen, vtype, v, elem)
                 suf  = _list_store_suffix(gen, vtype, elem, v)
                 idx64 = ginf.index_int64(gen, idx_v)
                 ev_cast = gen._cast_for_list(vtype, v, suf)
@@ -7753,6 +7826,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                     lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
                     idx64 = gen._cast('int64_t', idx_v)
                     elem = gen._elem_of(obj_v) or 'int64_t'
+                    vtype, v = _opt_elem_value(gen, vtype, v, elem)
                     suf = _list_store_suffix(gen, vtype, elem, v)
                     ev_cast = gen._cast_for_list(vtype, v, suf)
                     _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)

@@ -7310,7 +7310,79 @@ def _lmc_string_writer(gen, node: gimple_ctypes.CallExpr):
     return _mutator_none_value(gen)
 
 
+def _opt_box_load(gen, ot: str, ov) -> tuple[str, str]:
+    """The value held by a boxed `Optional`; the runtime aborts on None."""
+    ct = gimple_ctypes.opt_box_payload(ot)
+    cell = gen._cast('void *', ov)
+    if ct == 'double' or ct == 'float' or ct == '__fp16':
+        wide = gen._call_expr('double', 'mojo_opt_double', [('void *', cell)])
+        return ct, wide if ct == 'double' else gen._cast(ct, wide)
+    word = gen._call_expr('int64_t', 'mojo_opt_word', [('void *', cell)])
+    return ct, word if ct == 'int64_t' else gen._cast(ct, word)
+
+
+def _lmc_opt_box(gen, node, func, method: str, ot: str, ov) -> tuple[str, str] | None:
+    """The methods of a boxed `Optional` (`types.opt_box_ctype_of`)."""
+    if (method == 'value' or method == 'unsafe_value') and not node.args:
+        return _opt_box_load(gen, ot, ov)
+    if (method == 'take' or method == 'unsafe_take') and not node.args:
+        ct, val = _opt_box_load(gen, ot, ov)
+        # A move out: the Optional is left holding None.
+        gen._gen_stmt_AssignStmt(gimple_ctypes.AssignStmt(
+            target=func.obj, value=gimple_ctypes.NoneLiteral(), line=node.line))
+        return ct, val
+    if method == 'copy' and not node.args:
+        return ot, ov
+    if method == 'or_else' and len(node.args) == 1:
+        ct = gimple_ctypes.opt_box_payload(ot)
+        dt, dv = gen.lower_expr(node.args[0])
+        fallback = gen._coerce_to_type(dt, ct, dv)
+        res = gen._new_temp(ct)
+        some = gen._new_bb()
+        none = gen._new_bb()
+        done = gen._new_bb()
+        word = gen._cast('int64_t', ov)
+        zero = gen._new_val('int64_t', '0LL')
+        gen._cond_goto(gen._cmp(word, '!=', zero), some, none)
+        gen._emit_label(some)
+        loaded_t, loaded = _opt_box_load(gen, ot, ov)
+        gen._copy(res, loaded)
+        gen._goto(done)
+        gen._emit_label(none)
+        gen._copy(res, fallback)
+        gen._goto(done)
+        gen._emit_label(done)
+        return ct, res
+    return None
+
+
+def _dict_get_opt_ctype(gen, node) -> str:
+    """The boxed `Optional` type of `d.get(k)` on a `.mojo` local or parameter
+    declared a `Dict` of value scalars; '' for any other call."""
+    func = node.func
+    if (_as_str(func.member) != 'get' or len(node.args) != 1 or node.kwargs
+            or not isinstance(func.obj, gimple_ctypes.IdentExpr)):
+        return ''
+    name = _as_str(func.obj.name)
+    boxed = gen._opt_dict_locals.get(name, '')
+    if not boxed:
+        ann = gen._cur_param_decl_ann.get(name)
+        if ann and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.mojo'):
+            boxed = gimple_ctypes.opt_box_ctype_of_dict(_as_str(ann))
+    return boxed
+
+
 def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = False) -> tuple[str, str]:
+    """`_lower_method_call_word`, with `Dict.get`'s `Optional` boxed."""
+    boxed = _dict_get_opt_ctype(gen, node)
+    wtype, value = _lower_method_call_word(gen, node, _no_dyn_split)
+    if boxed:
+        # The word is None for an absent key, else the stored value.
+        return boxed, gen._coerce_to_type(wtype, boxed, value)
+    return wtype, value
+
+
+def _lower_method_call_word(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = False) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
 
@@ -8201,6 +8273,10 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             _cr_ov, _cr_ot, _as_str(func.member), node)
 
     ot, ov = gen.lower_expr(func.obj)
+    if gimple_ctypes.is_opt_box(ot):
+        _oc = _lmc_opt_box(gen, node, func, _as_str(func.member), ot, ov)
+        if _oc is not None:
+            return _oc
     # `self._decolor(x)` where `_decolor` is a @property RETURNING a callable
     # (Lib/argparse.py >= 3.15: the getter returns `self._cached_decolor`):
     # the call is (read the property)(x), not a call ON the getter. Direct
@@ -10919,6 +10995,8 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         at, av = gen.lower_expr(args[1])
         idx64 = gen._new_val('int64_t', f"(int64_t) {iv_}")
         elem = gen._elem_of(ov)
+        if gimple_ctypes.is_opt_box(elem):
+            at, av = elem, gen._coerce_to_type(at, elem, av)
         # The insert flavour follows the VALUE's kind, exactly as the
         # subscript store's does (`_list_store_decision` in emit_stmts):
         # choosing it from the list's element type truncated a double
@@ -10935,6 +11013,12 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         return _mutator_none_value(gen)
     if method == 'append' and args:
         at, av = gen.lower_expr(args[0])
+        _opt_elem = gen._elem_of(ov)
+        if gimple_ctypes.is_opt_box(_opt_elem):
+            _cell = gen._coerce_to_type(at, _opt_elem, av)
+            gen._emit_call('void', '', 'mojo_list_append_int',
+                           [('MojoList *', ov), ('int64_t', gen._cast('int64_t', _cell))])
+            return _mutator_none_value(gen)
         # A literal `None` appended beside other kinds is the shared None box,
         # under its own slot kind; otherwise `[1, 2].append(None)` stored the
         # integer 0 and printed `[1, 2, 0]` (flow/34_none_then_list).

@@ -4137,6 +4137,129 @@ int64_t mojo_box_none(void)
     return none_word;
 }
 
+void *mojo_opt_some(int64_t bits)
+{
+    int64_t *cell = (int64_t *)malloc(sizeof(int64_t));
+    if (!cell) abort();
+    *cell = bits;
+    return cell;
+}
+
+void *mojo_opt_some_word(int64_t w)
+{
+    return mojo_word_is_none(w) ? NULL : mojo_opt_some(mojo_box_int(w));
+}
+
+void *mojo_opt_some_double(double v)
+{
+    int64_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    return mojo_opt_some(bits);
+}
+
+void *mojo_opt_some_float_word(int64_t w)
+{
+    if (mojo_word_is_none(w)) return NULL;
+    return mojo_opt_some_double(mojo_is_boxed(w) ? mojo_box_double(w) : (double)w);
+}
+
+int64_t mojo_opt_word(void *cell)
+{
+    if (!cell) {
+        fflush(stdout);
+        fputs("ABORT: `Optional.value()` called on empty `Optional`\n", stderr);
+        abort();
+    }
+    return *(int64_t *)cell;
+}
+
+double mojo_opt_double(void *cell)
+{
+    int64_t bits = mojo_opt_word(cell);
+    double v;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+char *mojo_opt_str(void *cell, int kind)
+{
+    if (!cell) return mojo_str_own((char *)"None");
+    switch (kind) {
+    case 'd': return mojo_repr_float(mojo_opt_double(cell));
+    case 'f': return mojo_repr_float32((float)mojo_opt_double(cell));
+    case 'u': return mojo_str_from_uint((uint64_t)mojo_opt_word(cell));
+    case 'b': return mojo_str_own((char *)(mojo_opt_word(cell) ? "True" : "False"));
+    default:  return mojo_str_from_int(mojo_opt_word(cell));
+    }
+}
+
+char *mojo_opt_repr(void *cell, int kind, const char *ctype)
+{
+    /* The dtype and the scalar's name, from the C type of the payload. */
+    static const char *const names[][3] = {
+        {"int64_t", "int", "Int"}, {"int8_t", "int8", "Int8"},
+        {"int16_t", "int16", "Int16"}, {"int32_t", "int32", "Int32"},
+        {"int", "int32", "Int32"}, {"uint64_t", "uint64", "UInt64"},
+        {"uint8_t", "uint8", "UInt8"}, {"uint16_t", "uint16", "UInt16"},
+        {"uint32_t", "uint32", "UInt32"}, {"socklen_t", "uint32", "UInt32"},
+        {"float", "float32", "Float32"}, {"double", "float64", "Float64"},
+        {"__fp16", "float16", "Float16"}, {"_Bool", "bool", "Bool"},
+    };
+    size_t i = 0;
+    while (i + 1 < sizeof(names) / sizeof(names[0]) && strcmp(names[i][0], ctype))
+        i++;
+    char *value = mojo_opt_str(cell, kind);
+    size_t size = strlen(value) + 96;
+    char *out = (char *)malloc(size);
+    if (!out) abort();
+    if (kind == 'b')
+        snprintf(out, size, "Optional[Bool](%s)", value);
+    else if (!cell)
+        snprintf(out, size, "Optional[SIMD[DType.%s, 1]](None)", names[i][1]);
+    else
+        snprintf(out, size, "Optional[SIMD[DType.%s, 1]](%s(%s))",
+                 names[i][1], names[i][2], value);
+    free(value);
+    return out;
+}
+
+char *mojo_repr_mojo_str(const char *s)
+{
+    if (!s) return mojo_str_own((char *)"None");
+    static const char hx[] = "0123456789abcdef";
+    const unsigned char *u = (const unsigned char *)s;
+    size_t len = strlen(s);
+    char *out = (char *)malloc(len * 4 + 3);
+    if (!out) abort();
+    char *p = out;
+    *p++ = '\'';
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = u[i];
+        /* The NUL character of a str is C0 80 (see mojo_str_put_n). */
+        if (c == 0xC0 && u[i + 1] == 0x80) {
+            c = 0;
+            i++;
+        }
+        if (c == '\'' || c == '\\') { *p++ = '\\'; *p++ = (char)c; }
+        else if (c == '\n') { *p++ = '\\'; *p++ = 'n'; }
+        else if (c == '\r') { *p++ = '\\'; *p++ = 'r'; }
+        else if (c == '\t') { *p++ = '\\'; *p++ = 't'; }
+        else if (c < 0x20 || c == 0x7f) {
+            *p++ = '\\'; *p++ = 'x'; *p++ = hx[c >> 4]; *p++ = hx[c & 15];
+        } else *p++ = (char)c;
+    }
+    *p++ = '\'';
+    *p = '\0';
+    return out;
+}
+
+int mojo_opt_eq(void *a, void *b, int kind)
+{
+    if (!a || !b) return a == b;
+    if (kind == 'd' || kind == 'f') return mojo_opt_double(a) == mojo_opt_double(b);
+    return mojo_opt_word(a) == mojo_opt_word(b);
+}
+
 /* A container pointer word headed for a box-holding local (`box_word_value`'s
  * container arm). A callee returning `dict | None` as its container type
  * spells None as NULL; the local answers `is None` by the BOX's kind
@@ -34723,7 +34846,7 @@ void mojo_fmt_str_str(char *tname, int64_t v, int64_t writer) {
 
 void mojo_fmt_repr_str(char *tname, int64_t v, int64_t writer) {
     (void)tname;
-    int_write(writer, mojo_repr_str((char *)(intptr_t)v));
+    int_write(writer, mojo_repr_mojo_str((char *)(intptr_t)v));
 }
 
 void mojo_fmt_unsupported(char *tname, int64_t v, int64_t writer) {

@@ -18,6 +18,7 @@ from exec_budget import run_captured
 
 SOURCE = '''\
 from std.collections import LinkedList
+from std.collections import Set
 
 struct W(Copyable, Movable, Writable):
     var x: Int
@@ -50,6 +51,46 @@ struct Outer(Copyable, Movable, Writable):
         self.w = 3
         self.g = 0.1
 
+@fieldwise_init
+struct G[T: Copyable & Writable & Deinitable](Writable):
+    var v: Self.T
+
+@fieldwise_init
+struct C(Writable):
+    var xs: List[Int]
+    var ss: List[String]
+    var nest: List[List[Int]]
+    var d: Dict[String, Int]
+    var se: Set[Int]
+    var o: Optional[Int]
+    var os: Optional[String]
+
+def containers():
+    var d = Dict[String, Int]()
+    d["k'"] = 1
+    d["j"] = 2
+    var se = Set[Int]()
+    se.add(3)
+    se.add(4)
+    var c = C([1, 2], ["a'b"], [[1], []], d^, se^, None, String("z"))
+    print(c)
+    print(repr(c))
+    var c2 = C([], [], [], Dict[String, Int](), Set[Int](), 0, None)
+    print(c2)
+    print(repr(c2))
+    var g = G[Int](3)
+    print(g)
+    print(repr(g))
+    var g2 = G[String]("q'")
+    print(g2)
+    print(repr(g2))
+    var x = 7
+    var y: Int = 8
+    var u: Optional[UInt64] = UInt64(1)
+    print(repr(3), repr(x), repr(y), repr(x + 1))
+    print(repr(u), repr(Optional[Int](0)), repr(Optional[Bool](False)))
+    print(repr(String("a'b")), repr(Float32(2.5)))
+
 def main():
     var l = LinkedList[W](W(1))
     print(repr(l))
@@ -60,6 +101,7 @@ def main():
     var f = LinkedList[Float32](1.5, 0.1)
     print(repr(f))
     print(f)
+    containers()
 '''
 EXPECTED = (
     "LinkedList[W]([W(x=Int(1), f=Float64(1.5), s='ab', b=True, u=UInt8(7), big=UInt64(18446744073709551615))])\n"
@@ -69,6 +111,17 @@ EXPECTED = (
     'Outer(i=Inner(a=Int(2)), w=Int32(3), g=Float32(0.1))\n'
     'LinkedList[Float32]([Float32(1.5), Float32(0.1)])\n'
     '[1.5, 0.1]\n'
+    "C(xs=[1, 2], ss=[a'b], nest=[[1], []], d={k': 1, j: 2}, se={3, 4}, o=None, os=z)\n"
+    "C(xs=List[SIMD[DType.int, 1]]([Int(1), Int(2)]), ss=List[String](['a\\'b']), nest=List[List[SIMD[DType.int, 1]]]([List[SIMD[DType.int, 1]]([Int(1)]), List[SIMD[DType.int, 1]]([])]), d=Dict[String, SIMD[DType.int, 1]]({'k\\'': Int(1), 'j': Int(2)}), se=Set[SIMD[DType.int, 1], Hasher=AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]({Int(3), Int(4)}), o=Optional[SIMD[DType.int, 1]](None), os=Optional[String]('z'))\n"
+    'C(xs=[], ss=[], nest=[], d={}, se={}, o=0, os=None)\n'
+    'C(xs=List[SIMD[DType.int, 1]]([]), ss=List[String]([]), nest=List[List[SIMD[DType.int, 1]]]([]), d=Dict[String, SIMD[DType.int, 1]]({}), se=Set[SIMD[DType.int, 1], Hasher=AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]({}), o=Optional[SIMD[DType.int, 1]](Int(0)), os=Optional[String](None))\n'
+    'G[SIMD[DType.int, 1]](v=3)\n'
+    'G[SIMD[DType.int, 1]](v=Int(3))\n'
+    "G[String](v=q')\n"
+    "G[String](v='q\\'')\n"
+    'Int(3) Int(7) Int(8) Int(8)\n'
+    'Optional[SIMD[DType.uint64, 1]](UInt64(1)) Optional[SIMD[DType.int, 1]](Int(0)) Optional[Bool](False)\n'
+    "'a\\'b' Float32(2.5)\n"
 )
 
 
