@@ -2864,9 +2864,17 @@ def raise_class_name(value, structs: dict | None = None) -> str | None:
         # business — the emitter's own constructor path already handles a
         # declared class, and `raise MyErr()` builds today.
         return None
-    if name not in CPYTHON_EXCEPTION_BASES:
+    if name not in CPYTHON_EXCEPTION_BASES and name != MOJO_ERROR_CLASS:
         return None
     return name
+
+
+#: Mojo's own exception type, the prelude's `Error`. It has no CPython base, so
+#: it is not in `CPYTHON_EXCEPTION_BASES` (which also decides `except` matching),
+#: and a unit that imports nothing has no declaration of it. A `raise` of it
+#: needs none: nothing in the image can catch or read the value, so its
+#: arguments are evaluated and the process leaves with status 1.
+MOJO_ERROR_CLASS = "Error"
 
 
 def raise_arg_exprs(value) -> list:

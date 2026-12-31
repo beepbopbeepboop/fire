@@ -1208,6 +1208,25 @@ CASES = [
      "def main(n):\n"
      "    print(loop_exits())\n"
      "    return 0\n", 0),
+    # Mojo's `Error` is the prelude's: a unit that imports nothing has no
+    # declaration of it, and raising one needs none.
+    ("a_raise_of_error_leaves_with_status_1",
+     "def bad(s: String) raises:\n"
+     "    raise Error(\"no: \", s)\n"
+     "\n"
+     "def main(n) raises:\n"
+     "    print(1)\n"
+     "    bad(\"x\")\n"
+     "    print(2)\n"
+     "    return 0\n",
+     "def bad(s):\n"
+     "    raise Exception(\"no: \", s)\n"
+     "\n"
+     "def main(n):\n"
+     "    print(1)\n"
+     "    bad(\"x\")\n"
+     "    print(2)\n"
+     "    return 0\n", 0),
 ]
 
 # ── the REFUSED table ───────────────────────────────────────────────────────
