@@ -5777,8 +5777,7 @@ test('linked-list-hash-values', [PY, 'test_linked_list_hash_values.py'], mem='ti
 test('linked-list-link-mode-builds', [PY, 'test_linked_list_link_mode_builds.py'], mem='tiny',
      extra=['test_linked_list_link_mode_builds.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList builds link for String/Float/Bool/narrow/UInt64/Int32',
-     disabled='bugs/gate-linked-list-link-mode-builds.md')
+     desc='link-mode LinkedList builds link for String/Float/Bool/narrow/UInt64/Int32')
 # Link-mode `for x in l` iteration over LinkedList[T]: the struct-iter
 # dispatch gate (signature table, ref __iter__ overload), the
 # return-position generic ctor in __iter__'s body, and the `-> Self.Element`
