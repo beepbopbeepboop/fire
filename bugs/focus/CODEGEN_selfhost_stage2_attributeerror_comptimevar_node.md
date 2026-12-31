@@ -6585,3 +6585,19 @@ unsupported operand type(s) for +: 'str' and 'int'` (`cpp_core` in the next
 run). Both `-O2` runs at default collector settings printed it; the `-O0` run
 reached 40 GB without it. Likely the collector missing a live block; it may be
 latent at `-O0`.
+
+### Where the memory is (2026-12-31, `MOJO_GC_SITES=30`)
+
+After 30 min (factor 1): 18.6 GB resident, 2.6 GB live in 38M objects; the run
+is then still mostly parsing and solving. **No site dominates.** Largest:
+`mojo_id` (256 MB table, 6M boxes, 5M of them from
+`fire_compiler._scan_yield_bearing`); parser dicts under `_parse_funcdef`
+(220 MB, 450k dicts); `Token` (140 MB, 3.7M); the rest is AST and solver nodes.
+The 2.5 GB `MOJO_GC_FACTOR=1` allows as garbage, plus 16-32 B of block table and
+registry per object and malloc rounding, make up the rest of the resident size.
+
+So removing any one source cannot close the gap to stage1's 16 GB. The choice
+is structural: (a) a runtime-owned size-class heap with mark bits beside the
+blocks, replacing libc malloc plus a hashed block table (the collector's own
+note calls this the larger shape); or (b) typed, compact representations for
+the objects above (no box per `id()`, no dict per function node).
