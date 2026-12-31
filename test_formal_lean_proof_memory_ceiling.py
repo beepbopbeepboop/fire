@@ -155,6 +155,38 @@ class TestPerProofMemoryCeiling(unittest.TestCase):
                          % (call["argv"],))
 
     # ------------------------------------------------------------------
+    # a memory refusal is asked again one thread at a time, same ceiling
+    # ------------------------------------------------------------------
+
+    def _refusing_run_lean(self, refuse_serial):
+        def run(lean, args, **kw):
+            self._fake_run_lean(lean, args, **kw)
+            if kw.get("threads") == 1 and not refuse_serial:
+                return L.LeanRun(0, "", "", None, 0.0, 0.0, 0, 0)
+            return L.LeanRun(1, "p.lean:1:8: error: (kernel) excessive memory "
+                             "consumption detected", "", None, 0.0, 0.0, 0, 0)
+        return run
+
+    def test_memory_refusal_is_retried_serially_under_the_same_ceiling(self):
+        L.run_lean = self._refusing_run_lean(refuse_serial=False)
+        ok = L._run_lean(self.proof_path, self.lib_dir, "lean", 10.0, 10.0)[0]
+        self.assertTrue(ok)
+        runs = [c["argv"] for c in self.calls if c["args"] != ["--version"]]
+        self.assertEqual([a[a.index("-j") + 1] for a in runs],
+                         [str(L.LEAN_THREADS), "1"])
+        self.assertEqual({a[a.index("-M") + 1] for a in runs}, {"6144"})
+
+    def test_serial_refusal_is_marked_and_only_that_one_replays(self):
+        L.run_lean = self._refusing_run_lean(refuse_serial=True)
+        ok, detail, _n, _x = L._run_lean(self.proof_path, self.lib_dir,
+                                         "lean", 10.0, 10.0)
+        self.assertFalse(ok)
+        self.assertFalse(L._stale_memory_refusal(ok, detail))
+        self.assertTrue(L._stale_memory_refusal(
+            False, detail.replace(L.SERIAL_REFUSAL_MARK, "")))
+        self.assertFalse(L._stale_memory_refusal(False, "error: type mismatch"))
+
+    # ------------------------------------------------------------------
     # (e) the verdict key changes with the ceiling for the same proof bytes
     # ------------------------------------------------------------------
 

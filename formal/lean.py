@@ -2243,7 +2243,7 @@ def proof_census(proof_path: str, repo_root: str | None = None,
     except Exception:
         lib = {}
     stored = cas_lookup_verdict(key)
-    if stored is not None:
+    if stored is not None and not _stale_memory_refusal(stored[0], stored[4]):
         ok, n_sorries, lib_sorries, lib_detail, detail = stored
         lib = _lib_from_record(lib, lib_sorries, lib_detail)
         return census(ok, detail, True, n_sorries, lib)
@@ -2511,6 +2511,19 @@ def check_proof(proof_path: str, repo_root: str | None = None,
     return ok, detail
 
 
+#: Appended to the detail of a memory refusal that was ALSO refused one thread
+#: at a time.  `proof_census` reads its absence as "this stored refusal was
+#: recorded before the serial retry existed" and re-runs rather than replays.
+SERIAL_REFUSAL_MARK = "[refused with one thread too]"
+
+
+def _stale_memory_refusal(ok: bool, detail: str) -> bool:
+    """True for a stored failure the serial retry has never been asked about."""
+    return (not ok
+            and lean_refused_on_its_own_memory_ceiling(detail) is not None
+            and SERIAL_REFUSAL_MARK not in detail)
+
+
 def _run_lean(proof_path: str, lib_dir: str, lean: str, wall_s: float,
               cpu_s: float | None = None,
               mem_mb: int | None = None) -> tuple:
@@ -2583,12 +2596,30 @@ def _run_lean(proof_path: str, lib_dir: str, lean: str, wall_s: float,
     result = run_lean(lean, [os.path.basename(proof_path)], env=env,
                       wall_s=wall_s, cpu_s=cpu_s, mem_mb=mb,
                       cwd=os.path.dirname(os.path.abspath(proof_path)))
+    # `-M` bounds the whole PROCESS, and with several threads the heavy
+    # declarations of one file are elaborated and kernel-checked at the same
+    # time, so the process holds their sum.  A refusal under parallel
+    # elaboration is therefore not yet the answer to "does this file check
+    # under this ceiling": ask again one declaration at a time, under the SAME
+    # ceiling and bounds.  Measured: the twice-entered conditional callee's
+    # two-walk file is refused at `-j 4 -M 6144` and checks at `-j 1 -M 6144`.
+    # Only a refused run pays for the second pass.
+    refused_serially = False
+    if (not result.exceeded and result.returncode != 0 and LEAN_THREADS > 1
+            and lean_refused_on_its_own_memory_ceiling(
+                (result.stdout or "") + (result.stderr or ""))):
+        result = run_lean(lean, [os.path.basename(proof_path)], env=env,
+                          wall_s=wall_s, cpu_s=cpu_s, mem_mb=mb, threads=1,
+                          cwd=os.path.dirname(os.path.abspath(proof_path)))
+        refused_serially = True
     if result.exceeded:
         return False, result.exceeded, None, result.exceeded
     n_sorries = _census_from_output(
         (result.stdout or "") + (result.stderr or ""),
         _read_lines(proof_path))[0]
     if result.returncode != 0:
-        return (False, (result.stderr or result.stdout or "lean failed").strip(),
-                n_sorries, None)
+        detail = (result.stderr or result.stdout or "lean failed").strip()
+        if refused_serially and lean_refused_on_its_own_memory_ceiling(detail):
+            detail += "\n" + SERIAL_REFUSAL_MARK
+        return False, detail, n_sorries, None
     return True, "", n_sorries, None
