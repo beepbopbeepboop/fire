@@ -2314,7 +2314,7 @@ def _re_word_of(gen, t, v):
 def _held_word(gen, t, v):
     """`v` as the word it already is: `_to_int64` boxes a Python int, which an
     `int64_t` value of unknown kind (a string box, say) must not be."""
-    return v if t == 'int64_t' else gen._to_int64(t, v)
+    return v if gimple_ctypes.TypeLattice.is_word(t) else gen._to_int64(t, v)
 
 
 def _re_word_arg(gen, expr):
@@ -3700,7 +3700,7 @@ def _lmc_file_handle(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov
             _dt, _dv = gen.lower_expr(_arg)
             if gimple_ctypes.TypeLattice.is_float(_dt):
                 _dv_cast = gen._rt_call('char *', 'mojo_repr_float', [_dv])
-            elif _dt == 'int64_t' and not ginf._proven_plain_number(gen, _dv):
+            elif gimple_ctypes.TypeLattice.is_word(_dt) and not ginf._proven_plain_number(gen, _dv):
                 # A word of unknown kind: the string it holds, if it holds one.
                 _dv_cast = gen._call_expr('char *', 'mojo_word_str_or_none', [('int64_t', _dv)])
             elif (gimple_ctypes.TypeLattice.is_int_word(_dt)
@@ -7339,11 +7339,11 @@ def _opt_box_load(gen, ot: str, ov) -> tuple[str, str]:
     """The value held by a boxed `Optional`; the runtime aborts on None."""
     ct = gimple_ctypes.opt_box_payload(ot)
     cell = gen._cast('void *', ov)
-    if ct == 'double' or ct == 'float' or ct == '__fp16':
+    if gimple_ctypes.TypeLattice.is_float(ct):
         wide = gen._call_expr('double', 'mojo_opt_double', [('void *', cell)])
-        return ct, wide if ct == 'double' else gen._cast(ct, wide)
+        return ct, wide if gimple_ctypes.TypeLattice.is_double(ct) else gen._cast(ct, wide)
     word = gen._call_expr('int64_t', 'mojo_opt_word', [('void *', cell)])
-    return ct, word if ct == 'int64_t' else gen._cast(ct, word)
+    return ct, word if gimple_ctypes.TypeLattice.is_word(ct) else gen._cast(ct, word)
 
 
 def _lmc_opt_box(gen, node, func, method: str, ot: str, ov) -> tuple[str, str] | None:
@@ -15373,7 +15373,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     if _mrt:
         _mret_api = _mrt.get((struct_name, method))
     _mret_call_word = False
-    if _mret_api is not None and ret_type != 'MojoGenerator *':
+    if _mret_api is not None and not gimple_ctypes.TypeLattice.is_generator(ret_type):
         ret_type = 'MojoGenerator *'
         # The callee's emitted signature is a WORD — its body ends in
         # `mojo_gen_note_a3(...)`, which returns the handle as an `int64_t` —

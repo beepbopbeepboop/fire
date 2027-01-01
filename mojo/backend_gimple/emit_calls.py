@@ -1428,11 +1428,11 @@ def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
         _ptype = 'char *' if gimple_ctypes.TypeLattice.is_cstr(_pct) else 'int64_t'
         _pair = (_ptype, '0')
         if _dnode is not None:
-            if isinstance(_dnode, gimple_ctypes.NoneLiteral) and _ptype == 'int64_t':
+            if isinstance(_dnode, gimple_ctypes.NoneLiteral) and gimple_ctypes.TypeLattice.is_word(_ptype):
                 _tagged = True
                 _pair = ('int64_t', gen._call_expr('int64_t', 'mojo_box_none', []))
             else:
-                _tagged = isinstance(_dnode, gimple_ctypes.BoolLiteral) and _ptype == 'int64_t'
+                _tagged = isinstance(_dnode, gimple_ctypes.BoolLiteral) and gimple_ctypes.TypeLattice.is_word(_ptype)
                 _dfv = _spread_default_value(gen, _dnode, _ptype)
                 _pair = (_ptype, _dfv)
         _bound[_i] = _pop_spread_param(gen, _dv, _pn, _ptype, _pair, what, tagged=_tagged)
@@ -3681,7 +3681,7 @@ def _lower_type_new(gen, node, args=None, meta=None):
         bst, bsv = gen.lower_expr(bases_n)
         if gimple_ctypes.TypeLattice.is_list(bst):
             bases_list = bsv
-        elif bst == 'int64_t':
+        elif gimple_ctypes.TypeLattice.is_word(bst):
             # a word of unknown kind (a parameter): checked at run time
             bases_word = bsv
         else:
@@ -23203,9 +23203,11 @@ def _list_subclass_init_copy(gen, at: str, av: str) -> tuple:
     instance, whose elements live in its `_data`; casting its struct pointer
     to `MojoList *` read the type tag as the list header."""
     ct = _as_str(at)
-    if ct.endswith(' *') and ct[:-2] in gen._list_subclass_structs:
-        ct = 'MojoList *'
-        av = gen._new_val(ct, f"{av}->_data")
+    if gimple_ctypes.TypeLattice.ends_in_star(ct):
+        _base = ct.rstrip()[:-1].rstrip()
+        if _base in gen._list_subclass_structs:
+            ct = 'MojoList *'
+            av = gen._new_val(ct, f"{av}->_data")
     if gimple_ctypes.TypeLattice.is_list(ct):
         return ct, gen._rt_call(ct, 'mojo_list_copy', [av])
     return at, av

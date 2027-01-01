@@ -13836,10 +13836,11 @@ def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
                         ('int64_t', _nbw)])
         return
     vv64 = gen._to_int64(val_ctype, val)
-    _suffix = 'bool' if gimple_exprtypes.is_python_bool_expr(gen, val_node) else 'int'
+    _is_bool_val = gimple_exprtypes.is_python_bool_expr(gen, val_node)
+    _suffix = 'bool' if _is_bool_val else 'int'
     # An attribute read typed only `int64_t` may hold a string (`self._prog`,
     # assigned from an unannotated parameter): the runtime classifies it.
-    if (_suffix == 'int' and isinstance(val_node, gimple_ctypes.MemberExpr)
+    if (not _is_bool_val and isinstance(val_node, gimple_ctypes.MemberExpr)
             and gimple_ctypes.TypeLattice.is_word(val_ctype)
             and not _proven_plain_number(gen, val)):
         _suffix = 'word'
