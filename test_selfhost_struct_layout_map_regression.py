@@ -69,11 +69,11 @@ def test_the_reader_covers_plain_classes_not_just_dataclasses():
 def test_the_reader_covers_init_annotated_fields_in_valueinfo():
     # `WordFacts` (mojo/middle/valueinfo.py) is the known case: it lives
     # outside fire_compiler.py and declares its fields as init-annotated
-    # assignments (`self.u64_literals: dict[str, str] = {}` in `__init__`),
+    # assignments (`self._values: dict[str, ValueInfo] = {}` in `__init__`),
     # not as class-level annotations. A reader that only reads class-level
     # annotations from fire_compiler.py silently stops watching it, which is
-    # exactly how the `'WordFacts' has no member named 'u64_literals'`
-    # self-host failure landed unnoticed.
+    # exactly how a self-host failure for a WordFacts member once landed
+    # unnoticed.
     #
     # This runs through the tool's OWN collection (collect_fields), not a
     # hand-built feed: dropping valueinfo.py from the source list would leave
@@ -85,7 +85,7 @@ def test_the_reader_covers_init_annotated_fields_in_valueinfo():
     assert 'WordFacts' in fields, (
         "the layout-map check no longer reads WordFacts from its home "
         "(mojo/middle/valueinfo.py); its fields would go unwatched")
-    for name in ('_values', 'u64_literals'):
+    for name in ('_values',):
         assert name in fields['WordFacts'], (
             f"the layout-map check cannot see WordFacts.{name} — init-annotated "
             f"`self.{name}: T = ...` fields in __init__ are not being read")

@@ -118,9 +118,6 @@ class WordFacts:
     def __init__(self):
         # name -> ValueInfo. One record per temp, created on the first write.
         self._values: dict[str, ValueInfo] = {}
-        # temp -> C spelling of an integer literal wider than int64 whose value
-        # fits uint64 (the temp itself holds a bignum handle).
-        self.u64_literals: dict[str, str] = {}
 
     # ── records ───────────────────────────────────────────────────────────
     def _info(self, name: str, create: bool) -> ValueInfo:

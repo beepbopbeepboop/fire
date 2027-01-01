@@ -3359,9 +3359,9 @@ def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     _ct = gimple_ctypes._elem_name(ctype)
     if _cast_opt_box(gen, _ct, _as_str(val), _as_str(dst)):
         return
-    if gimple_ctypes.TypeLattice.is_uword(_ct) and _as_str(val) in gen._words.u64_literals:
+    if gimple_ctypes.TypeLattice.is_uword(_ct) and _as_str(val) in gen._u64_literals:
         build.assign(gen, _as_str(dst), gen._new_val(
-            'uint64_t', gen._words.u64_literals[_as_str(val)]))
+            'uint64_t', gen._u64_literals[_as_str(val)]))
         return
     val = _subclass_word_for_container(gen, _ct, val)
     val = _ptr_cast_widen(gen, _ct, val)
@@ -5373,22 +5373,15 @@ def _proven_local_types(gen) -> dict:
     A parameter is not a local: its annotation is read by
     `_proven_arg_mojo_type`'s own parameter check.
 
-    Cached per function body keyed by `id(body)`, the way `_local_bindings`
-    does, so a body swap that bypasses `_reset_func` cannot serve a stale
-    answer and no save/restore slot is needed."""
+    No manual id-keyed memo: a body can be mutated in place between passes,
+    so a cached answer keyed by body identity can go stale (same root cause
+    as the self-read/self-assign memo drops). Walk fresh every call."""
     body = getattr(gen, '_cur_func_body', None)
     if body is None:
         return {}
-    cache = getattr(gen, '_proven_local_types_cache', None)
-    if cache is None:
-        cache = {}
-        gen._proven_local_types_cache = cache
-    key = gimple_exprtypes._nid(body)    # not the bare list address (see `exprtypes._nid`)
-    hit = cache.get(key)
-    if hit is not None:
-        return hit
+    nodes: list = []
     try:
-        nodes = gimple_exprtypes._walk_ast(body)
+        gimple_exprtypes._walk_ast_into(body, nodes)
     except Exception:
         nodes = []
     bound = {}
@@ -5449,7 +5442,6 @@ def _proven_local_types(gen) -> dict:
 
     for name in decls:
         _resolve(name, set())
-    cache[key] = out
     return out
 
 

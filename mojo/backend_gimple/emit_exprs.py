@@ -492,7 +492,7 @@ def _lower_IntLiteral(gen, node) -> tuple[str, str]:
             gen._word_mark_boxed(_t)  # mark as boxed (bignum)
             _u64 = _uint64_c_literal(_text, _base)
             if _u64:
-                gen._words.u64_literals[_t] = _u64
+                gen._u64_literals[_t] = _u64
             return 'int64_t', _t
     if -0x80000000 <= value <= 0x7FFFFFFF:
         # `'%d'`, not `str(value)`: compiled, `str` of a word that equals a class
