@@ -2131,7 +2131,7 @@ test('selfhost', [PY, 'test_selfhost.py'], mem='module', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'fire_main.py', 'test_selfhost.py'],
      desc='the compiler compiles itself to a linked binary, cleanly',
-     disabled='bugs/mid/gate-selfhost.md')
+     disabled='bugs/hard/gate-selfhost.md')
 # Red on master 2026-11-21: `ComptimeVarStmt.comptime_params` was declared in
 # fire_compiler.py but had no row in module_gen.py's hardcoded
 # struct_field_types map, so the emitted C struct would define no such member

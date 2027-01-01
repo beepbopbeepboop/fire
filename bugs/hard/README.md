@@ -33,3 +33,4 @@ deleted in the same commit, as for any bug.
 (FORMAL_x86_endtoend_stale_peak_records_other_stems row removed: closed - bigbody_proof re-measured with 911c5a60d; the wide_recv and list_literal_index staleness is carried by their part2/part3 docs)
 | `TSTRING_what_differs_from_the_languages.md` | see doc | workers |
 | `gate-bootstrap-stage2-cc.md` | see doc | workers |
+| `gate-selfhost.md` | see doc | workers |
