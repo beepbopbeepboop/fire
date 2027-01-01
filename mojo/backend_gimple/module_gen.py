@@ -15050,6 +15050,11 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
         # The module that really defines it replaces this layout with its own.
         self.struct_field_types['WordFacts'] = {
             '_values': 'MojoDict *',
+            # WordFacts.__init__ declares `self.u64_literals: dict[str, str]`
+            # in mojo/middle/valueinfo.py. The hardcoded seed omitted it, so
+            # gcc rejected every compiled access with
+            # `'WordFacts' has no member named 'u64_literals'`.
+            'u64_literals': 'MojoDict *',
         }
         self._imported_struct_home['WordFacts'] = 'mojo_middle_valueinfo'
         self.struct_field_types['Parser'] = {
