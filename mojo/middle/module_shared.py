@@ -1588,27 +1588,14 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
     # fresh key never equals a stored one, and a freed key's recycled address
     # hits a stale entry, so a later struct replayed a sibling's answer (or
     # garbage) and lost its own constructor fields (min/inherit.py: `Cat.lives`).
-    _key: str = str(id(body)) + ':' + str(id(param_types)) + ':' + _as_str(_sname)
-    _hit = _SELF_ASSIGN_MEMO.get(_key)
-    if _hit is not None:
-        _updates, _bool_hits, _dv_hits, _et_hits, _ann_hits = _hit
-        for fn, ft in _updates:
-            found[fn] = ft
-        for fn, bv in _bool_hits:
-            self.struct_bool_fields.setdefault(_sname, set()).add(fn) if bv else None
-        for fn, dv in _dv_hits:
-            self._field_dict_val_types.setdefault(_sname, {})[fn] = dv
-        for fn, et in _et_hits:
-            self._field_elem_types.setdefault(_sname, {})[fn] = et
-        for fn, av in _ann_hits:
-            self._field_annotations[_as_str(_sname) + '.' + fn] = av
-        return
     _updates: list = []
     _bool_hits: list = []
     _dv_hits: list = []
     _et_hits: list = []
     _ann_hits: list = []
-    for node in _walk_ast(body):
+    _gmi_walk_nodes: list = []
+    gimple_exprtypes._walk_ast_into(body, _gmi_walk_nodes)
+    for node in _gmi_walk_nodes:
         if isinstance(node, AssignStmt):
             fn = _gmi_self_member(node.target)
             if isinstance(node.target, TupleExpr):
@@ -1922,9 +1909,6 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
         self._field_elem_types.setdefault(_sname, {})[fn] = et
     for fn, av in _ann_hits:
         self._field_annotations[_as_str(_sname) + '.' + fn] = av
-    # Memoize the raw syntactic shape (PERF_struct_self_assign_scan_uncached)
-    # AFTER the descent, so the cache holds the full answer for this body.
-    _SELF_ASSIGN_MEMO[_key] = (_updates, _bool_hits, _dv_hits, _et_hits, _ann_hits)
 
 def _gmi_scan_import_modules(mod_stmts: list, all_modules: dict) -> None:
     """Record every module named by `import m` / `import m as a, m2` /

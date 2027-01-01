@@ -343,6 +343,12 @@ def _reset_func(gen, body: list = None, params: list = None,
     # is not merely safe, it is the only scope in which the name means
     # anything. ONE fresh WordFacts per function body holds the records.
     gen._words = WordFacts()
+    # Per-function map: temp word -> C spelling of an integer literal wider
+    # than int64 whose value fits uint64. Stored on `gen` (not on WordFacts)
+    # because WordFacts is a Python class compiled to a struct and a new
+    # field there has to survive the struct-field registration pass, which
+    # it does not reliably. A plain dict on gen has no such problem.
+    gen._u64_literals = {}
     # An UNANNOTATED parameter declared `= None` is a TAGGED word: None is the
     # shared None box, so `is None` / `== None` can tell it from the integer
     # 0, and every read dispatches on the box's kind. The CALL SITE boxes the

@@ -2081,7 +2081,9 @@ def py_class_init_fields(sdef) -> list | None:
         return None
     _order: list = []
     _anns: dict = {}
-    for _st in gimple_exprtypes._walk_ast(_init.body):
+    _init_nodes: list = []
+    gimple_exprtypes._walk_ast_into(_init.body, _init_nodes)
+    for _st in _init_nodes:
         if isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr) \
                 and isinstance(_st.target.obj, IdentExpr) and _st.target.obj.name == 'self':
             _fname = _as_str(_st.target.member)
@@ -2090,7 +2092,9 @@ def py_class_init_fields(sdef) -> list | None:
                 _anns[_fname] = _ann
                 _order.append(_fname)
     for _m in sdef.methods:
-        for _st in gimple_exprtypes._walk_ast(_m.body):
+        _mnodes: list = []
+        gimple_exprtypes._walk_ast_into(_m.body, _mnodes)
+        for _st in _mnodes:
             if isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr) \
                     and isinstance(_st.target.obj, IdentExpr) \
                     and _st.target.obj.name == 'self' \
@@ -2103,7 +2107,9 @@ def py_class_init_fields(sdef) -> list | None:
             elif isinstance(_st, AssignStmt) and isinstance(_st.target, TupleExpr):
                 _untyped = _st.target
             if _untyped is not None:
-                for _tg in gimple_exprtypes._walk_ast(_untyped):
+                _tg_nodes: list = []
+                gimple_exprtypes._walk_ast_into(_untyped, _tg_nodes)
+                for _tg in _tg_nodes:
                     if isinstance(_tg, MemberExpr) and isinstance(_tg.obj, IdentExpr) \
                             and _tg.obj.name == 'self' and _as_str(_tg.member) not in _anns:
                         return None
@@ -2117,7 +2123,9 @@ def py_layout_is_stated(sdef, names: list) -> bool:
     if getattr(sdef, 'bases', None):
         return False
     for _m in sdef.methods:
-        for _st in gimple_exprtypes._walk_ast(_m.body):
+        _mnodes: list = []
+        gimple_exprtypes._walk_ast_into(_m.body, _mnodes)
+        for _st in _mnodes:
             _tgts: list = []
             if isinstance(_st, (AssignStmt, AugAssignStmt)):
                 _tgts = gimple_exprtypes._walk_ast(_st.target)

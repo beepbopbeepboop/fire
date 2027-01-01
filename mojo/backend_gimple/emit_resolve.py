@@ -3359,9 +3359,9 @@ def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     _ct = gimple_ctypes._elem_name(ctype)
     if _cast_opt_box(gen, _ct, _as_str(val), _as_str(dst)):
         return
-    if gimple_ctypes.TypeLattice.is_uword(_ct) and _as_str(val) in gen._words.u64_literals:
+    if gimple_ctypes.TypeLattice.is_uword(_ct) and _as_str(val) in gen._u64_literals:
         build.assign(gen, _as_str(dst), gen._new_val(
-            'uint64_t', gen._words.u64_literals[_as_str(val)]))
+            'uint64_t', gen._u64_literals[_as_str(val)]))
         return
     val = _subclass_word_for_container(gen, _ct, val)
     val = _ptr_cast_widen(gen, _ct, val)
