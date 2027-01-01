@@ -22,7 +22,10 @@ The reader is the class-level ANNOTATIONS, not `@dataclass` decorators: the
 rows this map needs are exactly the annotated members, and `Parser` is a plain
 class whose annotations are its fields. A dataclass-only reader missed the
 three `Parser` fields above, which is the one shape the tool cannot afford to
-miss.
+miss. Init-annotated `self.<x>: T = ...` assignments inside `__init__` count
+as fields too: `WordFacts` (mojo/middle/valueinfo.py) declares both its
+fields that way, and its home is outside `fire_compiler.py`, so the audit
+scans `mojo/middle/valueinfo.py` as well.
 
 Usage:
     python3 tools/audit_selfhost_struct_fields.py [--all]
@@ -51,6 +54,15 @@ def annotated_fields(path: str) -> dict:
     Class-level annotations, not the `@dataclass` decorator: the map rows this
     compares against cover plain classes too (`Parser`), and their annotations
     are their emitted struct's fields exactly as a dataclass's are.
+
+    Also reads init-annotated `self.<x>: T = ...` assignments that are direct
+    statements of `__init__`: `WordFacts` (mojo/middle/valueinfo.py) declares
+    both its fields that way. Only `self.<x>` targets count — a bare `x: T = ...`
+    in `__init__` is a local variable, never an instance attribute, so it can
+    never be a field of the emitted struct; counting it would be a false
+    positive. The `missing_fields` caller only checks names present in the
+    struct_field_types layout map, so this is conservative: classes not in the
+    layout map are silently ignored even if they have init-annotated fields.
     """
     src = open(path).read()
     tree = ast.parse(src)
@@ -59,9 +71,21 @@ def annotated_fields(path: str) -> dict:
         if not isinstance(node, ast.ClassDef):
             continue
         fields = []
+        # Class-level annotations
         for st in node.body:
             if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
                 fields.append(st.target.id)
+        # Init-annotated fields from __init__ (self.<x>: T = ...)
+        for st in node.body:
+            if isinstance(st, ast.FunctionDef) and st.name == '__init__':
+                for init_st in st.body:
+                    if not isinstance(init_st, ast.AnnAssign):
+                        continue
+                    tgt = init_st.target
+                    # self.x: T = ...  -> target is ast.Attribute on `self`
+                    if isinstance(tgt, ast.Attribute) and isinstance(
+                            tgt.value, ast.Name) and tgt.value.id == 'self':
+                        fields.append(tgt.attr)
         if fields:
             out[node.name] = fields
     return out
@@ -96,6 +120,22 @@ def struct_field_map(path: str) -> dict:
     return out
 
 
+def collect_fields(repo: str) -> dict:
+    """Annotated + init-annotated fields of every class in the self-host
+    contract sources, keyed by class name.
+
+    The source list is the measured self-host build contract: `fire_compiler.py`
+    (the compiler's own AST nodes) and `mojo/middle/valueinfo.py` (`WordFacts`,
+    whose home is outside fire_compiler.py and whose fields are init-annotated).
+    Add a source here only when a struct in module_gen.py's layout map is really
+    defined there — an unmeasured source can turn the audit red on a healthy
+    tree."""
+    fields = annotated_fields(os.path.join(repo, 'fire_compiler.py'))
+    fields.update(annotated_fields(os.path.join(repo, 'mojo', 'middle',
+                                                'valueinfo.py')))
+    return fields
+
+
 def missing_fields(fields: dict, layout: dict) -> dict:
     """name -> [fields absent from that struct's map row].
 
@@ -116,8 +156,17 @@ def missing_fields(fields: dict, layout: dict) -> dict:
 
 
 def audit(repo: str = HERE) -> dict:
-    """`missing_fields` over this tree's fire_compiler.py and module_gen.py."""
-    fields = annotated_fields(os.path.join(repo, 'fire_compiler.py'))
+    """`missing_fields` over this tree's fire_compiler.py, valueinfo.py,
+    and module_gen.py.
+
+    Fire_compiler.py holds the compiler's own AST nodes (`Parser`, `Token`,
+    ...). mojo/middle/valueinfo.py holds `WordFacts`, whose home is outside
+    fire_compiler.py and whose fields are init-annotated in `__init__`, so it
+    needed its own source file scanned as well. Both feeds go into the same
+    dict keyed by class name; `missing_fields` only checks names that are in
+    the layout map, so uninvolved classes stay invisible to this check.
+    """
+    fields = collect_fields(repo)
     layout = struct_field_map(os.path.join(repo, 'mojo', 'backend_gimple',
                                            'module_gen.py'))
     return missing_fields(fields, layout)
@@ -129,7 +178,7 @@ def main() -> int:
                     help='also list structs with no missing fields / stray keys')
     args = ap.parse_args()
 
-    fields = annotated_fields(os.path.join(HERE, 'fire_compiler.py'))
+    fields = collect_fields(HERE)
     layout = struct_field_map(os.path.join(HERE, 'mojo', 'backend_gimple',
                                            'module_gen.py'))
     missing = missing_fields(fields, layout)
