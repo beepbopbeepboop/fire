@@ -6226,7 +6226,7 @@ class GimpleGen:
         if _hit is not None:
             return _hit
         _cur = self.func_return_types.get(bare_name, default)
-        if ((_cur is None or _cur in ('int64_t', 'int', 'unknown'))
+        if ((_cur is None or TypeLattice.is_int(_cur) or TypeLattice.is_unsolved(_cur))
                 and bare_name not in getattr(self, '_local_top_level_func_names', ())
                 and bare_name in getattr(self, 'imported_symbols', {})):
             _src_ret = gfn._imported_src_def_return_type(self, bare_name)
