@@ -1456,7 +1456,16 @@ def test_an_expect_marker_count_is_checked_against_the_run():
                      # 2026-12-25: bigbody_proof re-measured (911c5a60d) and
                      # wide_expr fresh; wide_recv and list_literal_index re-staled
                      # under emitter churn (6 of 28, the marker in suite.py).
-                     'formal-lean-proof-memory-ceiling': 6,
+                     # 2026-12-31: the entry moved to 1 -- the ADAPT landing of
+                     # work/bug-gate-formal-lean-proof-memory-ceilin-2 re-landed
+                     # the wide_recv and list_literal_index records (harness-
+                     # measured, shas verified against the current emitter) and
+                     # wide_expr was already fresh (62073dd65); bigbody_proof
+                     # stays stale pending a measured re-run on this tree, so
+                     # the marker states 1 of 30. The old entry (6) against a
+                     # marker stating 3 was the census/marker drift this map's
+                     # own check exists to catch.
+                     'formal-lean-proof-memory-ceiling': 1,
                      # 2026-12-11: the second bootstrap's `use` phase; every module of
                      # the 93-module closure diverges until the stage-A binary can dump.
                      'bootstrap-dylib-use': 93,
