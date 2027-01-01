@@ -1,3 +1,4 @@
+SPLIT: gate-mojoc-part1
 # Gate: mojoc is red on master
 
 **Job:** `mojoc`. Filed by the full gate at `28731ef79e`.
