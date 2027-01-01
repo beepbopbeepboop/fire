@@ -1464,8 +1464,10 @@ def test_an_expect_marker_count_is_checked_against_the_run():
                      # stays stale pending a measured re-run on this tree, so
                      # the marker states 1 of 30. The old entry (6) against a
                      # marker stating 3 was the census/marker drift this map's
-                     # own check exists to catch.
-                     'formal-lean-proof-memory-ceiling': 1,
+                     # own check exists to catch. The bigbody_proof re-measure
+                     # has since landed on this tree and the file is 30/30, so
+                     # the `expect=` marker and this census entry were both
+                     # removed (an expect= that passes is reported as a FAILURE).
                      # 2026-12-11: the second bootstrap's `use` phase; every module of
                      # the 93-module closure diverges until the stage-A binary can dump.
                      'bootstrap-dylib-use': 93,

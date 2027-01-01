@@ -4188,18 +4188,16 @@ test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseli
 # 6144 entry, so PROOF_MEMORY_MB needs no change). bigbody_proof's re-measure
 # on that branch (4281e724..., ran_at 2026-12-31T16:04:55Z) PREDATES the
 # key_text.note() numeric-index guard (63faf38d6, 9feaef60b, both landed
-# 2026-12-31) and is NOT landable: the current emitter produces 47eb44ef..., so
-# the record needs a measured re-run on the landing tree -- a Lean proof run,
-# the heavy lane's: `python3 tools/measure_proof_peaks.py bigbody_proof`, run
-# directly (the harness books its own memslot reservation; an enclosing
-# memslot wrapper breaks it). Until that lands, the marker states the one
-# remaining failure (measured on this tree: 30 cases, ~6 s, 0.2 GB, 1 failure);
-# the marker and the test_suite.py census entry come off together with the doc
-# when the job goes green -- an expect= that passes is reported as a FAILURE.
+# 2026-12-31), so the branch record was NOT landed; the current emitter
+# produces 47eb44ef... and the record needed a measured re-run on this tree:
+# `python3 tools/measure_proof_peaks.py bigbody_proof` (run directly -- the
+# harness books its own memslot reservation; an enclosing memslot wrapper
+# breaks it). That re-run has NOW landed (peak 7270 MB, rc 0, wall 194.33 s;
+# `PROOF_MEMORY_MB["bigbody_proof"] = 9216`), the file is 30/30, and the
+# `expect=` marker and the test_suite.py census entry were removed with it.
 test('formal-lean-proof-memory-ceiling',
      [PY, 'test_formal_lean_proof_memory_ceiling.py'],
      deps=['preflight'], mem='tiny',
-     expect='1 of 30: bigbody_proof record re-staled by the key_text.note() numeric-index guard churn (63faf38d6, 9feaef60b, landed 2026-12-31) after its 2026-12-25 re-measure; needs a measured re-run on the landing tree (docs: bugs/gate-formal-lean-proof-memory-ceiling.md)',
      desc='proof-record freshness and per-proof -M table vs the ceiling policy')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
