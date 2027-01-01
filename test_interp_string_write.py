@@ -6,7 +6,6 @@ rebinding `s` to `s + str(args...)` at statement level, just like the compiled p
 """
 
 import os
-import subprocess
 import tempfile
 import sys
 from exec_budget import run_captured

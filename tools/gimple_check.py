@@ -12,7 +12,6 @@ import argparse
 import concurrent.futures as cf
 import glob
 import os
-import subprocess
 import sys
 import tempfile
 
