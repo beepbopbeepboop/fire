@@ -442,6 +442,23 @@ class StaticStarSpreadIsPositional(unittest.TestCase):
         self.assertEqual(r.stdout, ref_out,
                          'local class/import collision stdout')
 
+    def test_run_sites_are_cpu_bounded_not_wall(self):
+        # The root cause of gate-gir-static-star-spread-is-positional: a
+        # wall timeout on a compiled image is a claim about the machine,
+        # not the program (a 0.12 s image hit a 30 s wall in the full gate
+        # at 614de0a2a2 under load, while passing alone). Runs must go
+        # through exec_budget.run_captured (CPU-bounded); only the
+        # compile/link sites may carry a wall timeout, and they must name
+        # COMPILE_TIMEOUT_S rather than a raw literal.
+        with open(__file__) as f:
+            src = f.read()
+        # No raw numeric wall-timeout on any subprocess.run call.
+        self.assertNotRegex(src, r'subprocess\.run\([^)]*timeout=\d')
+        # Run sites use the CPU-bounded helper.
+        self.assertIn('run_captured(', src)
+        # Compile budgets are named, not raw literals.
+        self.assertIn('timeout=COMPILE_TIMEOUT_S', src)
+
     def test_imported_callee_gets_float_literal_evidence(self):
         for name, use_src in XMOD_FLOAT_PROGRAMS.items():
             with self.subTest(name=name):
