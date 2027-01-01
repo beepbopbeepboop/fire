@@ -45,6 +45,8 @@ def _audit():
 def _missing():
     audit = _audit()
     fields = audit.annotated_fields(os.path.join(HERE, 'fire_compiler.py'))
+    fields.update(audit.annotated_fields(os.path.join(HERE, 'mojo', 'middle',
+                                                   'valueinfo.py')))
     layout = audit.struct_field_map(
         os.path.join(HERE, 'mojo', 'backend_gimple', 'module_gen.py'))
     return audit.missing_fields(fields, layout)
@@ -71,6 +73,26 @@ def test_the_reader_covers_plain_classes_not_just_dataclasses():
             f"the layout-map check cannot see Parser.{name}")
 
 
+def test_the_reader_covers_init_annotated_fields_in_valueinfo():
+    # `WordFacts` (mojo/middle/valueinfo.py) is the known case: it lives
+    # outside fire_compiler.py and declares its fields as init-annotated
+    # assignments (`self.u64_literals: dict[str, str] = {}` in `__init__`),
+    # not as class-level annotations. A reader that only reads class-level
+    # annotations from fire_compiler.py silently stops watching it, which is
+    # exactly how the `'WordFacts' has no member named 'u64_literals'`
+    # self-host failure landed unnoticed.
+    audit = _audit()
+    fields = audit.annotated_fields(os.path.join(HERE, 'mojo', 'middle',
+                                               'valueinfo.py'))
+    assert 'WordFacts' in fields, (
+        "the layout-map check no longer reads WordFacts from its home "
+        "(mojo/middle/valueinfo.py); its fields would go unwatched")
+    for name in ('_values', 'u64_literals'):
+        assert name in fields['WordFacts'], (
+            f"the layout-map check cannot see WordFacts.{name} — init-annotated "
+            f"`self.{name}: T = ...` fields in __init__ are not being read")
+
+
 def test_every_annotated_field_has_a_layout_row():
     missing = _missing()
     assert not missing, (
@@ -84,5 +106,6 @@ def test_every_annotated_field_has_a_layout_row():
 if __name__ == "__main__":
     test_the_check_reports_a_missing_field()
     test_the_reader_covers_plain_classes_not_just_dataclasses()
+    test_the_reader_covers_init_annotated_fields_in_valueinfo()
     test_every_annotated_field_has_a_layout_row()
     print("PASS")
