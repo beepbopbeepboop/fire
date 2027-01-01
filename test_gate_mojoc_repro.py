@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repro for bugs/gate-mojoc-part1.md (mojoc whole-program build hangs).
+"""Repro for the mojoc whole-program build hang (fixed by 294276ea3).
 
 Root cause: synthesize_writable_defaults() appended methods to a struct and
 then called _walk_ast_invalidate(st), which walks up the entire parent chain

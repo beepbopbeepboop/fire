@@ -3375,6 +3375,23 @@ test('gir-builder', [PY, 'test_gir_builder.py'], cache=True, mem='tiny',
 # written in the repo root and another job in this run links against them, so
 # nothing else may start while this runs. The reservation is the class, like
 # every other job's — see `reserved_gb`.
+#
+# Re-enabled 2027-01-01, the gate doc deleted with this registration change.
+# The job went red in the full gate at 28731ef79e (FAIL, exit 2 after 2160s;
+# bracket: last good 4d27a991d5, first bad 319081ae0e) when the whole-closure
+# self-host build began hanging in a walk-memo parent-chain blowup in
+# Writable default synthesis -- over-broad invalidation that dropped every
+# ancestor's walk memo, the module stmt list included, and compounded into
+# catastrophic re-walks. Fixed at the root by 294276ea3 and pinned by
+# test_gate_mojoc_repro.py, which passes on master. The full job run
+# (`python3 tools/suite.py mojoc`) is the gate's to make: mem=`module`,
+# excl, the whole compiler closure. A completed run before the regression
+# measured 9.5 GB across the tree in 550 s (MEASURED_PEAK_GB below), so the
+# class and the default 3600 s timeout both cover a green build with room.
+# If this job is red again, the red is the work: file the new failure mode
+# as its own bug doc with a cheap reproducer; the marker/doc switch that
+# takes a job off is for a red that is KNOWN and TOO EXPENSIVE to run, not
+# for a red nobody has diagnosed.
 test('mojoc', ['mojoc'], driver='make', mem='module', excl=True,
      memwhy='measured 4.9 GB (2026-10-07 gate) but RESOURCE-CAPPED at the 8 GB '
             '`small` ceiling on 2026-11-22 (peak 8.0 GB, 729s): the whole-closure '
@@ -3382,8 +3399,7 @@ test('mojoc', ['mojoc'], driver='make', mem='module', excl=True,
             '`module` (24) is the next rung up; over the 4 GB line and therefore a '
             'debt, not a fact -- see ' + MEM_DEBT_DOC,
      artifact='mojoc', inputs=[MOJO_MAIN] + PY_FILES + RUNTIME_INPUTS,
-     desc='build the one managed native compiler (-O2 -g0)',
-     disabled='bugs/hard/gate-mojoc.md')
+     desc='build the one managed native compiler (-O2 -g0)')
 # The A/B native corpus (`test_ab_native.py`) is ENABLED: registered with no
 # `disabled=` and no `expect=`, in the `native` and `gate` buckets, and run in
 # every gate that reaches it. Its marker went on 2026-11-13, when the campaign's

@@ -34,4 +34,4 @@ deleted in the same commit, as for any bug.
 | `TSTRING_what_differs_from_the_languages.md` | see doc | workers |
 | `gate-bootstrap-stage2-cc.md` | see doc | workers |
 | `gate-selfhost.md` | see doc | workers |
-| `gate-mojoc.md` | see doc | workers |
+(gate-mojoc row removed: closed - the walk-memo hang is fixed by 294276ea3 and the mojoc gate job is re-enabled with its marker)

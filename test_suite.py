@@ -6224,9 +6224,13 @@ UNREGISTERED = {
     # see a field added to a body after its first scan. Each fails on master
     # and passes with the landing's stale-memo removals; run directly
     # (`python3 <file>`). Not registered in tools/suite.py per the session
-    # task; the job they guard (`mojoc`) is the registered one.
+    # task; the job they guard (`mojoc`) is the registered one. The landing's
+    # hang repro (`test_gate_mojoc_repro.py`) is the same posture: it fails
+    # without the walk-memo fix and passes with it, run directly; the gate
+    # job that exercises the whole closure is `mojoc`, re-enabled 2027-01-01.
     'test_u64_literals_gen_dict.py': _STANDALONE_TEST_REASON,
     'test_gmi_collect_self_reads_not_memoized.py': _STANDALONE_TEST_REASON,
+    'test_gate_mojoc_repro.py': _STANDALONE_TEST_REASON,
 }
 
 
