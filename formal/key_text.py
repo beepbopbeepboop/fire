@@ -373,8 +373,38 @@ def note(stmts, whole) -> None:
     keys = _Keys(unit, nodes)
     computed = keys.computed()
     for held, key, _at in keys.sites:
-        if keys.is_text(key) or keys.holds_text(held):
+        if keys.is_text(key):
             M.note_text(key)
+            continue
+        if not keys.holds_text(held):
+            continue
+        # A dict's keys being text means this key is text. A SEQUENCE's
+        # elements being text does not mean its index is text — `xs[0]` (or
+        # `xs[i]`, `xs[-1]`) into a list/tuple of strings is a positional
+        # index, and marking it `_is_text` makes the codegen refuse it as a
+        # "string index on unstated-shape base" (gate-formal-os, 2026-12-31).
+        # The d3ae3de369 shortcut (note a key as text when its container holds
+        # only strings) is right for a string key in a string-keyed dict,
+        # wrong for a positional index into a string-element sequence.
+        boxes = keys.boxes(held)
+        if (boxes is not None
+                and not any(keys.is_pairs(b) for b in boxes)
+                and _at is not None
+                and isinstance(_at[0], F.SubscriptExpr)
+                and _at[1] == "index"):
+            continue
+        # A definitely-numeric key is not a text key either, even where the
+        # container context is ambiguous.
+        key_t = keys.of(key)
+        if ((not (key_t & TD.STR)) and key_t
+                and key_t <= TD._I | TD._FL | TD._B | TD._N):
+            continue
+        if isinstance(key, (F.IntLiteral, F.FloatLiteral, F.BoolLiteral)):
+            continue
+        if (isinstance(key, F.UnaryOp) and key.op in ("-", "+", "~")
+                and isinstance(key.operand, (F.IntLiteral, F.FloatLiteral))):
+            continue
+        M.note_text(key)
     for held in [s[0] for s in keys.sites] + [
             x for pair in keys.pairs for x in pair]:
         if keys.holds_text(held):
