@@ -152,6 +152,21 @@ The same pin for the two sites migrated when the ratchet went red at f9f8be47a2:
     writer), and only the eager C string skips the comptime evaluation
     (an `is_str` swap would skip a lazy `MojoStr *` too).
 
+The same pin for the call-site return-type probe
+(`gimple_codegen.GimpleGen._func_return_type_for_call`), migrated when
+the ratchet went red again at 797742323 (the import-source return probe
+landed with `_cur in ('int64_t', 'int', 'unknown')`): the tuple became
+`TypeLattice.is_int_word(_cur) or TypeLattice.is_unsolved(_cur)`.
+`is_int_word` answers exactly the pair the tuple named (`int`/`int64_t`,
+the module_loader default), and `is_unsolved` is the sanctioned
+"no answer" question -- `''` and `'unknown'` are one fact, and the
+pre-fix tuple named only `'unknown'`. An `is_int` swap (the lattice's
+whole integer table) would keep the census at 0 yet probe a real
+inferred `int32_t`/`uint64_t` return and override it with the source's
+re-inference; the cases below pin that a stored answer outside the pair
+is returned as is. The `''` and Type-form cases fail on the pre-fix
+tuple, which answers False for both.
+
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
 """
@@ -162,6 +177,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import fire_compiler as fc
+import gimple_codegen
 import mojo.ir.types as gir_types
 from mojo.backend_gimple import cpp_core
 from mojo.backend_gimple.cpp_core import _cpp_global_assign_lines, _cpp_receiver_ctype
@@ -935,6 +951,86 @@ def main() -> int:
     check("_comptime_call_probe(no source) declines",
           lambda: _comptime_call_probe(_NoSrcGen(), 'probe_fn_xyz', [1]),
           [0, 0])
+
+    # gimple_codegen.GimpleGen._func_return_type_for_call: the return
+    # type a call site uses for `bare_name`. The stored answer being the
+    # module_loader default (the int pair) or the inference's "no answer"
+    # sentinels is what makes the defining module's source consulted
+    # (797742323's conflicting-types fix); the pre-fix type tuple turned
+    # the type-string ratchet red. A fake gen answers the stored return
+    # and the source memo (`_imported_src_return_types`, consulted
+    # before any parsing), so whether the probe runs -- and which answer
+    # wins -- is observable without compiling anything. Full reasoning in
+    # the module docstring's pin paragraph.
+    class _RetProbeGen:
+        def __init__(self, stored, src_ret='MojoList *', imported=True,
+                     local=False, missing=False):
+            self.func_return_types = {} if missing else {'f': stored}
+            self.imported_symbols = (
+                {'f': {'module': 'm'}} if imported else {})
+            self._local_top_level_func_names = ('f',) if local else ()
+            # `_func_qualifier`'s tier 1 reads these for a locally defined
+            # name (the fake's own module); the other tiers find nothing.
+            self.module_name = 'm_cur'
+            self._inline_module_qualifiers = {}
+            # The memo the source probe consults before it parses any
+            # source: the definer's inferred return, or None for "no
+            # answer" (an annotated definer, or none found).
+            self._imported_src_return_types = {'m::f': src_ret}
+
+    def _ret_probe(stored, **kw):
+        return gimple_codegen.GimpleGen._func_return_type_for_call(
+            _RetProbeGen(stored, **kw), 'f')
+
+    # The default / no-answer stored answers consult the definer's source:
+    # the word, the 4-byte int (the pair is_int_word answers), the
+    # inference's "no answer" sentinels, and a missing entry (the
+    # `func_return_types` default is the word itself).
+    check("_ret_probe(stored 'int64_t') consults the source",
+          lambda: _ret_probe('int64_t'), 'MojoList *')
+    check("_ret_probe(stored 'int') consults the source",
+          lambda: _ret_probe('int'), 'MojoList *')
+    check("_ret_probe(stored 'unknown') consults the source",
+          lambda: _ret_probe('unknown'), 'MojoList *')
+    # `''` is the other spelling of the same fact (is_unsolved's
+    # docstring: the two sentinels are one fact). The pre-fix tuple named
+    # only 'unknown', so this case fails on the pre-fix code.
+    check("_ret_probe(stored '') consults the source",
+          lambda: _ret_probe(''), 'MojoList *')
+    # The stage-4 bridge: a Type-form pair member consults too (the
+    # pre-fix tuple answers False for a Type). These fail on the pre-fix
+    # code.
+    check("_ret_probe(stored Type(I64)) consults the source",
+          lambda: _ret_probe(gir_types.I64), 'MojoList *')
+    check("_ret_probe(stored Type(INT)) consults the source",
+          lambda: _ret_probe(gir_types.INT), 'MojoList *')
+    check("_ret_probe(missing entry) consults the source",
+          lambda: _ret_probe('int64_t', missing=True), 'MojoList *')
+    # A stored answer OUTSIDE the pair is a real inference, not the
+    # default: the probe does not run and the stored type is returned as
+    # is. (An `is_int` swap would probe these -- a width the tuple never
+    # named -- and could override the real answer with the source's
+    # re-inference.)
+    check("_ret_probe(stored 'uint64_t') keeps the stored answer",
+          lambda: _ret_probe('uint64_t'), 'uint64_t')
+    check("_ret_probe(stored 'int32_t') keeps the stored answer",
+          lambda: _ret_probe('int32_t'), 'int32_t')
+    check("_ret_probe(stored Type(U64)) keeps the stored answer",
+          lambda: _ret_probe(gir_types.U64), gir_types.U64)
+    # A pointer or float return is a real answer too.
+    check("_ret_probe(stored 'char *') keeps the stored answer",
+          lambda: _ret_probe('char *'), 'char *')
+    check("_ret_probe(stored 'double') keeps the stored answer",
+          lambda: _ret_probe('double'), 'double')
+    # The guards around the probe: only an imported name this module does
+    # not define consults the source, and a source with no answer leaves
+    # the stored default.
+    check("_ret_probe(not imported) keeps the stored answer",
+          lambda: _ret_probe('int64_t', imported=False), 'int64_t')
+    check("_ret_probe(local top-level name) keeps the stored answer",
+          lambda: _ret_probe('int64_t', local=True), 'int64_t')
+    check("_ret_probe(source has no answer) keeps the stored answer",
+          lambda: _ret_probe('int64_t', src_ret=None), 'int64_t')
 
     for b in bad:
         print('  FAIL  ' + b)
