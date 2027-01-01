@@ -2145,7 +2145,9 @@ def _mark_presence_field(sdef, fname, stored_without_bit):
     for _m in sdef.methods:
         if _m.name != '__init__':
             continue
-        for _n in _walk_ast(_m.body):
+        _init_nodes: list = []
+        gimple_exprtypes._walk_ast_into(_m.body, _init_nodes)
+        for _n in _init_nodes:
             _tgts = []
             if isinstance(_n, AssignStmt):
                 _tgts = [_n.target]
@@ -5845,18 +5847,14 @@ def _ctor_param_evidence(gen, struct_name, param, xf_own) -> str:
 
 
 def _gmi_collect_self_reads(_method_names: set, body, found: dict) -> None:
-    """Hoisted out of gen_module_impl — see `_gmi_collect_self_assigns`."""
-    # One string key, same reason as `_gmi_collect_self_assigns`: a tuple key
-    # is lowered self-hosted as an integer lookup on the tuple's address.
-    _key: str = 'reads:' + str(id(body)) + ':' + str(_method_names)
-    _hit = self_assign_memo_get(_key)
-    if _hit is not None:
-        for fn in _hit:
-            if fn not in found and fn not in _method_names and fn not in _PSEUDO_DUNDER_ATTRS:
-                found[fn] = _UNKNOWN_FIELD_CTYPE
-        return
-    _reads = []
-    for node in _walk_ast(body):
+    """Hoisted out of gen_module_impl — see `_gmi_collect_self_assigns`.
+
+    No memo: the memo keyed on `id(body)` could replay a stale read list
+    after the AST was mutated (fields added), dropping fields from the
+    emitted struct. Walk fresh every call, like the writes pass."""
+    _reads_nodes: list = []
+    gimple_exprtypes._walk_ast_into(body, _reads_nodes)
+    for node in _reads_nodes:
         # The None test is on the helper's own `char *`-or-None answer, and the
         # name is bound as a str AFTER it. Bound straight from the call, `fn`
         # became an int word on the self-hosted path, and `fn is not None` then
@@ -5869,9 +5867,7 @@ def _gmi_collect_self_reads(_method_names: set, body, found: dict) -> None:
         fn = _as_str(_sm)
         if (fn not in found and fn not in _method_names
                 and fn not in _PSEUDO_DUNDER_ATTRS):
-            _reads.append(fn)
             found[fn] = _UNKNOWN_FIELD_CTYPE
-    self_assign_memo_set(_key, _reads)
 
 
 

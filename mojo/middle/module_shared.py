@@ -1566,28 +1566,12 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
     fields. The descent below walks into `if`/`else`/`try`/`match`/nested-
     `def` bodies, so this is read at every level of that descent rather than
     captured once."""
-    # Memo (PERF_struct_self_assign_scan_uncached): `_walk_ast` is already
-    # memoized on node identity, but this whole scan was re-run on the SAME
-    # method body once per consumer pass and once per import level of the
-    # closure — 26,080 calls / 7.5% of a 23.3s profiled n=160 chain for the
-    # assigns half alone. The body list is the stable key: each method body is
-    # a single AST list object with a stable identity, and `param_types`
-    # (_sname) is rebuilt per method so it is part of the answer rather than the
-    # key. Cache the RAW SYNTACTIC SHAPE (the (field, ctype) pairs + side notes
-    # this pass emits) keyed on `id(body)` + the per-method inputs, replayed
-    # into the caller's `found`/`self.*` tables on every call. Invalidated by
-    # `_walk_ast_invalidate` at every struct-field mutation site (the only
-    # place `self.struct_field_types`/`self.struct_bool_fields` move under a
-    # body that was already scanned) — see the three `_walk_ast_invalidate(s)`
-    # calls in `_emit_struct_method`. A fresh walk is still the source of truth
-    # for the pinning test `every_ast_mutation_site_invalidates_the_walk_memo`-
-    # style guard in test_gimple.py.
-    # The key is ONE STRING, never a tuple. A tuple key is an untyped list
-    # value, and the self-hosted dict lowers `.get(list)` to an integer-keyed
-    # lookup on the list's ADDRESS (`mojo_dict_get_int_kw((int64_t)_key)`): a
-    # fresh key never equals a stored one, and a freed key's recycled address
-    # hits a stale entry, so a later struct replayed a sibling's answer (or
-    # garbage) and lost its own constructor fields (min/inherit.py: `Cat.lives`).
+    # No whole-body memo: this scan was memoized on `id(body)` for
+    # PERF_struct_self_assign_scan_uncached, but the AST is mutated in place
+    # between passes, so a cached answer replays the pre-mutation shape and
+    # drops fields added since -- the emitted struct lost members the
+    # self-hosted build then referenced ('no member named ...'). Walk fresh
+    # every call; the per-node `_walk_ast` memo keeps the descent cheap.
     _updates: list = []
     _bool_hits: list = []
     _dv_hits: list = []
@@ -1898,7 +1882,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
         elif isinstance(_nn, MatchStmt):
             for _ci in range(len(_nn.cases)):
                 _gmi_collect_self_assigns(self, _sname, _nn.cases[_ci].body, param_types, found)
-    # Apply the updates to the caller's tables BEFORE memoizing
+    # Apply the updates to the caller's tables.
     for fn, ft in _updates:
         found[fn] = ft
     for fn, bv in _bool_hits:

@@ -1127,7 +1127,9 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
     # tagged generator word reaching a container-declared name, which the backend refuses
     # (`_gmi_collect_return_values`, module_shared.py: the whole module is dropped).
     _annotated: dict = {}
-    for _vn in gimple_exprtypes._walk_ast(getattr(func, 'body', None) or []):
+    _hint_nodes: list = []
+    gimple_exprtypes._walk_ast_into(getattr(func, 'body', None) or [], _hint_nodes)
+    for _vn in _hint_nodes:
         if isinstance(_vn, gimple_ctypes.VarDecl):
             _vd: gimple_ctypes.VarDecl = _vn
             if not _ann_absent(_vd.type_ann):
@@ -2123,14 +2125,14 @@ def py_layout_is_stated(sdef, names: list) -> bool:
     if getattr(sdef, 'bases', None):
         return False
     for _m in sdef.methods:
-        _mnodes: list = []
-        gimple_exprtypes._walk_ast_into(_m.body, _mnodes)
-        for _st in _mnodes:
+        _body_nodes: list = []
+        gimple_exprtypes._walk_ast_into(_m.body, _body_nodes)
+        for _st in _body_nodes:
             _tgts: list = []
             if isinstance(_st, (AssignStmt, AugAssignStmt)):
-                _tgts = gimple_exprtypes._walk_ast(_st.target)
+                gimple_exprtypes._walk_ast_into(_st.target, _tgts)
             elif isinstance(_st, MultiAssignStmt):
-                _tgts = gimple_exprtypes._walk_ast(_st.targets)
+                gimple_exprtypes._walk_ast_into(_st.targets, _tgts)
             for _tg in _tgts:
                 if isinstance(_tg, MemberExpr) and isinstance(_tg.obj, IdentExpr) \
                         and _tg.obj.name == 'self' and _as_str(_tg.member) not in names:
@@ -2324,7 +2326,9 @@ def _number_fields_of(gen, name: str) -> dict:
             cache[name + '\x1f' + _class_field_name(d)] = 1
     for m in sdef.methods:
         fn: FunctionDef = _as_funcdef_node(m)
-        for n in gimple_exprtypes._walk_ast(fn.body):
+        _num_nodes: list = []
+        gimple_exprtypes._walk_ast_into(fn.body, _num_nodes)
+        for n in _num_nodes:
             if (isinstance(n, AssignStmt) and isinstance(n.target, MemberExpr)
                     and isinstance(n.target.obj, IdentExpr) and _as_str(n.target.obj.name) == 'self'
                     and gimple_ctypes.is_number_union(n.type_ann)):
@@ -3818,7 +3822,9 @@ def _home_struct_field_table(gen, module: str) -> dict:
                 _fields[_as_str(_f.target.name)] = 'int64_t'
         for _m in (_s.methods or []):
             if isinstance(_m, FunctionDef):
-                for _n in gimple_exprtypes._walk_ast(_m.body or []):
+                _infer_nodes: list = []
+                gimple_exprtypes._walk_ast_into(_m.body or [], _infer_nodes)
+                for _n in _infer_nodes:
                     if (isinstance(_n, MemberExpr)
                             and isinstance(_n.obj, IdentExpr)
                             and _as_str(_n.obj.name) == 'self'):
