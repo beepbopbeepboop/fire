@@ -1528,9 +1528,9 @@ def trusted_peaks(measurements):
 def peak_changes(trusted, recorded=None):
     """`[(name, old entry or None, new peak)]` an apply would make.
 
-    A name with no entry is added; a `derived` entry is replaced by a direct
-    measurement (the weaker claim never outlives the stronger one); a
-    `measured` entry moves only when the run differs by more than the log can
+    A name with no entry is added; a `derived` or `estimated` entry is replaced
+    by a direct measurement (the weaker claim never outlives the stronger one);
+    a `measured` entry moves only when the run differs by more than the log can
     resolve. Names that are not registered tests are ignored.
     """
     recorded = MEASURED_PEAK_GB if recorded is None else recorded
@@ -1539,7 +1539,7 @@ def peak_changes(trusted, recorded=None):
         if name not in REGISTRY:
             continue
         old = recorded.get(name)
-        if (old is None or old[1] == 'derived'
+        if (old is None or old[1] in ('derived', 'estimated')
                 or round(abs(peak - old[0]), 6) > LOG_RESOLUTION_GB):
             out.append((name, old, peak))
     return out
@@ -1559,7 +1559,7 @@ def apply_peaks_to_source(src, changes, run_label):
     new_rows = []
     for name, old, peak in changes:
         row = re.compile(r"^(\s*'" + re.escape(name) + r"':\s*)\([0-9.]+,\s*"
-                         r"'(?:measured|derived)'\)", re.M)
+                         r"'(?:measured|derived|estimated)'\)", re.M)
         if old is not None and row.search(src):
             src = row.sub(lambda m: f"{m.group(1)}({peak:g}, 'measured')",
                           src, count=1)

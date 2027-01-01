@@ -8266,39 +8266,47 @@ def test_apply_peaks_rewrites_the_table_from_a_log_and_trusts_only_real_runs():
           f'{suite.peaks_from_log(synth)}')
 
     rec = {'a': (3.7, 'measured'), 'b': (1.2, 'derived'),
-           'c': (0.04, 'measured'), 'd': (31.3, 'measured')}
+           'c': (0.04, 'measured'), 'd': (31.3, 'measured'),
+           'e': (0.05, 'estimated')}
     saved = dict(suite.REGISTRY)
     try:
-        for n in 'abcdn':
+        for n in 'abcden':
             suite.REGISTRY[n] = suite.REGISTRY['gimple']
         got = {n: (o, p) for n, o, p in suite.peak_changes(
-            {'a': 4.4, 'b': 0.1, 'c': 0.1, 'd': 1.4, 'n': 0.2,
+            {'a': 4.4, 'b': 0.1, 'c': 0.1, 'd': 1.4, 'e': 0.1, 'n': 0.2,
              'unregistered-zz': 5.0}, rec)}
     finally:
         suite.REGISTRY.clear()
         suite.REGISTRY.update(saved)
-    check('apply-peaks: moved, derived-replaced and new rows change; a '
+    check('apply-peaks: moved, derived/estimated-replaced and new rows change; a '
           'sub-resolution difference and an unregistered name do not',
-          set(got) == {'a', 'b', 'd', 'n'}
-          and got['n'] == (None, 0.2) and got['b'] == ((1.2, 'derived'), 0.1),
+          set(got) == {'a', 'b', 'd', 'e', 'n'}
+          and got['n'] == (None, 0.2) and got['b'] == ((1.2, 'derived'), 0.1)
+          and got['e'] == ((0.05, 'estimated'), 0.1),
           f'{got}')
 
     src = ("MEASURED_RUN = ('old run')\n\nMEASURED_PEAK_GB = {\n"
            "    'a':   (3.7,  'measured'),   # keeps this comment\n"
            "    'b':   (1.2, 'derived'),\n"
+           "    'e':   (0.05, 'estimated'),  # est comment\n"
            "}\n")
     out = suite.apply_peaks_to_source(
         src, [('a', (3.7, 'measured'), 4.4), ('b', (1.2, 'derived'), 0.1),
-              ('zz', None, 0.6)], 'a long run label ' * 6)
+              ('e', (0.05, 'estimated'), 0.2), ('zz', None, 0.6)],
+        'a long run label ' * 6)
     ns = {}
     exec(out, ns)
     check('apply-peaks: the rewritten table parses and holds the new numbers',
           ns['MEASURED_PEAK_GB'] == {'a': (4.4, 'measured'),
                                      'b': (0.1, 'measured'),
+                                     'e': (0.2, 'measured'),
                                      'zz': (0.6, 'measured')}, f'{ns}')
     check('apply-peaks: ...MEASURED_RUN names the new run and comments survive',
           ns['MEASURED_RUN'].startswith('a long run label')
-          and '# keeps this comment' in out and 'old run' not in out, out)
+          and '# keeps this comment' in out and '# est comment' in out
+          and 'old run' not in out, out)
+    check('apply-peaks: an estimated row is rewritten in place, not duplicated',
+          out.count("'e':") == 1, out)
 
     # The negative control: a job the ratchet would move IS named. 'gimple' is
     # `tiny`, so a 30 GB peak for it must produce advice and 0.4 must not.
