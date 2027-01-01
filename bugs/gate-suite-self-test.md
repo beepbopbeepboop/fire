@@ -33,3 +33,21 @@ Reproduce on master (`python3 tools/suite.py suite-self-test`), then fix the cau
   lists together, and its pin
   (`formal-os: the registration runs`) passes.
 
+- 2026-12-31 (the gate-formal-lean-proof-memory-ceiling ADAPT landing): FIVE
+  of the twelve are resolved by this landing. The expect-count item: the
+  census and the registry marker had drifted apart — the marker stated
+  "3 of 28" while this file's census entry said 6 and the run produced
+  7 of 30 — and the landing re-landed the wide_recv + list_literal_index
+  records, moved the marker to an honest "1 of 30" and the census entry to 1,
+  so the check passes. The three formal-doc-index items: the landing's doc
+  operations (two stale peak-record docs deleted as fixed by the landing, one
+  arm64 doc filed) required regenerating OPEN_WORK.md's block, and
+  `python3 tools/formal_doc_index.py --write` cleared all three — the block is
+  current, and it also synced the pre-existing area move of
+  `bugs/focus/FORMAL_library_export_remainders.md` (back_edges -> overloads)
+  that the stale block predated. Measured after the landing:
+  `python3 test_suite.py` gives 611 passed / 8 failed (was 607/12 at the
+  measurement above). The remaining eight are unchanged and lane-owned:
+  budgets residue (2), disabled census (2), estate (1), the unwired
+  `test_runner_job_is_registered_to_run` pin (1), admission (2).
+

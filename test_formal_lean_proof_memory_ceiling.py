@@ -796,10 +796,9 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         """Census: no x86 endtoend stem's committed peak record is stale.
 
         Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB (the x86 stem
-        family; the record-staleness mechanism, and the stems still
-        pending, are tracked per stem in
-        bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md;
-        the hard parent doc was deleted with its bigbody_proof fix).
+        family; the record-staleness mechanism is tracked per stem in its
+        bug docs, and the hard parent doc was deleted with its
+        bigbody_proof fix).
         Each per-stem freshness test pins its own stem together with that
         stem's extra rules (the `list_literal_index` ran_at gate, the
         verdict rule, the `wide_expr` schema check). This is the family
@@ -812,7 +811,10 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         fingerprints predate the emitter's current text) and passes on the
         re-measured ones. `bigbody_proof` is deliberately NOT in this
         census: it is the arm64 bridge stem rather than an x86 one, and
-        its record is fresh (re-measured with the bigbody fix).
+        its record's staleness is carried by the job's `expect=` marker
+        until a measured re-run lands on this tree (the 2026-12-31
+        key_text.note() numeric-index guard churn moved its text after
+        the committed record was measured).
         """
         record = self._record()
         for stem in ("wide_expr", "wide_recv", "list_literal_index"):

@@ -4177,10 +4177,27 @@ test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseli
 # landed (911c5a60d), wide_expr fresh; the two x86 records re-staled under
 # later emitter churn are carried by their own part docs. The count below moved
 # with the landing (measured on the landing tree: 28 cases, ~4 s, 0.2 GB).
+#
+# 2026-12-31 (ADAPT landing of work/bug-gate-formal-lean-proof-memory-ceilin-2;
+# the LAND doc that asked for the decision is deleted by the landing commit,
+# the decision recorded there): wide_expr was refreshed on master (62073dd65);
+# wide_recv and list_literal_index are re-landed as that branch's
+# harness-measured records
+# (text_sha256 be6086c0... / 38152e9a... -- verified equal to the CURRENT
+# emitter's text on this tree, peak 2970/2662 MB both deriving the table's
+# 6144 entry, so PROOF_MEMORY_MB needs no change). bigbody_proof's re-measure
+# on that branch (4281e724..., ran_at 2026-12-31T16:04:55Z) PREDATES the
+# key_text.note() numeric-index guard (63faf38d6, 9feaef60b, both landed
+# 2026-12-31), so the branch record was NOT landed; the current emitter
+# produces 47eb44ef... and the record needed a measured re-run on this tree:
+# `python3 tools/measure_proof_peaks.py bigbody_proof` (run directly -- the
+# harness books its own memslot reservation; an enclosing memslot wrapper
+# breaks it). That re-run has NOW landed (peak 7270 MB, rc 0, wall 194.33 s;
+# `PROOF_MEMORY_MB["bigbody_proof"] = 9216`), the file is 30/30, and the
+# `expect=` marker and the test_suite.py census entry were removed with it.
 test('formal-lean-proof-memory-ceiling',
      [PY, 'test_formal_lean_proof_memory_ceiling.py'],
      deps=['preflight'], mem='tiny',
-     expect='3 of 28: wide_recv and bigbody_proof records re-staled by emitter churn after their re-measure (2 failing test methods; the census test fails once per stale stem) (docs: bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md; the hard parent doc was deleted with its fix)',
      desc='proof-record freshness and per-proof -M table vs the ceiling policy')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
