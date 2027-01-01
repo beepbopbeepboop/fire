@@ -5,6 +5,12 @@
 
 Reproduce on master (`python3 tools/suite.py type-string-ratchet`), then fix the cause.
 
+## Done when
+
+    python3 tools/memslot.py --gb 8 --label type-ratchet -- python3 test_type_string_ratchet.py
+
+exits 0 (0 failures) with the type-string patterns at baseline (0/0/0).
+
 ## Gate ledger
 
 - **Last known working:** `b4c2a5d62a` integrate bug-land-fix-rescue-formal-os

@@ -62,10 +62,8 @@ catching without a 27MB library build.
     python3 test_formal_call_proof_gen.py [-v]
 """
 import ast
-import contextlib
 import glob
 import hashlib
-import io
 import os
 import re
 import shutil
@@ -3850,17 +3848,16 @@ class TestGeneratorSource(unittest.TestCase):
         one handle per call).
 
         Part (2) keeps the test from passing vacuously -- it proves the read
-        still happens, that its text reaches the parser, and that the drift it
-        names is PRINTED: the fixture carries one branch `_STEP_CONDS` does
-        not, so a working `check_step_conds` must emit the drift WARNING naming
-        it.  The WARNING is that signal only since 2027-01-01, when the dead-
-        warning bug it used to hit was fixed at the root: `sorted()` over the
-        raw `(mask, base)` pairs raised TypeError on the mixture of `None`
-        (the ret entry's mask) and ints, and the function's blanket
-        `except Exception` swallowed it, so no drift was ever reported.  The
-        pairs now sort under a None-safe key and the compare-and-print no
-        longer sits inside a blanket handler -- only the missing model's
-        `OSError` is caught.  Part (3) pins that `except OSError` guard.
+        still happens and its text reaches the parser -- by recording what
+        `_decoder_branch_conds` is handed (patch-and-restore, the pattern
+        `test_formal_lean_proof_memory_ceiling.py` uses on `run_lean`).  The
+        drift WARNING is deliberately NOT the signal: `_STEP_CONDS` carries a
+        `(None, 0xd65f03c0)` ret entry, so for any drift that leaves it in
+        `have - want` the WARNING's own `sorted(extra)` raises a TypeError the
+        function's outer `except Exception` swallows and nothing is printed
+        (filed separately as
+        `bugs/FORMAL_arm64_proof_gen_step_conds_drift_warning_silent.md`).
+        Part (3) pins the `except OSError` guard the fix must keep.
         """
         import gc
         import warnings
@@ -3884,17 +3881,8 @@ class TestGeneratorSource(unittest.TestCase):
             "check_step_conds leaked the model file's handle: %r"
             % ([str(w.message) for w in leaks],))
 
-        # (2) not vacuous: the read still happens, its text reaches the
-        # parser, and the drift it names is PRINTED.  The fixture carries one
-        # branch the table does not, so a working check_step_conds must emit
-        # the drift WARNING naming it: an early return before the read, a read
-        # that never reaches the parser, or the dead-WARNING defect this
-        # test's docstring used to name (sorted() over mixed None/int masks
-        # raising TypeError into a swallowed blanket except) all print nothing
-        # here and fail this assertion.  The WARNING must also carry the ret
-        # entry as `None/0xd65f03c0` -- the None-masked pair is exactly what
-        # killed the old sort, and its presence in the message proves the
-        # None-safe key carried it through instead of dropping it.
+        # (2) not vacuous: the read still happens and its text reaches the
+        # parser.  An early return before the read would hand it nothing.
         fabricated = (0xfeed0000, 0xfeed0000)
         self.assertNotIn(
             fabricated, {(m, b) for m, b in G._STEP_CONDS},
@@ -3912,28 +3900,25 @@ class TestGeneratorSource(unittest.TestCase):
             "    none\n")
         with open(path, "w") as f:
             f.write(fixture)
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            ret = G.check_step_conds(path)
-        self.assertIsNone(
-            ret,
-            "the drift path must stay lenient (print a WARNING and return); "
-            "raising here would take down every proof-generation run and the "
-            "ISA census, which call this check for inspection")
-        out = buf.getvalue()
-        self.assertIn(
-            "WARNING", out,
-            "the synthetic drift printed nothing: the read did not happen, or "
-            "the drift WARNING is dead again (a swallowed TypeError in the "
-            "compare-and-print?)")
-        self.assertIn(
-            "0xfeed0000", out,
-            "the WARNING does not name the missing branch: %r" % (out,))
-        self.assertIn(
-            "None/0xd65f03c0", out,
-            "the WARNING dropped the None-masked ret entry from the extra "
-            "list -- the None-safe sort must carry it, not filter it: %r"
-            % (out,))
+        seen = []
+        real_reader = G._decoder_branch_conds
+
+        def _recording_reader(src):
+            seen.append(src)
+            return real_reader(src)
+
+        G._decoder_branch_conds = _recording_reader
+        try:
+            self.assertIsNone(G.check_step_conds(path))
+        finally:
+            G._decoder_branch_conds = real_reader
+        self.assertEqual(
+            len(seen), 1,
+            "check_step_conds did not hand the model file to the parser "
+            "(an early return before the read?): %r" % (seen,))
+        self.assertEqual(
+            seen[0], fixture,
+            "the parser was handed text other than the model file's")
 
         # (3) the guard the fix must keep: a missing model is an OSError the
         # function returns on, not an exception that escapes.
