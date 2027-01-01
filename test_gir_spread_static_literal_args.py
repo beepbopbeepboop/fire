@@ -46,6 +46,13 @@ that case keeps its splat, and the call-site type evidence still reads the
 spread's ELEMENTS — see `XMOD_PROGRAMS` and `XMOD_EVIDENCE_PROGRAMS`.
 
 Run under `python3 tools/memslot.py --gb 8 --label x --`.
+
+Every run is CPU-bounded through `exec_budget.run_captured`, not a wall
+`timeout=`: a wall budget is a claim about the MACHINE, and on 2026-12-31 a
+0.12 s image here exceeded a 30 s wall in the full gate (the job's only red
+ever, at 614de0a2a2, while passing 50+ gates and 6/6 alone) — a starved child
+under load, not a verdict on the compiled image. The CPU bound is the axis
+load does not move; see `exec_budget.py`'s header for the measurement.
 """
 import os
 import subprocess
@@ -55,6 +62,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
+from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 from test_gimple_runner import (  # noqa: E402
     compile_mojo_to_gimple_exe, find_gcc, run_executable_stdout)
 
@@ -192,7 +200,7 @@ PROGRAMS = {
 
 
 def cpython_stdout(src: str) -> tuple:
-    py = subprocess.run([sys.executable, '-c', src], capture_output=True, text=True, timeout=60)
+    py = run_captured([sys.executable, '-c', src])
     return py.returncode, py.stdout
 
 
@@ -350,7 +358,7 @@ def compile_two_files(defn: str, use_src: str) -> str:
         gcc = subprocess.run(
             [find_gcc(), '-fgimple', '-I' + os.path.join(ROOT, 'runtime'),
              '-o', exe, c_file, os.path.join(ROOT, 'runtime', 'fire_runtime.c')],
-            capture_output=True, text=True, timeout=600)
+            capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if gcc.returncode != 0:
             raise AssertionError('gcc -fgimple rejected the generated C:\n'
                                  + gcc.stderr[:2000])
@@ -368,8 +376,7 @@ def cpython_two_files(defn: str, use_src: str) -> tuple:
         open(os.path.join(wd, 'xdefn.py'), 'w').write(defn)
         entry = os.path.join(wd, 'xdefn_use.py')
         open(entry, 'w').write(use_src)
-        py = subprocess.run([sys.executable, entry], capture_output=True,
-                            text=True, timeout=60, cwd=wd)
+        py = run_captured([sys.executable, entry], cwd=wd)
         return py.returncode, py.stdout
 
 
@@ -379,7 +386,7 @@ class StaticStarSpreadIsPositional(unittest.TestCase):
             with self.subTest(name=name):
                 ref_rc, ref_out = cpython_stdout(src)
                 exe = compile_mojo_to_gimple_exe(src)
-                r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+                r = run_captured([exe])
                 # A mis-bound slot can print raw bytes; decode leniently so
                 # that fails as a mismatch, not as a decode error.
                 self.assertEqual(r.returncode, ref_rc,
@@ -399,7 +406,7 @@ class StaticStarSpreadIsPositional(unittest.TestCase):
             with self.subTest(name=name):
                 ref_rc, ref_out = cpython_stdout(src)
                 exe = compile_mojo_to_gimple_exe(src)
-                r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+                r = run_captured([exe])
                 self.assertEqual(r.returncode, ref_rc,
                                  '%s: exit %d, stderr=%r' % (name, r.returncode, r.stderr[-800:]))
                 self.assertEqual(r.stdout, ref_out, '%s: stdout' % name)
@@ -429,11 +436,28 @@ class StaticStarSpreadIsPositional(unittest.TestCase):
             'sys.stdout.write(t.compile_two_files(t.XMOD_COLLISION_DEFN, '
             't.XMOD_COLLISION_USE))\n' % ROOT)
         r = subprocess.run([sys.executable, '-c', script],
-                           capture_output=True, text=True, timeout=600)
+                           capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         self.assertEqual(r.returncode, 0,
                          'fresh-process compile failed: %s' % r.stderr[-2000:])
         self.assertEqual(r.stdout, ref_out,
                          'local class/import collision stdout')
+
+    def test_run_sites_are_cpu_bounded_not_wall(self):
+        # The root cause of gate-gir-static-star-spread-is-positional: a
+        # wall timeout on a compiled image is a claim about the machine,
+        # not the program (a 0.12 s image hit a 30 s wall in the full gate
+        # at 614de0a2a2 under load, while passing alone). Runs must go
+        # through exec_budget.run_captured (CPU-bounded); only the
+        # compile/link sites may carry a wall timeout, and they must name
+        # COMPILE_TIMEOUT_S rather than a raw literal.
+        with open(__file__) as f:
+            src = f.read()
+        # No raw numeric wall-timeout on any subprocess.run call.
+        self.assertNotRegex(src, r'subprocess\.run\([^)]*timeout=\d')
+        # Run sites use the CPU-bounded helper.
+        self.assertIn('run_captured(', src)
+        # Compile budgets are named, not raw literals.
+        self.assertIn('timeout=COMPILE_TIMEOUT_S', src)
 
     def test_imported_callee_gets_float_literal_evidence(self):
         for name, use_src in XMOD_FLOAT_PROGRAMS.items():
