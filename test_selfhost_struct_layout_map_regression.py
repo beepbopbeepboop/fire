@@ -21,14 +21,17 @@ closure.
 The readers are `tools/audit_selfhost_struct_fields.py`'s, so the tool and
 this pin cannot disagree: the map comes from the source text (a field added
 without a row is what we look for), and the class fields come from class-level
-ANNOTATIONS rather than `@dataclass` decorators — `Parser` is a plain class
-whose annotations are its fields, and a dataclass-only reader silently stops
-watching the three `Parser` fields above. The second test pins that coverage
-because without it the first test would keep passing after such a regression.
+ANNOTATIONS and init-annotated `self.<x>: T = ...` assignments in `__init__`
+rather than `@dataclass` decorators — `Parser` is a plain class whose
+annotations are its fields, and a dataclass-only reader silently stops
+watching the three `Parser` fields above; `WordFacts` declares both its
+fields init-annotated in `mojo/middle/valueinfo.py`, outside
+`fire_compiler.py`, and the pins run through the tool's own readers and
+source list for the same reason. The coverage tests pin that because without
+them the map test would keep passing after such a regression.
 """
 import importlib.util
 import os
-import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -40,16 +43,6 @@ def _audit():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-
-
-def _missing():
-    audit = _audit()
-    fields = audit.annotated_fields(os.path.join(HERE, 'fire_compiler.py'))
-    fields.update(audit.annotated_fields(os.path.join(HERE, 'mojo', 'middle',
-                                                   'valueinfo.py')))
-    layout = audit.struct_field_map(
-        os.path.join(HERE, 'mojo', 'backend_gimple', 'module_gen.py'))
-    return audit.missing_fields(fields, layout)
 
 
 def test_the_check_reports_a_missing_field():
@@ -81,9 +74,14 @@ def test_the_reader_covers_init_annotated_fields_in_valueinfo():
     # annotations from fire_compiler.py silently stops watching it, which is
     # exactly how the `'WordFacts' has no member named 'u64_literals'`
     # self-host failure landed unnoticed.
+    #
+    # This runs through the tool's OWN collection (collect_fields), not a
+    # hand-built feed: dropping valueinfo.py from the source list would leave
+    # the audit unable to see WordFacts again while a direct
+    # annotated_fields(valueinfo.py) call still passed — the guard going
+    # blind is the regression this pin exists to fail on.
     audit = _audit()
-    fields = audit.annotated_fields(os.path.join(HERE, 'mojo', 'middle',
-                                               'valueinfo.py'))
+    fields = audit.collect_fields(HERE)
     assert 'WordFacts' in fields, (
         "the layout-map check no longer reads WordFacts from its home "
         "(mojo/middle/valueinfo.py); its fields would go unwatched")
@@ -94,12 +92,16 @@ def test_the_reader_covers_init_annotated_fields_in_valueinfo():
 
 
 def test_every_annotated_field_has_a_layout_row():
-    missing = _missing()
+    # The tool's own end-to-end entry point, so this test and `python3
+    # tools/audit_selfhost_struct_fields.py` cannot disagree about what is
+    # checked.
+    audit = _audit()
+    missing = audit.audit(HERE)
     assert not missing, (
-        "field(s) declared in fire_compiler.py but absent from "
-        "mojo/backend_gimple/module_gen.py's hardcoded struct_field_types "
-        "map — the emitted struct will have no such member and the self-host "
-        "closure will not compile: "
+        "field(s) declared in fire_compiler.py or mojo/middle/valueinfo.py "
+        "but absent from mojo/backend_gimple/module_gen.py's hardcoded "
+        "struct_field_types map — the emitted struct will have no such member "
+        "and the self-host closure will not compile: "
         + '; '.join(f'{s}: {fs}' for s, fs in sorted(missing.items())))
 
 

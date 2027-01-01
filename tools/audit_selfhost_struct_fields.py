@@ -55,8 +55,12 @@ def annotated_fields(path: str) -> dict:
     compares against cover plain classes too (`Parser`), and their annotations
     are their emitted struct's fields exactly as a dataclass's are.
 
-    Also reads init-annotated `self.<x>: T = ...` assignments from `__init__`
-    methods. The `missing_fields` caller only checks names present in the
+    Also reads init-annotated `self.<x>: T = ...` assignments that are direct
+    statements of `__init__`: `WordFacts` (mojo/middle/valueinfo.py) declares
+    both its fields that way. Only `self.<x>` targets count — a bare `x: T = ...`
+    in `__init__` is a local variable, never an instance attribute, so it can
+    never be a field of the emitted struct; counting it would be a false
+    positive. The `missing_fields` caller only checks names present in the
     struct_field_types layout map, so this is conservative: classes not in the
     layout map are silently ignored even if they have init-annotated fields.
     """
@@ -75,15 +79,13 @@ def annotated_fields(path: str) -> dict:
         for st in node.body:
             if isinstance(st, ast.FunctionDef) and st.name == '__init__':
                 for init_st in st.body:
-                    if isinstance(init_st, ast.AnnAssign):
-                        # self.x: T = ...  -> target is ast.Attribute with .attr = 'x'
-                        if isinstance(init_st.target, ast.Attribute):
-                            if isinstance(init_st.target.value, ast.Name) and init_st.target.value.id == 'self':
-                                fields.append(init_st.target.attr)
-                        # Also handle bare x: T = ... (no self. prefix) for classes
-                        # that don't use self in __init__ but still have annotations
-                        elif isinstance(init_st.target, ast.Name):
-                            fields.append(init_st.target.id)
+                    if not isinstance(init_st, ast.AnnAssign):
+                        continue
+                    tgt = init_st.target
+                    # self.x: T = ...  -> target is ast.Attribute on `self`
+                    if isinstance(tgt, ast.Attribute) and isinstance(
+                            tgt.value, ast.Name) and tgt.value.id == 'self':
+                        fields.append(tgt.attr)
         if fields:
             out[node.name] = fields
     return out
@@ -118,9 +120,16 @@ def struct_field_map(path: str) -> dict:
     return out
 
 
-def _collect_fields(repo: str) -> dict:
-    """Collect init-annotated + class-level annotated fields from the
-    self-host contract sources."""
+def collect_fields(repo: str) -> dict:
+    """Annotated + init-annotated fields of every class in the self-host
+    contract sources, keyed by class name.
+
+    The source list is the measured self-host build contract: `fire_compiler.py`
+    (the compiler's own AST nodes) and `mojo/middle/valueinfo.py` (`WordFacts`,
+    whose home is outside fire_compiler.py and whose fields are init-annotated).
+    Add a source here only when a struct in module_gen.py's layout map is really
+    defined there — an unmeasured source can turn the audit red on a healthy
+    tree."""
     fields = annotated_fields(os.path.join(repo, 'fire_compiler.py'))
     fields.update(annotated_fields(os.path.join(repo, 'mojo', 'middle',
                                                 'valueinfo.py')))
@@ -157,7 +166,7 @@ def audit(repo: str = HERE) -> dict:
     dict keyed by class name; `missing_fields` only checks names that are in
     the layout map, so uninvolved classes stay invisible to this check.
     """
-    fields = _collect_fields(repo)
+    fields = collect_fields(repo)
     layout = struct_field_map(os.path.join(repo, 'mojo', 'backend_gimple',
                                            'module_gen.py'))
     return missing_fields(fields, layout)
@@ -169,7 +178,7 @@ def main() -> int:
                     help='also list structs with no missing fields / stray keys')
     args = ap.parse_args()
 
-    fields = _collect_fields(HERE)
+    fields = collect_fields(HERE)
     layout = struct_field_map(os.path.join(HERE, 'mojo', 'backend_gimple',
                                            'module_gen.py'))
     missing = missing_fields(fields, layout)
