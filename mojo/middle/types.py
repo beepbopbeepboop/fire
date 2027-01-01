@@ -2544,11 +2544,11 @@ def opt_box_payload(ctype: str) -> str:
 def opt_box_kind(ctype: str) -> int:
     """The `mojo_opt_str` / `mojo_opt_eq` payload letter of a boxed Optional."""
     payload = opt_box_payload(ctype)
-    if payload == 'float':
+    if TypeLattice.is_c_float(payload):
         return ord('f')
-    if payload == 'double' or payload == '__fp16':
+    if TypeLattice.is_double(payload) or TypeLattice.is_fp16(payload):
         return ord('d')
-    if payload == '_Bool':
+    if TypeLattice.is_bool(payload):
         return ord('b')
     if payload.startswith('u'):
         return ord('u')

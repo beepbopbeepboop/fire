@@ -708,7 +708,7 @@ def _typed_optional(gen, value):
             spelled = 'Bool'
         elif gimple_ctypes.TypeLattice.is_double(declared):
             spelled = 'Float64'
-        elif (declared in ('int64_t', 'int')
+        elif (gimple_ctypes.TypeLattice.is_int_word(declared)
               and ginf._proven_plain_number(gen, _as_str(gen._cname(name)))):
             spelled = 'Int'
     if spelled == '':

@@ -12444,9 +12444,9 @@ def _percent_operand_may_spread(gen, rhs, fmt_text: str) -> bool:
     # Two or more conversions take two or more values, so one operand that is
     # not a tuple literal can only be a tuple held in a word of unknown kind
     # (`'%d/%d' % pick(...)`).
-    if _t == 'int64_t' and _percent_operands_needed(_parse_percent_template(fmt_text)) >= 2:
+    if gimple_ctypes.TypeLattice.is_word(_t) and _percent_operands_needed(_parse_percent_template(fmt_text)) >= 2:
         return True
-    return (isinstance(rhs, gimple_ctypes.CallExpr) and _t == 'int64_t'
+    return (isinstance(rhs, gimple_ctypes.CallExpr) and gimple_ctypes.TypeLattice.is_word(_t)
             and fmt_text.count('%') == fmt_text.count('%s') + fmt_text.count('%r'))
 
 
@@ -12461,7 +12461,7 @@ def _lower_percent_runtime(gen, node):
         word = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
     elif gimple_ctypes.TypeLattice.is_cstr(rt):
         word = gen._call_expr('int64_t', 'mojo_box_from_str', [('char *', rv)])
-    elif rt == 'int64_t':
+    elif gimple_ctypes.TypeLattice.is_word(rt):
         word = rv
     else:
         word = gen._to_int64(rt, rv)

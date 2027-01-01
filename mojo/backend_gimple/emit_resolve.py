@@ -3644,9 +3644,9 @@ def _declared_ctype(gen, val: str) -> str:
         ct = gimple_ctypes._elem_name(gen.var_types.get(val))
         return _as_str(ct) if isinstance(ct, str) else ''
     base = _declared_ctype(gen, val[:cut])
-    if not base.endswith(' *'):
+    if not gimple_ctypes.TypeLattice.ends_in_star(base):
         return ''
-    ct = gen.struct_field_types.get(base[:-2], {}).get(val[cut + 2:])
+    ct = gen.struct_field_types.get(base.rstrip()[:-1].rstrip(), {}).get(val[cut + 2:])
     return _as_str(ct) if isinstance(ct, str) else ''
 
 
@@ -3665,7 +3665,7 @@ def _store_opt_box(gen, src: str, dst: str, val: str, lhs: str) -> None:
         build.assign(gen, cell, '(void *)0')
     elif gimple_ctypes.TypeLattice.ends_in_star(src) or gimple_ctypes.is_opt_box(actual):
         build.assign(gen, cell, f'(void *){val}')
-    elif payload in ('double', 'float', '__fp16'):
+    elif gimple_ctypes.TypeLattice.is_float(payload):
         if gimple_ctypes.TypeLattice.is_int_word(src):
             # None, or an integer literal or boxed number for a float slot.
             gen._rt_into(cell, 'mojo_opt_some_float_word', [val])
@@ -3710,14 +3710,14 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
     if src != dst and gimple_ctypes.is_opt_box(src):
         _cell = gen._new_temp('void *')
         build.assign(gen, _cell, f'(void *){val}')
-        if dst == 'void *':
+        if gimple_ctypes.TypeLattice.is_voidp(dst):
             build.assign(gen, lhs, _cell)
             return
         _word = gen._new_temp('int64_t')
         build.assign(gen, _word, f'(int64_t){_cell}')
         # The word IS the cell, so casting it back must not box it again.
         gen._actual_types[_word] = src
-        if dst == 'int64_t':
+        if gimple_ctypes.TypeLattice.is_word(dst):
             build.assign(gen, lhs, _word)
             gen._actual_types[lhs] = src
             return
@@ -4219,7 +4219,7 @@ def _mojo_repr_value(gen, rat: str, rav: str, enode) -> str | None:
     if rat in _MOJO_SCALAR_NAMES:
         spelled = _MOJO_SCALAR_NAMES[rat]
     elif (isinstance(enode, gimple_ctypes.IntLiteral)
-          or (rat in ('int64_t', 'int') and (_is_int_arithmetic(enode)
+          or (gimple_ctypes.TypeLattice.is_int_word(rat) and (_is_int_arithmetic(enode)
                                     or ginf._proven_plain_number(gen, rav)))):
         spelled = 'Int'
     if spelled == '' or (enode is not None

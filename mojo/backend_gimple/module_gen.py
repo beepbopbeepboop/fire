@@ -14174,10 +14174,15 @@ def _gmp_inherited_word_fields(self, all_struct_defs: list) -> None:
                 continue
             _visit(b)
             for f in list(table.keys()):
-                if (f in base_table and _as_str(base_table[f]) == 'int64_t'
-                        and _as_str(table[f]) in ('MojoList *', 'MojoDict *',
-                                                  'MojoSet *', 'MojoBytes *')):
-                    table[f] = 'int64_t'
+                if f in base_table:
+                    _base_f = _as_str(base_table[f])
+                    _own_f = _as_str(table[f])
+                    if (gimple_ctypes.TypeLattice.is_word(_base_f)
+                            and (gimple_ctypes.TypeLattice.is_list(_own_f)
+                                 or gimple_ctypes.TypeLattice.is_dict(_own_f)
+                                 or gimple_ctypes.TypeLattice.is_set(_own_f)
+                                 or gimple_ctypes.TypeLattice.is_bytes(_own_f))):
+                        table[f] = 'int64_t'
 
     for name in list(node_by_name.keys()):
         _visit(name)
