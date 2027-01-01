@@ -1370,6 +1370,14 @@ class FuncState:
         self.fs_local_bindings_cache: dict = {}
         self.fs_words: WordFacts = WordFacts()
         self.fs_words_snap: dict = {}
+        # The per-function wide-integer-literal spelling map (set by
+        # `_reset_func`): a lambda lifted in the middle of its parent gets a
+        # fresh map there, so the snapshot must carry the parent's, or the
+        # parent's records die with the lifted body. `_reset_func` REBINDS
+        # rather than mutating in place, so the captured reference is enough
+        # (the `fs_local_bindings_cache` shape, not the `_items`-copy shape
+        # below).
+        self.fs_u64_literals: dict = {}
 
 
 def save_func_state(gen) -> FuncState:
@@ -1520,6 +1528,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_local_bindings_cache = gen._local_bindings_cache
     st.fs_words = gen._words
     st.fs_words_snap = gen._words.snapshot()
+    st.fs_u64_literals = gen._u64_literals
     return st
 
 
@@ -1550,6 +1559,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._fresh_str_tmps = st.fs_fresh_str_tmps
     gen._words = st.fs_words
     gen._words.restore_snapshot(st.fs_words_snap)
+    gen._u64_literals = st.fs_u64_literals
     gen._func_value_names = st.fs_func_value_names
     gen.decls = st.fsdecls
     gen.body_lines = st.fsbody_lines
