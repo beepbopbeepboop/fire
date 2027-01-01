@@ -585,7 +585,7 @@ MEASURED_PEAK_GB = {
     'formal-argparse':  (0.21, 'measured'),   # 11 images, the largest of the eight
     'formal-hashlib':   (0.10, 'measured'),   # 390 s cold, 36 s warm
     'formal-struct':    (0.08, 'measured'),
-    'formal-os':        (0.06, 'measured'),
+    'formal-os':        (0.2, 'measured'),
     # Registered 2026-10-07 (import-and-compare) at the 0.17 s-era 0.08 GB.
     # Refreshed 2026-12-13 on a clean tree at master 70f644689, after the
     # census repair b2e7e65a3 re-enabled the job green at 463 checks: the
@@ -4297,8 +4297,7 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
 # the inputs you tried.
 test('formal-os', [PY, 'test_formal_os.py'], mem='tiny', deps=['preflight'],
      extra=['test_formal_os.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='os and os.path built, run, and diffed against CPython\'s posixpath',
-     disabled='bugs/gate-formal-os.md')
+     desc='os and os.path built, run, and diffed against CPython\'s posixpath')
 # `sys`, and with it the module-call lowering: a dotted name crossing a dylib
 # boundary, a `str` coming back as a string rather than as a pointer's own
 # value, and a module calling another module. 6.8 s.
