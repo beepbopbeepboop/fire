@@ -34,3 +34,4 @@ deleted in the same commit, as for any bug.
 | `TSTRING_what_differs_from_the_languages.md` | see doc | workers |
 | `gate-bootstrap-stage2-cc.md` | see doc | workers |
 | `gate-selfhost.md` | see doc | workers |
+| `gate-mojoc.md` | see doc | workers |

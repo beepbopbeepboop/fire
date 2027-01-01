@@ -3383,7 +3383,7 @@ test('mojoc', ['mojoc'], driver='make', mem='module', excl=True,
             'debt, not a fact -- see ' + MEM_DEBT_DOC,
      artifact='mojoc', inputs=[MOJO_MAIN] + PY_FILES + RUNTIME_INPUTS,
      desc='build the one managed native compiler (-O2 -g0)',
-     disabled='bugs/mid/gate-mojoc.md')
+     disabled='bugs/hard/gate-mojoc.md')
 # The A/B native corpus (`test_ab_native.py`) is ENABLED: registered with no
 # `disabled=` and no `expect=`, in the `native` and `gate` buckets, and run in
 # every gate that reaches it. Its marker went on 2026-11-13, when the campaign's
