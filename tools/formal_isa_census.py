@@ -438,6 +438,12 @@ def _delegating_encoders(arch):
            (n.name for n in tree.body
             if isinstance(n, ast.FunctionDef) and n.name.startswith("encode_"))}
     for target, users in deps.items():
+        # Only an encoder or a private encoder-helper is a semantic identity
+        # join. A builtin like `bytes` (the body of a literal `return
+        # bytes([..])` encoding) is shared by unrelated instructions and must
+        # not make them read as each other's fuzz coverage.
+        if not (target.startswith("encode_") or target.startswith("_")):
+            continue
         for name in users:
             out[name] |= users - {name}
         if target.startswith("encode_"):
@@ -577,6 +583,15 @@ HARNESS_LIMITS = {
                        "`encode_jmp_rm64` and arm64's `encode_br_xn`. `x86_step` "
                        "has an arm (`x86_step_call_r64`) and `as` checks the "
                        "encoding; only the fuzz column cannot run it",
+    "encode_syscall": "`syscall` transfers control to the Linux kernel and "
+                      "does not return to the user-space instruction "
+                      "stream the harness executes; this backend emits it "
+                      "ONLY in the ELF startup stub (the process entry the "
+                      "kernel jumps to, exiting via exit_group), so the "
+                      "fuzzer cannot run it without issuing a real kernel "
+                      "call and the user-space `x86_step` model has no "
+                      "syscall arm. The encoder-vs-`as` check covers the "
+                      "encoding",
 }
 
 #: `encoder -> (bug doc, what the gap is)`. Every doc named here must exist:
