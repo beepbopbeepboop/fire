@@ -25915,43 +25915,71 @@ def _decoder_branch_conds(lean_src):
     return out
 
 
+def _drift_pair_key(pair):
+    """None-safe sort key for the `(mask, base)` drift pairs `check_step_conds` prints.
+
+    A pair's mask is an `int` OR `None` -- the ret branch `insn = 0xd65f03c0`
+    is `(None, 0xd65f03c0)`, spelled that way by `_decoder_branch_conds` and
+    carried in `_STEP_CONDS` -- so a plain `sorted()` over a difference list
+    mixing the two raises `TypeError: '<' not supported between instances of
+    'NoneType' and 'int'`.  That exception is what made the drift WARNING dead:
+    every drift that does not touch the ret branch identically on both sides
+    (the common case -- a branch added to the model, or removed from the table)
+    leaves a None pair in one difference list, and the TypeError was swallowed
+    by `check_step_conds`'s then-blanket `except Exception`, so the membership
+    drift was reported by NOTHING.  None masks sort first, then by `(mask,
+    base)`, deterministically; the raw pairs are kept, so the message still
+    says `None` for the ret entry -- the wording mask normalization (which
+    `audit_step_table` does for its own comparison) would change.
+    """
+    m, b = pair
+    return (m is not None, 0 if m is None else m, b)
+
+
 def check_step_conds(lean_path=None):
     """Fail loudly if `_STEP_CONDS` has drifted from `arm64_step`.
 
-    They agree today -- 52 entries each -- but nothing enforced it, and their
-    ORDERS differ too.  A branch added to the model breaks every `work_step_*`
-    lemma in ProofLib and, separately, leaves an `if` open in every generated
-    proof; this turns the second half into one message that names the branch
-    that is missing.  Membership is what is checked: the order deliberately does
-    not matter, because the exclusions are emitted for every entry.
+    They agree today, but nothing enforced it, and their ORDERS differ too.
+    A branch added to the model breaks every `work_step_*` lemma in ProofLib
+    and, separately, leaves an `if` open in every generated proof; this turns
+    the second half into one message that names the branch that is missing.
+    Membership is what is checked: the order deliberately does not matter,
+    because the exclusions are emitted for every entry.
+
+    Lenient by design: the message is a WARNING and the return is None, so
+    every `_generate_arm64_model_proof` run and the ISA census keep going for
+    inspection.  The only exception caught is the missing model's `OSError`;
+    the compare-and-print must NOT sit inside a blanket `except Exception` --
+    that swallow is what kept this WARNING dead while `sorted()` over mixed
+    None/int masks raised (see `_drift_pair_key`).
     """
+    if lean_path is None:
+        lean_path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "lib", "ProofLib.lean")
     try:
-        if lean_path is None:
-            lean_path = os.path.join(os.path.dirname(os.path.dirname(
-                os.path.abspath(__file__))), "lib", "ProofLib.lean")
-        try:
-            with open(lean_path) as fh:
-                src = fh.read()
-        except OSError:
-            return                              # model not present; not our problem
-        conds = _decoder_branch_conds(src)
-        if not conds:
-            return
-        want = {(m, b) for m, b in conds}
-        have = {(m, b) for m, b in _STEP_CONDS}
-        missing = sorted(want - have)
-        extra = sorted(have - want)
-        if missing or extra:
-            _fmt = lambda ps: ", ".join(                      # noqa: E731
-                ("None" if m is None else hex(m)) + "/" + hex(b) for m, b in ps)
-            # Be lenient in broken environment to allow proof generation for inspection
-            print(
-                "WARNING: _STEP_CONDS has drifted from arm64_step in lib/ProofLib.lean: "
-                "%d model branch(es) with no entry (%s); %d entry(ies) with no "
-                "model branch (%s)." 
-                % (len(missing), _fmt(missing), len(extra), _fmt(extra)), flush=True)
-            return
-    except Exception:
+        with open(lean_path) as fh:
+            src = fh.read()
+    except OSError:
+        return                              # model not present; not our problem
+    conds = _decoder_branch_conds(src)
+    if not conds:
+        return
+    want = {(m, b) for m, b in conds}
+    have = {(m, b) for m, b in _STEP_CONDS}
+    # None-safe keys: the pairs mix `None` masks (the ret entry) with ints,
+    # and plain sorted() over the mixture raised TypeError -- the dead-
+    # WARNING defect `_drift_pair_key` records.
+    missing = sorted(want - have, key=_drift_pair_key)
+    extra = sorted(have - want, key=_drift_pair_key)
+    if missing or extra:
+        _fmt = lambda ps: ", ".join(                      # noqa: E731
+            ("None" if m is None else hex(m)) + "/" + hex(b) for m, b in ps)
+        # Be lenient in broken environment to allow proof generation for inspection
+        print(
+            "WARNING: _STEP_CONDS has drifted from arm64_step in lib/ProofLib.lean: "
+            "%d model branch(es) with no entry (%s); %d entry(ies) with no "
+            "model branch (%s)."
+            % (len(missing), _fmt(missing), len(extra), _fmt(extra)), flush=True)
         return
 
 
