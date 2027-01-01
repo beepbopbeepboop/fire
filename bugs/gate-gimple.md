@@ -54,6 +54,42 @@ the third is new:
    fixed window), then re-measure the whole file — the job stays
    `disabled=` until every failure here is green.
 
+## Re-measured 2027-01-01 — the same three reds; the walk-memo census is now FIVE problems
+
+`python3 test_gimple.py` on the gate-mojoc landing tree (branch
+`work/fix-rescue-mojoc`, merge-base `8b4b93a6e`): `Results: 538
+passed, 3 failed` — the three reds above, unchanged, and nothing else.
+(The landing's own tree carried a FOURTH red for one commit —
+`func_state_snapshot_covers_reset_func`, because its new
+`gen._u64_literals` reset in `_reset_func` was not carried by
+`FuncState` — fixed in the same landing; this file's guards are what
+named it, which is the guard doing its job: a field added to
+`_reset_func` must be added to `save_func_state`/`restore_func_state`
+in the same change.)
+
+1. `every_ast_mutation_site_invalidates_the_walk_memo` — now **5
+   problems**, up from the 2 measured here on 2026-12-29: the two in
+   `coro.py` (`_desugar_operator_key_getters`,
+   `_split_property_generators`) plus three sites the 2026-12-30
+   codegen landings wrote without an invalidation —
+   `mut_params._lower_one_mut_return` (`03aea144f`) and
+   `ast_rewriter._drop_assign_value` / `_drop_vardecl_value`
+   (`36c21241b`). Same fix shape as the original two: call
+   `_walk_ast_invalidate(<the node it wrote>)` at the site, or add the
+   key to `_WALK_AST_MUTATION_ALLOWLIST` with the reason.
+2. `dict_pop_default_is_passed_to_the_runtime` — unchanged, same
+   `missing=['mojo_dict_pop_int_kw (']` signature; the stale-`must_have`
+   analysis above stands.
+3. `dynamic_attribute_runtime_getattr_miss_calls_raise_attributeerror`
+   — unchanged; the fixed-window analysis above stands.
+
+None of the three depends on anything the gate-mojoc work touched: the
+landing's merge-base diff is disjoint from `runtime/fire_runtime.c`,
+the dict-pop lowering, `coro.py`, `mut_params.py`, `ast_rewriter.py`
+and this file's own allowlist, and the two root-cause commits named
+above (`5bd90be5d`, `a2899a5ee`) are master ancestors. The job stays
+`disabled=` until every failure here is green.
+
 ## Gate ledger
 
 - **Last known working:** `bec8246dbd` integrate fix-rescue-gate-formal-doc-truth
