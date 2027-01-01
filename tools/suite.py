@@ -8310,15 +8310,14 @@ _TAG = {PASS: 'ok', FAIL: 'FAIL', SKIP: 'skip', RESOURCE: 'RESOURCE',
 # with the opposite meaning (a typo in the marker), so the two are told apart by
 # asking git, and both fail.
 #
-# A dependency of a disabled test is NOT skipped by it, deliberately. A
-# disabled test produced no verdict, so there is nothing to propagate and
-# nothing to forgive: a dependent that treated DISABLED as a failure would be
-# skipped behind a verdict that is never coming, which is how a decision about
-# one test silently stops work that has nothing to do with it. It runs on its
-# own merits. The case where that is wrong — a dependent that needs an artifact
-# only a disabled step builds — is a registration error, not a scheduling one,
-# and no such case exists in the registry (`ab-native`, the last job disabled
-# this way, is a leaf that nothing depends on).
+# A dependency of a disabled test IS SKIPPED by it (see DEP_SATISFIED and
+# dep_block_detail): a disabled producer hands on neither a verdict nor, when it
+# is the step that builds an artifact, the artifact. Running dependents anyway
+# turned one doc'd-off producer into one red per dependent item
+# (bootstrap-stage2-cc disabled while its forty-nine-item dumps fanout ran on,
+# every item dying in a second on the missing ./mojo — gate c0182fd3,
+# 2026-11-21). The skip names the disabled dep and its doc, which is the switch
+# that turns both back on.
 def is_disabled(spec) -> bool:
     """Is this spec registered but not to be run? One definition, read by the
     planner, the ledger, `--list`, `--dry-run` and the estate check, so "is it
