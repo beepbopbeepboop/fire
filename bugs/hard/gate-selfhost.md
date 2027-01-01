@@ -1,3 +1,4 @@
+SPLIT: gate-selfhost-part1, gate-selfhost-part2
 # Gate: selfhost is red on master
 
 **Job:** `selfhost`. Filed by the full gate at `28731ef79e`.
