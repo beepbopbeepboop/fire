@@ -17,7 +17,6 @@ statements; idempotent (a struct that has a method is not given a second one).
 """
 from fire_compiler import (Parser, StructDef, py_tokenize,
                            split_top_level_commas)
-from mojo.middle.exprtypes import _walk_ast_invalidate
 
 # A scalar type and the dtype Mojo's reflection spells it with.
 _DTYPES = {
@@ -210,6 +209,21 @@ def _method_source(st, method: str, spelled: str) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def _drop_memo_node(node) -> None:
+    """Drop `node`'s own walk-memo entries without walking up the parent
+    chain. The parent-chain walk in `_walk_ast_invalidate` is correct for a
+    general mutation, but it destroys every ancestor memo (including the
+    module stmt list). `synthesize_writable_defaults` appends methods to
+    top-level structs inside `stmts`: dropping the struct's stale entry and
+    then refreshing the stmt list once is enough, and avoids the catastrophic
+    drop-and-rebuild storms that hung the mojoc whole-program self-host build
+    (over-broad parent-chain invalidation of the stmt-list walk memo)."""
+    from mojo.middle.exprtypes import _WALK_AST_MEMO, _WALK_INDEX_MEMO, _nid
+    k = _nid(node)
+    _WALK_AST_MEMO.pop(k, None)
+    _WALK_INDEX_MEMO.pop(k, None)
+
+
 def synthesize_writable_defaults(stmts, display: str = '') -> None:
     structs: dict = {}
     for st in stmts:
@@ -224,13 +238,21 @@ def synthesize_writable_defaults(stmts, display: str = '') -> None:
             if (_declares_writable(st) and not _has_method(st, method)
                     and _printable(name, method, structs, [])):
                 wanted.append([st, method])
+    mutated = False
     for pair in wanted:
         st = pair[0]
         source = 'struct _Defaults:\n' + _method_source(
             st, str(pair[1]), display or str(st.name))
         parsed = Parser(py_tokenize(source)).parse_module()[0]
         st.methods.append(parsed.methods[0])
-        _walk_ast_invalidate(st)
+        _drop_memo_node(st)
+        mutated = True
+    if mutated:
+        # Refresh the stmt list memo so it includes the synthesized methods.
+        # Dropping only this node (not parents) keeps ancestor memos intact.
+        _drop_memo_node(stmts)
+        from mojo.middle.exprtypes import _walk_ast
+        _walk_ast(stmts)
 
 
 def instance_default_methods(concrete_src: str, base: str, type_args) -> str:
