@@ -43,7 +43,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_arm64_proof_gen_unclosed_lib_read.md` | **unclaimed** | arm64_proof_gen reads lib/ProofLib.lean without closing it |
+| `bugs/FORMAL_arm64_proof_gen_step_conds_drift_warning_silent.md` | **unclaimed** | check_step_conds's drift WARNING is dead — sorted() over mixed None/int masks raises TypeError, swallowed by the blanket except |
 | `bugs/focus/FORMAL_arm64_composed_string_and_callee_leaves.md` | **unclaimed** | arm64 — two admitted callee leaves, and composed strings with no model |
 
 ### `formal/build` — 1 document, 0 claimed

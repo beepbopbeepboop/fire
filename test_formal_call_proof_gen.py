@@ -3824,6 +3824,108 @@ class TestGeneratorSource(unittest.TestCase):
         for note in notes:
             self.assertIn("shadows entry", note)
 
+    def test_check_step_conds_closes_the_model_file_it_reads(self):
+        """Bug: arm64_proof_gen read lib/ProofLib.lean without closing it.
+
+        `check_step_conds` read the model with a bare `src = open(lean_path).read()`,
+        so the handle stayed open until the file object was collected and every call
+        emitted
+
+            ResourceWarning: unclosed file <_io.TextIOWrapper
+                name='.../lib/ProofLib.lean' mode='r' encoding='utf-8'>
+
+        -- four such lines over one pytest run, per the doc that carried it
+        (deleted with this fix); under `-W error::ResourceWarning` they
+        surfaced instead as PytestUnraisableExceptionWarnings (GC finds the
+        unclosed file at an arbitrary point, and pytest converts an unraisable
+        into a warning).  The read is now context-managed -- the same spelling
+        `audit_step_table` in the generator already uses -- and only the
+        handle's lifetime changed; the contents read are byte-identical.
+
+        This catches any return to the leaky spelling: run the check under a
+        warning recorder and fail on any ResourceWarning naming the model file.
+        It fails on the pre-fix code (the bare `open(...).read()` leaks exactly
+        one handle per call).
+
+        Part (2) keeps the test from passing vacuously -- it proves the read
+        still happens and its text reaches the parser -- by recording what
+        `_decoder_branch_conds` is handed (patch-and-restore, the pattern
+        `test_formal_lean_proof_memory_ceiling.py` uses on `run_lean`).  The
+        drift WARNING is deliberately NOT the signal: `_STEP_CONDS` carries a
+        `(None, 0xd65f03c0)` ret entry, so for any drift that leaves it in
+        `have - want` the WARNING's own `sorted(extra)` raises a TypeError the
+        function's outer `except Exception` swallows and nothing is printed
+        (filed separately as
+        `bugs/FORMAL_arm64_proof_gen_step_conds_drift_warning_silent.md`).
+        Part (3) pins the `except OSError` guard the fix must keep.
+        """
+        import gc
+        import warnings
+
+        import formal.arm64_proof_gen as G
+
+        model = os.path.join(HERE, "lib", "ProofLib.lean")
+        self.assertTrue(os.path.exists(model),
+                        "the model file check_step_conds reads is absent")
+
+        # (1) the bug's own pin: reading the real model leaks no handle.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            G.check_step_conds(model)
+            gc.collect()
+        leaks = [w for w in caught
+                 if issubclass(w.category, ResourceWarning)
+                 and "ProofLib.lean" in str(w.message)]
+        self.assertEqual(
+            leaks, [],
+            "check_step_conds leaked the model file's handle: %r"
+            % ([str(w.message) for w in leaks],))
+
+        # (2) not vacuous: the read still happens and its text reaches the
+        # parser.  An early return before the read would hand it nothing.
+        fabricated = (0xfeed0000, 0xfeed0000)
+        self.assertNotIn(
+            fabricated, {(m, b) for m, b in G._STEP_CONDS},
+            "the fixture's fabricated branch is in _STEP_CONDS after all; "
+            "pick a mask the table cannot carry")
+        fd, path = tempfile.mkstemp(suffix=".lean", prefix="stepconds-")
+        os.close(fd)
+        self.addCleanup(os.unlink, path)
+        fixture = (
+            "def arm64_step (insn : UInt32) (s : Arm64State) : "
+            "Option Arm64State :=\n"
+            "  if (insn &&& 0xfeed0000) = 0xfeed0000 then\n"
+            "    some s\n"
+            "  else\n"
+            "    none\n")
+        with open(path, "w") as f:
+            f.write(fixture)
+        seen = []
+        real_reader = G._decoder_branch_conds
+
+        def _recording_reader(src):
+            seen.append(src)
+            return real_reader(src)
+
+        G._decoder_branch_conds = _recording_reader
+        try:
+            self.assertIsNone(G.check_step_conds(path))
+        finally:
+            G._decoder_branch_conds = real_reader
+        self.assertEqual(
+            len(seen), 1,
+            "check_step_conds did not hand the model file to the parser "
+            "(an early return before the read?): %r" % (seen,))
+        self.assertEqual(
+            seen[0], fixture,
+            "the parser was handed text other than the model file's")
+
+        # (3) the guard the fix must keep: a missing model is an OSError the
+        # function returns on, not an exception that escapes.
+        self.assertIsNone(
+            G.check_step_conds(os.path.join(HERE, "lib",
+                                             "no_such_model.lean")))
+
     def test_a_comment_that_quotes_a_condition_is_not_a_branch(self):
         """`_decoder_branch_conds` reads branch LINES, not the prose about them.
 

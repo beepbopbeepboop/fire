@@ -25930,7 +25930,8 @@ def check_step_conds(lean_path=None):
             lean_path = os.path.join(os.path.dirname(os.path.dirname(
                 os.path.abspath(__file__))), "lib", "ProofLib.lean")
         try:
-            src = open(lean_path).read()
+            with open(lean_path) as fh:
+                src = fh.read()
         except OSError:
             return                              # model not present; not our problem
         conds = _decoder_branch_conds(src)
