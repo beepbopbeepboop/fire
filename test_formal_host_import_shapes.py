@@ -515,7 +515,32 @@ class TestTheDocRatchet(unittest.TestCase):
         self.assertEqual(doc_index, {},
                          "a dead host import blocks its file for exactly the reason "
                          "an absent module does; this is an unused `import subprocess`")
-    
+
+    def test_no_dead_subprocess_import_in_interp_string_write(self):
+        """Regression: `test_interp_string_write.py` carried an unused
+        `import subprocess` left behind when its run sites moved to
+        `exec_budget.run_captured` (landed in the 224cbe1c37 integration).
+        The dead-import ratchet counts it as blocking the file. Removed in
+        this fix."""
+        found = S.dead_host_imports(self.dir)
+        hits = {p: n for p, n in found
+                if p == "test_interp_string_write.py"}
+        self.assertEqual(hits, {},
+                         "test_interp_string_write.py has a dead host import: "
+                         + repr(hits))
+
+    def test_no_dead_subprocess_import_in_gimple_check(self):
+        """Regression: `tools/gimple_check.py` carried an unused `import
+        subprocess` left behind when its subprocess.run calls moved to
+        `perpart.run` (26b798639). The dead-import ratchet counts it as
+        blocking the file. Removed in this fix."""
+        found = S.dead_host_imports(self.dir)
+        hits = {p: n for p, n in found
+                if p == "tools/gimple_check.py"}
+        self.assertEqual(hits, {},
+                         "tools/gimple_check.py has a dead host import: "
+                         + repr(hits))
+
     def test_importlib_util_row_names_match_the_swept_corpus(self):
         """Row 2: importlib.util row names pinned to the swept corpus.
 
