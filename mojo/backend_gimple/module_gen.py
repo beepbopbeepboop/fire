@@ -19217,6 +19217,10 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                     if not _home_ret_hit:
                         _home_ret_hit = _ggf_dup._home_def_return_type(
                             self, _ggf_dup._func_home_qualifier(self, _sn), _sn)
+                    if not _home_ret_hit and _sn not in getattr(
+                            self, '_local_top_level_func_names', ()):
+                        _home_ret_hit = _ggf_dup._imported_src_def_return_type(
+                            self, _sn)
                 if _home_ret_hit:
                     # The return type is a POSSIBLY-MULTI-TOKEN prefix
                     # (`char *`, `MojoList *`) ending where the function

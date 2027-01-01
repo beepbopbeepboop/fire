@@ -3670,6 +3670,63 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
     return None
 
 
+def _imported_src_def_return_type(gen, bare_name: str):
+    mod0 = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
+    mod = _as_str(_as_dict(mod0).get('module')) if mod0 else ''
+    if not mod or mod == 'unknown':
+        return None
+    memo = getattr(gen, '_imported_src_return_types', None)
+    if memo is None:
+        memo = {}
+        gen._imported_src_return_types = memo
+    _key = _as_str(mod) + '::' + _as_str(bare_name)
+    if _key in memo:
+        return memo[_key]
+    src_name = _as_str(_as_dict(mod0).get('original_name')) or bare_name
+    ret = None
+    memo[_key] = None
+    try:
+        home = mod
+        found = _find_symbol_home_module(gen, mod, src_name, 'fn')
+        if found:
+            home = found
+        _pi = _parsed_import(gen, home)
+        _fdf = None
+        for _fs in (_pi[2] or []):
+            if (isinstance(_fs, FunctionDef)
+                    and _as_str(_fs.name) == src_name
+                    and not (getattr(_fs, 'comptime_params', None) or [])):
+                _fdf = _as_funcdef_node(_fs)
+                break
+        if _fdf is not None and getattr(_fdf, 'return_type', None) is None and _as_str(_fdf.name) != 'main':
+            _saved_types = dict(gen.var_types)
+            _saved_fcn = gen.current_func_name
+            try:
+                gen.var_types.clear()
+                gen.current_func_name = _as_str(_fdf.name)
+                _ps = _fdf.params
+                for _pi2 in range(len(_ps)):
+                    _pn = _as_str(_ps[_pi2][0])
+                    _pt = _ps[_pi2][1]
+                    if _pn.startswith('**'):
+                        gen.var_types[_pn[2:]] = 'MojoDict *'
+                    elif _pn.startswith('*'):
+                        gen.var_types[_pn[1:]] = 'MojoList *'
+                    else:
+                        gen.var_types[_pn] = gen._param_ctype(_pn, _pt, _fdf)
+                _inferred = _as_str(gen._infer_return_type(_fdf.body, _fdf))
+                if _inferred:
+                    ret = _inferred
+            finally:
+                gen.var_types.clear()
+                gen.var_types.update(_saved_types)
+                gen.current_func_name = _saved_fcn
+    except Exception:
+        ret = None
+    memo[_key] = ret
+    return ret
+
+
 def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
     """Parameter ctypes of the function an ALIASED import binding names,
     read from its defining module's own source. The local-name store key can
@@ -5086,6 +5143,9 @@ def _func_csym_impl(gen, bare_name: str, def_pts: list | None = None) -> str:
         # imported alias (the same name the symbol base above was built from).
         _def_name = _orig if (_orig and _orig != bare_name) else bare_name
         _eff_ret = _home_def_return_type(gen, qualifier, _def_name)
+        if _eff_ret is None and bare_name not in getattr(
+                gen, '_local_top_level_func_names', ()):
+            _eff_ret = _imported_src_def_return_type(gen, bare_name)
         if _eff_ret is None:
             _eff_ret = gen.func_return_types.get(bare_name)
         if _eff_ret is not None:

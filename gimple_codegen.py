@@ -6225,7 +6225,14 @@ class GimpleGen:
             self, gfn._func_home_qualifier(self, bare_name), bare_name)
         if _hit is not None:
             return _hit
-        return self.func_return_types.get(bare_name, default)
+        _cur = self.func_return_types.get(bare_name, default)
+        if ((_cur is None or _cur in ('int64_t', 'int', 'unknown'))
+                and bare_name not in getattr(self, '_local_top_level_func_names', ())
+                and bare_name in getattr(self, 'imported_symbols', {})):
+            _src_ret = gfn._imported_src_def_return_type(self, bare_name)
+            if _src_ret is not None:
+                return _src_ret
+        return _cur
     def _push_import_scope(self) -> dict:
         return gfn._push_import_scope(self)
     def _pop_import_scope(self) -> None:
