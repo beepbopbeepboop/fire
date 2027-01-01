@@ -78,6 +78,40 @@ sys.path.insert(0, REPO)
 from build_config import find_asan_cc, find_gcc  # noqa: E402
 from exec_budget import run_captured  # noqa: E402
 
+# CPU budget for each harness RUN, and deliberately NOT the global
+# `RUN_CPU_BUDGET_S` (10 s). That default is calibrated for `test_runner.py`,
+# whose every case executes in 0.01-0.15 s, so 10 s is ~100x its slowest — but
+# this harness's groups are not that cheap, and the default was inherited here
+# without ever being measured against them (2027-01-01, `exec_budget.run_captured`
+# default at both run sites below).
+#
+# Measured worst case per group, worst of the three variants (`/usr/bin/time`-
+# equivalent CPU seconds, RUSAGE_CHILDREN deltas):
+#
+#   dict_int_keys   clang -O1 ASan   3.74 s   <- the slowest group in the file
+#   dict_int_keys   gcc -O0          2.02 s
+#   dict_int_keys   gcc -O2          1.26 s
+#   every other group (all 12)       <= 0.30 s
+#
+# So the file's real worst case is ~27x the 10 s default's *claim* inverted:
+# the default leaves only ~2.7x headroom over a group that legitimately needs
+# 3.7 s. That is far inside the ~100x margin every other converted file in this
+# tree takes (see `test_regression_socket_request_for_member.py`,
+# `test_analyzer_build.py`, `test_formal_globals.py` — each defines its own
+# `RUN_CPU_S` and states "the global RUN_CPU_BUDGET_S is not raised"), and it is
+# why the 2027-01-01 full gate at `3b5057b708` killed this file: under 17
+# concurrent jobs the ASan `dict_int_keys` child's CPU time crossed 10 s and
+# `RLIMIT_CPU` sent SIGXCPU, which `exec_budget` reports as
+# `BudgetExceeded: harness_dict_int_keys_clangO13 burned 10s of CPU`. The same
+# file passes 40/40 alone.
+#
+# 400 s is ~100x the measured 3.74 s worst case, matching this tree's stated
+# convention, and still 9x inside `DEFAULT_JOB_TIMEOUT_S` (3600) — so a genuine
+# wedge is still caught, just not a healthy group that a loaded machine made
+# slower. The bound stays a CPU bound, not a wall clock: a starved child cannot
+# reach it, which is the whole point of `exec_budget`'s design.
+RUN_CPU_S = 400
+
 HARNESS = r'''
 #include "fire_runtime.c"
 #include <assert.h>
@@ -1467,7 +1501,7 @@ def _asserts_live(tmp, cc):
                        capture_output=True, text=True)
     if b.returncode != 0:
         return "unbuildable: " + b.stderr[-300:]
-    r = run_captured([exe],  text=True)
+    r = run_captured([exe], text=True, cpu_s=RUN_CPU_S)
     if r.returncode == 0:
         return ("disabled: the harness's asserts compiled out, so every case "
                 "below is a no-op reporting PASS")
@@ -1484,7 +1518,7 @@ def _build_and_run(tmp, cc, opt, extra=(), group=None):
     if b.returncode != 0:
         return None, b.stderr[-1500:]
     argv = [exe] + ([group] if group else [])
-    r = run_captured(argv,  text=True)
+    r = run_captured(argv, text=True, cpu_s=RUN_CPU_S)
     return r, ""
 
 
