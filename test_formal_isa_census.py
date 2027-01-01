@@ -77,6 +77,23 @@ class TestEmittedFormCoverage(unittest.TestCase):
                 "`as`:\n  %s"
                 % (arch, "/".join(("LEAN", "FUZZ", "AS")), gaps))
 
+    def test_encode_syscall_is_a_harness_limit_not_an_unexplained_gap(self):
+        """The x86_64 ELF startup stub emits `syscall` (exit_group) and that
+        is the only emitter: the instruction transfers control to the kernel
+        and does not return to the user-space stream the harness executes, so
+        it cannot be fuzzed as a user-space step and the model has no syscall
+        arm. The row must carry an explicit HARNESS_LIMITS reason, not sit as
+        an unexplained LEAN gap (the 2026-12-12 red)."""
+        rows = {r.encoder: r for r in _ROWS["x86_64"]}
+        self.assertIn("encode_syscall", rows,
+                      "encode_syscall is no longer emitted: this pin has lost "
+                      "its subject")
+        row = rows["encode_syscall"]
+        reason, kind = row.exclusion
+        self.assertEqual(kind, "harness", row)
+        self.assertIn("ELF startup stub", reason)
+        self.assertNotIn("encode_syscall", C.BACKLOG)
+
     def test_the_census_is_about_emitted_forms_and_not_the_encoder_table(self):
         """Every row is emitted, and there are enough of them to be a census.
 
