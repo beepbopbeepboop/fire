@@ -6219,6 +6219,14 @@ UNREGISTERED = {
     'test_reflection_dispatch_registration_gate.py': _STANDALONE_TEST_REASON,
     'test_struct_unpack_receiver_dispatch.py': _STANDALONE_TEST_REASON,
     'tools/test_orch_phantom_land_doc.py': _STANDALONE_TEST_REASON,
+    # The gate-mojoc landing's regression pins (2027-01-01): the u64 literal
+    # map must stay off the WordFacts struct, and the self-reads pass must
+    # see a field added to a body after its first scan. Each fails on master
+    # and passes with the landing's stale-memo removals; run directly
+    # (`python3 <file>`). Not registered in tools/suite.py per the session
+    # task; the job they guard (`mojoc`) is the registered one.
+    'test_u64_literals_gen_dict.py': _STANDALONE_TEST_REASON,
+    'test_gmi_collect_self_reads_not_memoized.py': _STANDALONE_TEST_REASON,
 }
 
 
