@@ -2632,7 +2632,6 @@ STALE_PER_CHILD_BUDGETS = {
     'test_gir_selfhost_worklist_part2_part4_part2.py': 1,
     'test_gir_selfhost_worklist_part2_part4_part2_part1.py': 3,
     'test_gir_selfhost_worklist_part2_part4_part2_selfhost.py': 1,
-    'test_gir_spread_static_literal_args.py': 6,
     'test_new_syntax_parsing.py': 1,
     'test_regress_codegen_contextlib_inner_default_backend.py': 4,
     'test_regress_codegen_generator_closure_factory.py': 15,

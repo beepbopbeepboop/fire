@@ -7047,8 +7047,7 @@ BUCKETS['check'].append('gir-closure-decline-dict-spread')
 test('gir-static-star-spread-is-positional',
      [PY, 'test_gir_spread_static_literal_args.py'], mem='small',
      desc='`f(*[1, 2])` is `f(1, 2)` for free, method, constructor and imported callees, '
-          'including CPython TypeError on a wrong constructor arity',
-     disabled='bugs/gate-gir-static-star-spread-is-positional.md')
+          'including CPython TypeError on a wrong constructor arity')
 BUCKETS['check'].append('gir-static-star-spread-is-positional')
 test('weak-stub-drop', [PY, 'test_weak_stub_drop.py'], mem='tiny',
      desc='dropping unused weak stubs never drops a module part that merely holds one')
