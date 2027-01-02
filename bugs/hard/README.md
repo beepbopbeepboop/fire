@@ -8,22 +8,13 @@ deleted in the same commit, as for any bug.
 |---|---|---|
 | `gate-ab-native.md` | see doc | workers |
 | `FORMAL ELF runtime not built` (ELF runtime library missing for `mojo_*` calls) | fixed 2026-12-17 | workers |
-| `FORMAL_elf_runtime_not_built-part4.md` | see doc | workers |
-| `GIR_selfhost_worklist-part4.md` | see doc | workers |
 | `gate-native-dumpfull.md` | see doc | workers |
-| `FORMAL_elf_runtime_not_built-part4-part1.md` | see doc | workers |
-| `FORMAL_elf_runtime_not_built-part4-part2.md` | see doc | workers |
-| `FORMAL_elf_runtime_not_built-part4-part2-part2.md` | see doc | workers |
-| `FORMAL_elf_runtime_not_built-part4-part1-part3.md` | see doc | workers |
-| `CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md` | see doc | workers |
-| `FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | see doc | workers |
-| `GATE_red_recover-land_2026-11-02-part5-part2.md` | see doc | workers |
+(FORMAL_elf_runtime_not_built part4 family rows removed: closed/deleted - part4 b603d7282, part1/part2/part2-part2/part1-part3/part2-part2-part2/part2-part2-part2-part3 1863d6031)
+(GIR_selfhost_worklist part4/part2-part2/part2-part4-part3 rows removed: closed/deleted - part4 289ef1ea6, part2-part2/part2-part4-part3 1863d6031)
+(CODEGEN_selfhost_stage2_attributeerror_comptimevar_node and GATE_red_recover-land_2026-11-02-part5-part2 rows removed: moved to bugs/focus, out of the hard queue)
 | `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)` | see doc | workers |
 (part2-part1-part2 and part2-part1 rows removed: both closed - part1-part2 a20n440 1704e2ec3, part1 a20n433 8bf0e85cf)
-| `GIR_selfhost_worklist-part2-part2.md` | see doc | workers |
 (part1, part2 and part3 rows removed: all closed - part2-part4-part1 a20n439 ccde47e27, part2-part4-part2 a20n438 51467edc4, part3 a20n443 0fc68eebc)
-| `GIR_selfhost_worklist-part2-part4-part3.md` | see doc | workers |
-| `FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3.md` | see doc | workers |
 | `gate-runtimedylib.md` | see doc | workers |
 | `CODEGEN_dataclass_defaults_remainder.md` | see doc | workers |
 | `CODEGEN_slot_float_or_none.md` | see doc | workers |

@@ -441,6 +441,11 @@ class FanoutColonCitationIsSeen(unittest.TestCase):
 HARD = os.path.join(HERE, 'bugs', 'hard')
 HARD_INDEX = os.path.join(HARD, 'README.md')
 DOC_NAME = re.compile(r'(?<![\w.-])([A-Za-z0-9_][A-Za-z0-9_.-]*\.md)(?![\w-])')
+# Homes scanned when resolving a name the hard index mentions.  Includes
+# doc/ because the index may carry a pointer to a workflow doc that lives
+# outside bugs/ (e.g. doc/SELFHOST_DIVERGENCE_WORKFLOW.md).
+HARD_INDEX_HOMES = (HARD, os.path.join(HERE, 'bugs'), HERE,
+                    os.path.join(HERE, 'doc'))
 
 
 def _index_names():
@@ -450,10 +455,17 @@ def _index_names():
 
 class HardIndexIsTrue(unittest.TestCase):
     def test_every_doc_the_index_names_exists(self):
-        homes = (HARD, os.path.join(HERE, 'bugs'), HERE)
         missing = sorted(n for n in _index_names()
-                         if not any(os.path.exists(os.path.join(h, n)) for h in homes))
+                         if not any(os.path.exists(os.path.join(h, n))
+                                    for h in HARD_INDEX_HOMES))
         self.assertEqual(missing, [])
+
+    def test_doc_directory_is_scanned(self):
+        # The hard index may point at a workflow doc that lives outside
+        # bugs/ (e.g. doc/SELFHOST_DIVERGENCE_WORKFLOW.md). The existence
+        # scan must cover doc/ or a live pointer is reported missing.
+        # Regression: SUITE_hard_index_stale_rows.
+        self.assertIn(os.path.join(HERE, 'doc'), HARD_INDEX_HOMES)
 
     def test_every_hard_doc_is_indexed(self):
         on_disk = {f for f in os.listdir(HARD)
